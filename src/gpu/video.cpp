@@ -1,3 +1,4 @@
+#include <ui/system_menu.h>
 #include "video.h"
 #include "command_processor.h"
 
@@ -2957,6 +2958,7 @@ static void DrawImGui()
 
     assert(ImGui::GetBackgroundDrawList()->_ClipRectStack.Size == 1 && "Some clip rects were not removed from the stack!");
 
+    SystemMenu::Draw();
     DrawFPS();
     DrawProfiler();
     ImGui::Render();

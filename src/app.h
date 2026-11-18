@@ -22,5 +22,9 @@ public:
 
     static void Restart(std::vector<std::string> restartArgs = {});
     static void Exit();
+    // Clean exit from anywhere (window close, SIGTERM, the menu): waits up to 5 s for files the
+    // game is writing (saves) to be closed, saves the configuration and exits. The game keeps
+    // running meanwhile, so a save in progress can finish.
+    static void RequestExit();
 };
 

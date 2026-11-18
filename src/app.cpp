@@ -26,6 +26,27 @@ void App::Restart(std::vector<std::string> restartArgs)
     Exit();
 }
 
+void App::RequestExit()
+{
+    static std::atomic<bool> s_requested{ false };
+    if (s_requested.exchange(true))
+        return;
+
+    std::thread([]
+    {
+        extern std::atomic<int> g_openWriteHandles; // kernel/imports.cpp
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        if (g_openWriteHandles > 0)
+            LOGF_UTILITY("Exit: waiting for {} file(s) being written", g_openWriteHandles.load());
+        while (g_openWriteHandles > 0 && std::chrono::steady_clock::now() < deadline)
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        if (g_openWriteHandles > 0)
+            LOGF_UTILITY("Exit: {} file(s) still open for writing, exiting anyway", g_openWriteHandles.load());
+        LOGN("Exiting");
+        App::Exit();
+    }).detach();
+}
+
 void App::Exit()
 {
     Config::Save();

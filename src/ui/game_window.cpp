@@ -6,6 +6,7 @@
 #include <app.h>
 #include <sdl_listener.h>
 #include <debugging/debug_options.h>
+#include <ui/system_menu.h>
 #include <atomic>
 
 extern std::atomic<bool> g_captureRequested; // kernel/xam.cpp
@@ -37,16 +38,15 @@ int Window_OnSDLEvent(void*, SDL_Event* event)
     {
         case SDL_QUIT:
         {
-            if (App::s_isSaving)
-                break;
-
-            App::Exit();
+            App::RequestExit();
 
             break;
         }
 
         case SDL_KEYDOWN:
         {
+            SystemMenu::OnKeyDown(event->key.keysym.sym, event->key.repeat != 0);
+
             // Dev builds: the capture key (default "=", [Debug] CAPTURE_KEY = "<SDL key name>").
             if constexpr (Debug::kEnabled)
             {

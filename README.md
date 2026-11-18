@@ -48,6 +48,9 @@ to the binary, then `~/.local/share/reliberty/gamefiles`. Settings are in
 `~/.config/reliberty/config.toml`, saves in `~/.local/share/reliberty/` (a `portable.txt` next to
 the binary keeps both beside it instead).
 
+**Esc** (keyboard) or the **Guide/Home** button (pad) opens reliberty's menu (Resume, Quit). Closing
+the window or sending SIGTERM also exits cleanly: a save being written is allowed to finish first.
+
 Settings worth knowing (`config.toml`):
 
 | Setting | Default | |

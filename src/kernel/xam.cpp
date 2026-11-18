@@ -6,6 +6,7 @@
 #include "xdm.h"
 #include <hid/hid.h>
 #include <ui/game_window.h>
+#include <ui/system_menu.h>
 #include <cpu/guest_thread.h>
 #include <ranges>
 #include <array>
@@ -721,6 +722,11 @@ uint32_t XamInputGetState(uint32_t userIndex, uint32_t flags, XAMINPUT_STATE* st
         if (keyboardState[Config::Key_Y])
             state->Gamepad.wButtons |= XAMINPUT_GAMEPAD_Y;
     }
+
+    // reliberty's menu (Esc / Guide): takes the input while open; the Guide bit never reaches the game.
+    if (SystemMenu::OnPad(state->Gamepad.wButtons))
+        memset(&state->Gamepad, 0, sizeof(state->Gamepad));
+    state->Gamepad.wButtons &= ~SystemMenu::kGuideButton;
 
     // Bug reports (dev builds): the capture key ("=" by default, see ui/game_window.cpp), or L3 + R3
     // together, captures the current view for analysis into <debug dir>/captures/<date-time>/: frame.ppm (+ .f32), the sun shadow map, the stencil

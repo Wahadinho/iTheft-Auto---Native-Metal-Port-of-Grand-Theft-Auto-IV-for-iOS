@@ -70,6 +70,7 @@ set(RELIBERTY_CXX_SOURCES
     "patches/memcpy_patches.cpp"   # native memcpy (the recompiled one has broken control flow)
 
     "ui/game_window.cpp"
+    "ui/system_menu.cpp"
 
     "user/config.cpp"
     "user/persistent_storage_manager.cpp"

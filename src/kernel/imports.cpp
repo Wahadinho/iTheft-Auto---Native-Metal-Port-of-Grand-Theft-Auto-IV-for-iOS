@@ -1,3 +1,4 @@
+#include <app.h>
 #include <cstdint>
 #include <cstdio>
 #include <unordered_set>
@@ -65,6 +66,9 @@ static constexpr auto SDL_PUMP_INTERVAL = std::chrono::milliseconds(16); // ~60f
 static std::thread::id g_kernelMainThreadId;
 static std::atomic<bool> g_kernelMainThreadIdSet{false};
 
+// Files the game has open for writing (saves): App::RequestExit waits for them to be closed.
+std::atomic<int> g_openWriteHandles{ 0 };
+
 void InitKernelMainThread()
 {
     g_kernelMainThreadId = std::this_thread::get_id();
@@ -94,9 +98,7 @@ void PumpSdlEventsIfNeeded()
         while (SDL_PollEvent(&event))
         {
             if (event.type == SDL_QUIT)
-            {
-                std::_Exit(0);
-            }
+                App::RequestExit(); // (already requested by the window's event watch)
         }
         GameWindow::Update();
     }
@@ -141,6 +143,7 @@ namespace
         uint32_t magic = kNtFileHandleMagic;
         std::fstream stream;
         std::filesystem::path path;
+        bool writable = false; // counted in g_openWriteHandles while open
         // RPF metadata cached per-open
         bool rpfHeaderParsed = false;
         bool isRpf = false;
@@ -1725,6 +1728,9 @@ uint32_t NtOpenFile(
     NtFileHandle* h = CreateKernelObject<NtFileHandle>();
     h->stream = std::move(stream);
     h->path = std::move(resolved);
+    h->writable = (DesiredAccess & GENERIC_WRITE) != 0;
+    if (h->writable)
+        g_openWriteHandles++;
     // Mark RPF files for special handling (TOC decryption)
     try {
         std::string ext = h->path.extension().string();
@@ -2017,6 +2023,9 @@ uint32_t NtCreateFile
     NtFileHandle* h = CreateKernelObject<NtFileHandle>();
     h->stream = std::move(stream);
     h->path = std::move(resolved);
+    h->writable = (DesiredAccess & GENERIC_WRITE) != 0;
+    if (h->writable)
+        g_openWriteHandles++;
 
     const uint32_t handleValue = GetKernelHandle(h);
     g_ntFileHandles.emplace(handleValue, h);
@@ -2052,7 +2061,14 @@ uint32_t NtClose(uint32_t handle)
         if (auto fhIt = g_ntFileHandles.find(handle); fhIt != g_ntFileHandles.end())
         {
             if (fhIt->second)
+            {
                 fhIt->second->stream.close();
+                if (fhIt->second->writable)
+                {
+                    fhIt->second->writable = false;
+                    g_openWriteHandles--;
+                }
+            }
             g_ntFileHandles.erase(fhIt);
             g_handleToRpf.erase(handle); // handle values get reused for other files
         }
