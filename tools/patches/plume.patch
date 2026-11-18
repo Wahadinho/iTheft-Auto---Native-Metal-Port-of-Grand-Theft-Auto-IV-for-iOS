@@ -1,0 +1,169 @@
+diff --git a/plume_d3d12.cpp b/plume_d3d12.cpp
+index 6e9619d..a5eaeae 100644
+--- a/plume_d3d12.cpp
++++ b/plume_d3d12.cpp
+@@ -118,6 +118,8 @@ namespace plume {
+             return DXGI_FORMAT_R8G8B8A8_UINT;
+         case RenderFormat::R8G8B8A8_SNORM:
+             return DXGI_FORMAT_R8G8B8A8_SNORM;
++        case RenderFormat::R10G10B10A2_SNORM:
++            return DXGI_FORMAT_UNKNOWN; // No DXGI equivalent
+         case RenderFormat::R8G8B8A8_SINT:
+             return DXGI_FORMAT_R8G8B8A8_SINT;
+         case RenderFormat::B8G8R8A8_UNORM:
+diff --git a/plume_render_interface.h b/plume_render_interface.h
+index 1c69c35..541fe1e 100644
+--- a/plume_render_interface.h
++++ b/plume_render_interface.h
+@@ -116,6 +116,11 @@ namespace plume {
+         virtual void begin() = 0;
+         virtual void end() = 0;
+         virtual void barriers(RenderBarrierStages stages, const RenderBufferBarrier *bufferBarriers, uint32_t bufferBarriersCount, const RenderTextureBarrier *textureBarriers, uint32_t textureBarriersCount) = 0;
++        // Makes all earlier host and device writes visible to every later read (Vulkan: a global
++        // VkMemoryBarrier, ALL_COMMANDS + HOST -> ALL_COMMANDS). Backends without the need: no-op.
++        virtual void globalMemoryBarrier() {}
++        // Ends the active render pass (it restarts at the next draw). Backends without: no-op.
++        virtual void splitRenderPass() {}
+         virtual void dispatch(uint32_t threadGroupCountX, uint32_t threadGroupCountY, uint32_t threadGroupCountZ) = 0;
+         virtual void traceRays(uint32_t width, uint32_t height, uint32_t depth, RenderBufferReference shaderBindingTable, const RenderShaderBindingGroupsInfo &shaderBindingGroupsInfo) = 0;
+         virtual void drawInstanced(uint32_t vertexCountPerInstance, uint32_t instanceCount, uint32_t startVertexLocation, uint32_t startInstanceLocation) = 0;
+diff --git a/plume_render_interface_types.h b/plume_render_interface_types.h
+index ec756d3..c82635a 100644
+--- a/plume_render_interface_types.h
++++ b/plume_render_interface_types.h
+@@ -160,6 +160,7 @@ namespace plume {
+         BC7_TYPELESS,
+         BC7_UNORM,
+         BC7_UNORM_SRGB,
++        R10G10B10A2_SNORM, // Vertex input only (Vulkan A2B10G10R10_SNORM_PACK32): x in bits 0-9
+         MAX
+     };
+ 
+@@ -538,6 +539,7 @@ namespace plume {
+         case RenderFormat::R8G8B8A8_UNORM:
+         case RenderFormat::R8G8B8A8_UINT:
+         case RenderFormat::R8G8B8A8_SNORM:
++        case RenderFormat::R10G10B10A2_SNORM:
+         case RenderFormat::R8G8B8A8_SINT:
+         case RenderFormat::B8G8R8A8_UNORM:
+         case RenderFormat::R16G16_TYPELESS:
+@@ -621,6 +623,7 @@ namespace plume {
+         case RenderFormat::R8G8B8A8_UNORM:
+         case RenderFormat::R8G8B8A8_UINT:
+         case RenderFormat::R8G8B8A8_SNORM:
++        case RenderFormat::R10G10B10A2_SNORM:
+         case RenderFormat::R8G8B8A8_SINT:
+         case RenderFormat::B8G8R8A8_UNORM:
+         case RenderFormat::R16G16_TYPELESS:
+@@ -1035,6 +1038,7 @@ namespace plume {
+         uint32_t arraySize = UINT32_MAX;
+         uint32_t arrayIndex = 0;
+         RenderComponentMapping componentMapping;
++        bool stencilAspect = false; // view the stencil of a depth-stencil texture (sampled as uint)
+ 
+         RenderTextureViewDesc() = default;
+ 
+@@ -1266,6 +1270,11 @@ namespace plume {
+         uint32_t stencilReadMask = 0xFFFFFFFF;
+         uint32_t stencilWriteMask = 0xFFFFFFFF;
+         uint32_t stencilReference = 0;
++        // Back faces use these instead when set (Vulkan only).
++        bool stencilSeparateBackMasks = false;
++        uint32_t stencilBackReadMask = 0xFFFFFFFF;
++        uint32_t stencilBackWriteMask = 0xFFFFFFFF;
++        uint32_t stencilBackReference = 0;
+         RenderStencilFaceDesc stencilFrontFace;
+         RenderStencilFaceDesc stencilBackFace;
+         RenderMultisampling multisampling;
+diff --git a/plume_vulkan.cpp b/plume_vulkan.cpp
+index 194ed7f..de67372 100644
+--- a/plume_vulkan.cpp
++++ b/plume_vulkan.cpp
+@@ -143,6 +143,8 @@ namespace plume {
+             return VK_FORMAT_R8G8B8A8_UINT;
+         case RenderFormat::R8G8B8A8_SNORM:
+             return VK_FORMAT_R8G8B8A8_SNORM;
++        case RenderFormat::R10G10B10A2_SNORM:
++            return VK_FORMAT_A2B10G10R10_SNORM_PACK32;
+         case RenderFormat::R8G8B8A8_SINT:
+             return VK_FORMAT_R8G8B8A8_SINT;
+         case RenderFormat::B8G8R8A8_UNORM:
+@@ -1090,7 +1092,7 @@ namespace plume {
+         viewInfo.components.g = toVk(desc.componentMapping.g);
+         viewInfo.components.b = toVk(desc.componentMapping.b);
+         viewInfo.components.a = toVk(desc.componentMapping.a);
+-        viewInfo.subresourceRange.aspectMask = toViewAspectFlags(texture->desc.flags);
++        viewInfo.subresourceRange.aspectMask = desc.stencilAspect ? VK_IMAGE_ASPECT_STENCIL_BIT : toViewAspectFlags(texture->desc.flags);
+         viewInfo.subresourceRange.baseMipLevel = desc.mipSlice;
+         viewInfo.subresourceRange.levelCount = mipLevels;
+         viewInfo.subresourceRange.baseArrayLayer = desc.arrayIndex;
+@@ -1601,9 +1603,9 @@ namespace plume {
+         depthStencil.back.failOp = toVk(desc.stencilBackFace.failOp);
+         depthStencil.back.depthFailOp = toVk(desc.stencilBackFace.depthFailOp);
+         depthStencil.back.compareOp = toVk(desc.stencilBackFace.compareFunction);
+-        depthStencil.back.compareMask = desc.stencilReadMask;
+-        depthStencil.back.writeMask = desc.stencilWriteMask;
+-        depthStencil.back.reference = desc.stencilReference;
++        depthStencil.back.compareMask = desc.stencilSeparateBackMasks ? desc.stencilBackReadMask : desc.stencilReadMask;
++        depthStencil.back.writeMask = desc.stencilSeparateBackMasks ? desc.stencilBackWriteMask : desc.stencilWriteMask;
++        depthStencil.back.reference = desc.stencilSeparateBackMasks ? desc.stencilBackReference : desc.stencilReference;
+ 
+         thread_local std::vector<VkDynamicState> dynamicStates;
+         dynamicStates.clear();
+@@ -2869,6 +2871,17 @@ namespace plume {
+         vkCmdPipelineBarrier(vk, srcStageMask, dstStageMask, 0, 0, nullptr, uint32_t(bufferMemoryBarriers.size()), bufferMemoryBarriers.data(), uint32_t(imageMemoryBarriers.size()), imageMemoryBarriers.data());
+     }
+ 
++    void VulkanCommandList::globalMemoryBarrier() {
++        endActiveRenderPass();
++
++        VkMemoryBarrier memoryBarrier = {};
++        memoryBarrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
++        memoryBarrier.srcAccessMask = VK_ACCESS_HOST_WRITE_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
++        memoryBarrier.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_UNIFORM_READ_BIT |
++            VK_ACCESS_INDEX_READ_BIT | VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_INDIRECT_COMMAND_READ_BIT;
++        vkCmdPipelineBarrier(vk, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT | VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &memoryBarrier, 0, nullptr, 0, nullptr);
++    }
++
+     void VulkanCommandList::dispatch(uint32_t threadGroupCountX, uint32_t threadGroupCountY, uint32_t threadGroupCountZ) {
+         assert(activeComputePipelineLayout != nullptr);
+ 
+@@ -3213,6 +3226,25 @@ namespace plume {
+             imageCopy.imageExtent.depth = srcLocation.placedFootprint.depth;
+             vkCmdCopyBufferToImage(vk, srcBuffer->vk, dstTexture->vk, toImageLayout(dstTexture->textureLayout), 1, &imageCopy);
+         }
++        else if ((dstLocation.type == RenderTextureCopyType::PLACED_FOOTPRINT) && (srcLocation.type == RenderTextureCopyType::SUBRESOURCE)) {
++            // Texture to buffer (readback).
++            assert(srcTexture != nullptr);
++            assert(dstBuffer != nullptr);
++
++            const uint32_t blockWidth = RenderFormatBlockWidth(srcTexture->desc.format);
++            VkBufferImageCopy imageCopy = {};
++            imageCopy.bufferOffset = dstLocation.placedFootprint.offset;
++            imageCopy.bufferRowLength = ((dstLocation.placedFootprint.rowWidth + blockWidth - 1) / blockWidth) * blockWidth;
++            imageCopy.bufferImageHeight = ((dstLocation.placedFootprint.height + blockWidth - 1) / blockWidth) * blockWidth;
++            imageCopy.imageSubresource.aspectMask = toAspectFlags(srcTexture->desc.format, srcTexture->desc.flags);
++            imageCopy.imageSubresource.baseArrayLayer = srcLocation.subresource.arrayIndex;
++            imageCopy.imageSubresource.layerCount = 1;
++            imageCopy.imageSubresource.mipLevel = srcLocation.subresource.mipLevel;
++            imageCopy.imageExtent.width = dstLocation.placedFootprint.width;
++            imageCopy.imageExtent.height = dstLocation.placedFootprint.height;
++            imageCopy.imageExtent.depth = dstLocation.placedFootprint.depth;
++            vkCmdCopyImageToBuffer(vk, srcTexture->vk, toImageLayout(srcTexture->textureLayout), dstBuffer->vk, 1, &imageCopy);
++        }
+         else {
+             VkImageCopy imageCopy = {};
+             imageCopy.srcSubresource.aspectMask = toAspectFlags(srcTexture->desc.format, srcTexture->desc.flags);
+diff --git a/plume_vulkan.h b/plume_vulkan.h
+index 73022bb..123fec9 100644
+--- a/plume_vulkan.h
++++ b/plume_vulkan.h
+@@ -310,6 +310,8 @@ namespace plume {
+         void begin() override;
+         void end() override;
+         void barriers(RenderBarrierStages stages, const RenderBufferBarrier *bufferBarriers, uint32_t bufferBarriersCount, const RenderTextureBarrier *textureBarriers, uint32_t textureBarriersCount) override;
++        void globalMemoryBarrier() override;
++        void splitRenderPass() override { endActiveRenderPass(); }
+         void dispatch(uint32_t threadGroupCountX, uint32_t threadGroupCountY, uint32_t threadGroupCountZ) override;
+         void traceRays(uint32_t width, uint32_t height, uint32_t depth, RenderBufferReference shaderBindingTable, const RenderShaderBindingGroupsInfo &shaderBindingGroupsInfo) override;
+         void drawInstanced(uint32_t vertexCountPerInstance, uint32_t instanceCount, uint32_t startVertexLocation, uint32_t startInstanceLocation) override;

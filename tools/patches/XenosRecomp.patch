@@ -1,0 +1,330 @@
+diff --git a/XenosRecomp/main.cpp b/XenosRecomp/main.cpp
+index a8b87a6..4513d38 100644
+--- a/XenosRecomp/main.cpp
++++ b/XenosRecomp/main.cpp
+@@ -36,9 +36,10 @@ struct RecompiledShader
+     std::vector<uint8_t> spirv;
+     std::vector<uint8_t> air;
+     uint32_t specConstantsMask = 0;
++    bool failed = false;
+ };
+ 
+-void recompileShader(RecompiledShader& shader, const std::string_view include, std::atomic<uint32_t>& progress, uint32_t numShaders)
++void recompileShader(RecompiledShader& shader, const std::string_view include, std::atomic<uint32_t>& progress, uint32_t numShaders, const std::string& name)
+ {
+     thread_local ShaderRecompiler recompiler;
+     recompiler = {};
+@@ -49,7 +50,7 @@ void recompileShader(RecompiledShader& shader, const std::string_view include, s
+     thread_local DxcCompiler dxcCompiler;
+ 
+ #ifdef XENOS_RECOMP_DXIL
+-    shader.dxil = dxcCompiler.compile(recompiler.out, recompiler.isPixelShader, recompiler.specConstantsMask != 0, false);
++    shader.dxil = dxcCompiler.compile(recompiler.out, recompiler.isPixelShader, (recompiler.specConstantsMask & ~SHADER_TRAIT_MASK) != 0, false);
+     assert(shader.dxil != nullptr);
+     assert(*(reinterpret_cast<uint32_t *>(shader.dxil->GetBufferPointer()) + 1) != 0 && "DXIL was not signed properly!");
+ #endif
+@@ -59,7 +60,14 @@ void recompileShader(RecompiledShader& shader, const std::string_view include, s
+ #endif
+ 
+     IDxcBlob* spirv = dxcCompiler.compile(recompiler.out, recompiler.isPixelShader, false, true);
+-    assert(spirv != nullptr);
++    if (spirv == nullptr)
++    {
++        // Leave the shader out of the cache instead of crashing; the game falls back at runtime.
++        fmt::println(stderr, "XenosRecomp: failed to compile {}", name);
++        shader.failed = true;
++        ++progress;
++        return;
++    }
+ 
+     bool result = smolv::Encode(spirv->GetBufferPointer(), spirv->GetBufferSize(), shader.spirv, smolv::kEncodeFlagStripDebugInfo);
+     assert(result);
+@@ -185,7 +193,7 @@ int main(int argc, char** argv)
+                         shaderHash = shaderQueue.front();
+                         shaderQueue.pop_front();
+                     }
+-                    recompileShader(shaders[shaderHash], include, progress, shaders.size());
++                    recompileShader(shaders[shaderHash], include, progress, shaders.size(), shaderFilenames[shaderHash]);
+                 }
+             });
+         }
+@@ -204,8 +212,15 @@ int main(int argc, char** argv)
+         std::vector<uint8_t> spirv;
+         std::vector<uint8_t> air;
+ 
++        size_t numFailed = 0;
+         for (auto& [hash, shader] : shaders)
+         {
++            if (shader.failed)
++            {
++                ++numFailed;
++                continue;
++            }
++
+             const std::string& fullFilename = shaderFilenames[hash];
+             std::string filename = fullFilename;
+             size_t shaderPos = filename.find("shader");
+@@ -281,7 +296,8 @@ int main(int argc, char** argv)
+ 
+         f.println("const size_t g_spirvCacheCompressedSize = {};", spirvCompressed.size());
+         f.println("const size_t g_spirvCacheDecompressedSize = {};", spirv.size());
+-        f.println("const size_t g_shaderCacheEntryCount = {};", shaders.size());
++        f.println("const size_t g_shaderCacheEntryCount = {};", shaders.size() - numFailed);
++        fmt::println("{} shaders in the cache, {} failed", shaders.size() - numFailed, numFailed);
+ 
+         writeAllBytes(output, f.out.data(), f.out.size());
+     }
+diff --git a/XenosRecomp/shader_common.h b/XenosRecomp/shader_common.h
+index e54c999..a2353b5 100644
+--- a/XenosRecomp/shader_common.h
++++ b/XenosRecomp/shader_common.h
+@@ -4,6 +4,20 @@
+ #define SPEC_CONSTANT_R11G11B10_NORMAL  (1 << 0)
+ #define SPEC_CONSTANT_ALPHA_TEST        (1 << 1)
+ 
++// Render target i is k_2_10_10_10_FLOAT (7e3 unsigned float, max 31.875, 2-bit alpha): the host
++// stores it as 16-bit float, so pixel shader outputs are clamped like the EDRAM format would.
++#define SPEC_CONSTANT_UNSIGNED_FLOAT_RT0 (1 << 8)
++// Same format, but blending is enabled for render target i: like the EDRAM, only alpha (fixed
++// point) is clamped before blending. RGB stays unclamped so negative colors subtract; the blended
++// result is clamped when the surface is resolved.
++#define SPEC_CONSTANT_UNSIGNED_FLOAT_BLEND_RT0 (1 << 12)
++
++// Shader traits recorded in the cache entry's spec constant mask (never set as spec constants):
++// the pixel shader can discard pixels (kill instructions), or writes depth.
++#define SHADER_TRAIT_HAS_KILL (1u << 30)
++#define SHADER_TRAIT_WRITES_DEPTH (1u << 31)
++#define SHADER_TRAIT_MASK (SHADER_TRAIT_HAS_KILL | SHADER_TRAIT_WRITES_DEPTH)
++
+ #ifdef UNLEASHED_RECOMP
+     #define SPEC_CONSTANT_BICUBIC_GI_FILTER (1 << 2)
+     #define SPEC_CONSTANT_ALPHA_TO_COVERAGE (1 << 3)
+@@ -279,23 +293,31 @@ uint3 getTexture2DArrayDimensions(Texture2DArray<float4> texture)
+     return dimensions.xyz;
+ }
+ 
++// Vertex shaders have no derivatives, so they must sample an explicit level (GTA IV uses vertex
++// texture fetch for vehicles and water).
++#ifdef XENOS_RECOMP_VERTEX_SHADER
++#define XENOS_SAMPLE(texture, samplerState, texCoord) (texture).SampleLevel(samplerState, texCoord, 0)
++#else
++#define XENOS_SAMPLE(texture, samplerState, texCoord) (texture).Sample(samplerState, texCoord)
++#endif
++
+ float4 tfetch2D(uint resourceDescriptorIndex, uint samplerDescriptorIndex, float2 texCoord, float2 offset)
+ {
+     Texture2D<float4> texture = g_Texture2DDescriptorHeap[resourceDescriptorIndex];
+-    return texture.Sample(g_SamplerDescriptorHeap[samplerDescriptorIndex], texCoord + offset / getTexture2DDimensions(texture));
++    return XENOS_SAMPLE(texture, g_SamplerDescriptorHeap[samplerDescriptorIndex], texCoord + offset / getTexture2DDimensions(texture));
+ }
+ 
+ float4 tfetch2DArray(uint resourceDescriptorIndex, uint samplerDescriptorIndex, float3 texCoord, float3 offset)
+ {
+     Texture2DArray<float4> texture = g_Texture2DArrayDescriptorHeap[resourceDescriptorIndex];
+     uint3 dimensions = getTexture2DArrayDimensions(texture);
+-    return texture.Sample(g_SamplerDescriptorHeap[samplerDescriptorIndex], float3(texCoord.xy + offset.xy / dimensions.xy, texCoord.z * dimensions.z));
++    return XENOS_SAMPLE(texture, g_SamplerDescriptorHeap[samplerDescriptorIndex], float3(texCoord.xy + offset.xy / dimensions.xy, texCoord.z * dimensions.z));
+ }
+ 
+ float4 tfetchCube(uint resourceDescriptorIndex, uint samplerDescriptorIndex, float3 texCoord)
+ {
+     float3 dir = cubeDir(texCoord);
+-    return g_TextureCubeDescriptorHeap[resourceDescriptorIndex].Sample(
++    return XENOS_SAMPLE(g_TextureCubeDescriptorHeap[resourceDescriptorIndex],
+         g_SamplerDescriptorHeap[samplerDescriptorIndex], dir);
+ }
+ 
+diff --git a/XenosRecomp/shader_recompiler.cpp b/XenosRecomp/shader_recompiler.cpp
+index 777050a..f457aef 100644
+--- a/XenosRecomp/shader_recompiler.cpp
++++ b/XenosRecomp/shader_recompiler.cpp
+@@ -17,7 +17,7 @@ static constexpr const char* USAGE_TYPES[] =
+ {
+     "float4", // POSITION
+     "float4", // BLENDWEIGHT
+-    "uint4", // BLENDINDICES
++    "float4", // BLENDINDICES (LibertyRecomp: GTA IV fetches them as normalized 8888 and scales by 255 in the shader)
+     "float4", // NORMAL
+     "float4", // PSIZE
+     "float4", // TEXCOORD
+@@ -97,6 +97,15 @@ static constexpr DeclUsageLocation USAGE_LOCATIONS[] =
+     { DeclUsage::Color, 0, 17 },
+     { DeclUsage::BlendIndices, 0, 18 },
+     { DeclUsage::BlendWeight, 0, 19 },
++    // Extra inputs used by GTA IV (terrain blend layers, vehicles). Keep in sync with video.cpp.
++    { DeclUsage::TexCoord, 4, 20 },
++    { DeclUsage::TexCoord, 5, 21 },
++    { DeclUsage::TexCoord, 6, 22 },
++    { DeclUsage::TexCoord, 7, 23 },
++    { DeclUsage::Color, 1, 24 },
++    { DeclUsage::Binormal, 1, 25 },
++    { DeclUsage::BlendIndices, 1, 26 },
++    { DeclUsage::BlendWeight, 1, 27 },
+ };
+ 
+ static constexpr std::pair<DeclUsage, size_t> INTERPOLATORS[] =
+@@ -283,6 +292,14 @@ void ShaderRecompiler::recompile(const TextureFetchInstruction& instr, bool bicu
+     {
+         constName = fmt::format("s{}", instr.constIndex);
+         constNamePtr = constName.c_str();
++
++        // GTA IV fetches from samplers that have no constant table entry (vertex texture fetch
++        // constants 16+). There is no descriptor slot for them, so bind descriptor 0 instead of
++        // failing to compile.
++        out += fmt::format("#ifndef {0}_SamplerDescriptorIndex\n", constName);
++        for (auto dimension : TEXTURE_DIMENSIONS)
++            out += fmt::format("#define {0}_Texture{1}DescriptorIndex 0\n", constName, dimension);
++        out += fmt::format("#define {0}_SamplerDescriptorIndex 0\n#endif\n", constName);
+     }
+ 
+ #ifdef UNLEASHED_RECOMP
+@@ -599,21 +616,25 @@ void ShaderRecompiler::recompile(const AluInstruction& instr)
+     switch (instr.vectorOpcode)
+     {
+     case AluVectorOpcode::KillEq:
++        specConstantsMask |= SHADER_TRAIT_HAS_KILL;
+         indent();
+         println("clip(any({} == {}) ? -1 : 1);", op(VECTOR_0).expression, op(VECTOR_1).expression);
+         break;
+     
+     case AluVectorOpcode::KillGt:
++        specConstantsMask |= SHADER_TRAIT_HAS_KILL;
+         indent();
+         println("clip(any({} > {}) ? -1 : 1);", op(VECTOR_0).expression, op(VECTOR_1).expression);
+         break;
+     
+     case AluVectorOpcode::KillGe:
++        specConstantsMask |= SHADER_TRAIT_HAS_KILL;
+         indent();
+         println("clip(any({} >= {}) ? -1 : 1);", op(VECTOR_0).expression, op(VECTOR_1).expression);
+         break;
+     
+     case AluVectorOpcode::KillNe:
++        specConstantsMask |= SHADER_TRAIT_HAS_KILL;
+         indent();
+         println("clip(any({} != {}) ? -1 : 1);", op(VECTOR_0).expression, op(VECTOR_1).expression);
+         break;
+@@ -1264,6 +1285,7 @@ void ShaderRecompiler::recompile(const AluInstruction& instr)
+ 
+     if (instr.scalarOpcode >= AluScalarOpcode::KillsEq && instr.scalarOpcode <= AluScalarOpcode::KillsOne)
+     {
++        specConstantsMask |= SHADER_TRAIT_HAS_KILL;
+         indent();
+         out += "clip(ps != 0.0 ? -1 : 1);\n";
+     }
+@@ -1290,11 +1312,14 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+     assert((shaderContainer->flags & 0xFFFFFF00) == 0x102A1100);
+     assert(shaderContainer->constantTableOffset != NULL);
+ 
++    isPixelShader = (shaderContainer->flags & 0x1) == 0;
++
++    if (!isPixelShader)
++        out += "#define XENOS_RECOMP_VERTEX_SHADER\n";
++
+     out += include;
+     out += '\n';
+ 
+-    isPixelShader = (shaderContainer->flags & 0x1) == 0;
+-
+     const auto constantTableContainer = reinterpret_cast<const ConstantTableContainer*>(shaderData + shaderContainer->constantTableOffset);
+     constantTableData = reinterpret_cast<const uint8_t*>(&constantTableContainer->constantTable);
+ 
+@@ -1356,16 +1381,19 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+ 
+         case RegisterSet::Sampler:
+         {
++            // Vertex shader sampler register r is texture fetch constant 16 + r; its descriptor
++            // indices live after the shared constants (offset 320: 2D, array, cube, sampler x4).
++            const bool vertexSampler = !isPixelShader && constantInfo->registerIndex < 4;
+             for (size_t j = 0; j < std::size(TEXTURE_DIMENSIONS); j++)
+             {
+                 println("#define {}_Texture{}DescriptorIndex vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + {})",
+-                    constantName, TEXTURE_DIMENSIONS[j], j * 64 + constantInfo->registerIndex * 4);
++                    constantName, TEXTURE_DIMENSIONS[j], vertexSampler ? 320 + j * 16 + constantInfo->registerIndex * 4 : j * 64 + constantInfo->registerIndex * 4);
+             }
+ 
+             println("#define {}_SamplerDescriptorIndex vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + {})",
+-                constantName, std::size(TEXTURE_DIMENSIONS) * 64 + constantInfo->registerIndex * 4);
++                constantName, vertexSampler ? 320 + std::size(TEXTURE_DIMENSIONS) * 16 + constantInfo->registerIndex * 4 : std::size(TEXTURE_DIMENSIONS) * 64 + constantInfo->registerIndex * 4);
+ 
+-            samplers.emplace(constantInfo->registerIndex, constantName);
++            samplers.emplace(vertexSampler ? constantInfo->registerIndex + 16 : constantInfo->registerIndex, constantName);
+             break;
+         }
+ 
+@@ -1425,16 +1453,19 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+ 
+         case RegisterSet::Sampler:
+         {
++            // Vertex shader sampler register r is texture fetch constant 16 + r; its descriptor
++            // indices live after the shared constants (offset 320: 2D, array, cube, sampler x4).
++            const bool vertexSampler = !isPixelShader && constantInfo->registerIndex < 4;
+             for (size_t j = 0; j < std::size(TEXTURE_DIMENSIONS); j++)
+             {
+                 println("#define {}_Texture{}DescriptorIndex (*(reinterpret_cast<device uint*>(g_PushConstants.SharedConstants + {})))",
+-                    constantName, TEXTURE_DIMENSIONS[j], j * 64 + constantInfo->registerIndex * 4);
++                    constantName, TEXTURE_DIMENSIONS[j], vertexSampler ? 320 + j * 16 + constantInfo->registerIndex * 4 : j * 64 + constantInfo->registerIndex * 4);
+             }
+ 
+             println("#define {}_SamplerDescriptorIndex (*(reinterpret_cast<device uint*>(g_PushConstants.SharedConstants + {})))",
+-                constantName, std::size(TEXTURE_DIMENSIONS) * 64 + constantInfo->registerIndex * 4);
++                constantName, vertexSampler ? 320 + std::size(TEXTURE_DIMENSIONS) * 16 + constantInfo->registerIndex * 4 : std::size(TEXTURE_DIMENSIONS) * 64 + constantInfo->registerIndex * 4);
+ 
+-            samplers.emplace(constantInfo->registerIndex, constantName);
++            samplers.emplace(vertexSampler ? constantInfo->registerIndex + 16 : constantInfo->registerIndex, constantName);
+             break;
+         }
+ 
+@@ -1484,14 +1515,15 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+         {
+             const char* constantName = reinterpret_cast<const char*>(constantTableData + constantInfo->name);
+ 
++            const bool vertexSampler = !isPixelShader && constantInfo->registerIndex < 4;
+             for (size_t j = 0; j < std::size(TEXTURE_DIMENSIONS); j++)
+             {
+                 println("\tuint {}_Texture{}DescriptorIndex : packoffset(c{}.{});",
+-                    constantName, TEXTURE_DIMENSIONS[j], j * 4 + constantInfo->registerIndex / 4, SWIZZLES[constantInfo->registerIndex % 4]);
++                    constantName, TEXTURE_DIMENSIONS[j], vertexSampler ? 20 + j : j * 4 + constantInfo->registerIndex / 4, SWIZZLES[constantInfo->registerIndex % 4]);
+             }
+ 
+             println("\tuint {}_SamplerDescriptorIndex : packoffset(c{}.{});",
+-                constantName, 4 * std::size(TEXTURE_DIMENSIONS) + constantInfo->registerIndex / 4, SWIZZLES[constantInfo->registerIndex % 4]);
++                constantName, vertexSampler ? 20 + std::size(TEXTURE_DIMENSIONS) : 4 * std::size(TEXTURE_DIMENSIONS) + constantInfo->registerIndex / 4, SWIZZLES[constantInfo->registerIndex % 4]);
+         }
+     }
+ 
+@@ -1660,7 +1692,10 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+         if (pixelShader->outputs & PIXEL_SHADER_OUTPUT_COLOR3)
+             out += "\tfloat4 oC3 : SV_Target3;\n";
+         if (pixelShader->outputs & PIXEL_SHADER_OUTPUT_DEPTH)
++        {
++            specConstantsMask |= SHADER_TRAIT_WRITES_DEPTH;
+             out += "\tfloat oDepth : SV_Depth;\n";
++        }
+ 
+         out += "#endif\n";
+     }
+@@ -2224,6 +2259,23 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+                     indent();
+                     out += "}\n";
+ 
++                    {
++                        // After the alpha test (it sees the unclamped output), as the EDRAM store would.
++                        const uint32_t outputs = reinterpret_cast<const PixelShader*>(shader)->outputs;
++                        static constexpr uint32_t colorOutputs[4] = { PIXEL_SHADER_OUTPUT_COLOR0, PIXEL_SHADER_OUTPUT_COLOR1,
++                            PIXEL_SHADER_OUTPUT_COLOR2, PIXEL_SHADER_OUTPUT_COLOR3 };
++                        for (uint32_t i = 0; i < 4; i++)
++                        {
++                            if ((outputs & colorOutputs[i]) == 0)
++                                continue;
++                            specConstantsMask |= (SPEC_CONSTANT_UNSIGNED_FLOAT_RT0 | SPEC_CONSTANT_UNSIGNED_FLOAT_BLEND_RT0) << i;
++                            indent();
++                            print("if (g_SpecConstants() & (SPEC_CONSTANT_UNSIGNED_FLOAT_RT0 << {0})) output.oC{0} = clamp(output.oC{0}, 0.0, float4(31.875, 31.875, 31.875, 1.0));\n", i);
++                            indent();
++                            print("else if (g_SpecConstants() & (SPEC_CONSTANT_UNSIGNED_FLOAT_BLEND_RT0 << {0})) output.oC{0}.w = saturate(output.oC{0}.w);\n", i);
++                        }
++                    }
++
+                 #ifdef UNLEASHED_RECOMP
+                     specConstantsMask |= SPEC_CONSTANT_ALPHA_TO_COVERAGE;
+ 

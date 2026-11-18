@@ -1,0 +1,716 @@
+diff --git a/XenonAnalyse/function.cpp b/XenonAnalyse/function.cpp
+index 34add40..7044691 100644
+--- a/XenonAnalyse/function.cpp
++++ b/XenonAnalyse/function.cpp
+@@ -69,6 +69,13 @@ Function Function::Analyze(const void* code, size_t size, size_t base)
+         {
+             break; // it's hideover
+         }
++        if (blocks.size() > 100000 || blockStack.size() > 100000)
++        {
++            // Guard against runaway analysis (e.g. code fragments that branch back into the
++            // previous function); give up instead of exhausting memory.
++            fprintf(stderr, "WARNING: Function analysis at %zX did not converge, truncating\n", base);
++            break;
++        }
+ 
+         auto& curBlock = blocks[blockStack.back()];
+         DEBUG(const auto blockBase = curBlock.base);
+@@ -112,12 +119,16 @@ Function Function::Analyze(const void* code, size_t size, size_t base)
+             const size_t lBase = (addr - base) + 4;
+             const size_t rBase = (addr + PPC_BD(instruction)) - base;
+ 
++            // Conditional branches before base leave the function (conditional tail call);
++            // don't chase them, the true path is outside of this function.
++            const bool rOutside = branchDest < base;
++
+             // these will be -1 if it's our first time seeing these blocks
+             auto lBlock = fn.SearchBlock(base + lBase);
+ 
+             if (lBlock == -1)
+             {
+-                blocks.emplace_back(lBase, 0).projectedSize = rBase - lBase;
++                blocks.emplace_back(lBase, 0).projectedSize = rOutside ? (size_t)-1 : rBase - lBase;
+                 lBlock = blocks.size() - 1;
+ 
+                 // push this first, this gets overriden by the true case as it'd be further away
+@@ -125,7 +136,7 @@ Function Function::Analyze(const void* code, size_t size, size_t base)
+                 blockStack.emplace_back(lBlock);
+             }
+ 
+-            size_t rBlock = fn.SearchBlock(base + rBase);
++            size_t rBlock = rOutside ? 0 : fn.SearchBlock(base + rBase);
+             if (rBlock == -1)
+             {
+                 blocks.emplace_back(branchDest - base, 0);
+diff --git a/XenonRecomp/recompiler.cpp b/XenonRecomp/recompiler.cpp
+index f8f5223..2db47bd 100644
+--- a/XenonRecomp/recompiler.cpp
++++ b/XenonRecomp/recompiler.cpp
+@@ -94,6 +94,10 @@ bool Recompiler::LoadConfig(const std::string_view& configFilePath)
+ 
+ void Recompiler::Analyse()
+ {
++    // Functions discovered only by the linear scan (not .pdata, config, or call targets).
++    // Their boundaries are guesses, so they may be merged into a preceding function below.
++    std::unordered_set<size_t> scanDiscovered;
++
+     for (size_t i = 14; i < 128; i++)
+     {
+         if (i < 32)
+@@ -243,6 +247,7 @@ void Recompiler::Analyse()
+             {
+                 auto& fn = functions.emplace_back(Function::Analyze(data, dataEnd - data, base));
+                 image.symbols.emplace(fmt::format("sub_{:X}", fn.base), fn.base, fn.size, Symbol_Function);
++                scanDiscovered.insert(fn.base);
+ 
+                 base += fn.size;
+                 data += fn.size;
+@@ -251,6 +256,215 @@ void Recompiler::Analyse()
+     }
+ 
+     std::sort(functions.begin(), functions.end(), [](auto& lhs, auto& rhs) { return lhs.base < rhs.base; });
++
++    // Inline jump tables: the analysis stops at the bctr, so the table data and the case blocks
++    // after it end up as separate scan-discovered "functions". Extend the function containing
++    // each switch so it covers all of its labels, absorbing those fragments.
++    size_t mergedCount = 0;
++    for (bool changed = true; changed;)
++    {
++        changed = false;
++        for (const auto& [switchBase, switchTable] : config.switchTables)
++        {
++            auto fnIt = std::upper_bound(functions.begin(), functions.end(), switchBase,
++                [](size_t address, const Function& fn) { return address < fn.base; });
++            if (fnIt == functions.begin())
++                continue;
++            --fnIt;
++
++            size_t fnEnd = fnIt->base + fnIt->size;
++            if (switchBase >= fnEnd)
++                continue;
++
++            // Labels before the function: the switch itself sits in a fragment, merge it (and any
++            // fragments in between) into the preceding function that contains the lowest label.
++            size_t minLabel = fnIt->base;
++            for (auto label : switchTable.labels)
++                minLabel = std::min<size_t>(minLabel, label);
++
++            if (minLabel < fnIt->base)
++            {
++                auto first = fnIt;
++                while (first != functions.begin() && first->base > minLabel && scanDiscovered.count(first->base) != 0
++                    && (first - 1)->base + (first - 1)->size == first->base)
++                {
++                    --first;
++                }
++
++                if (first != fnIt)
++                {
++                    for (auto it = first + 1; it != fnIt + 1; ++it)
++                    {
++                        auto [symBegin, symEnd] = image.symbols.equal_range(it->base);
++                        for (auto sym = symBegin; sym != symEnd;)
++                        {
++                            if (sym->type == Symbol_Function)
++                                sym = image.symbols.erase(sym);
++                            else
++                                ++sym;
++                        }
++                        scanDiscovered.erase(it->base);
++                        ++mergedCount;
++                    }
++
++                    first->size = fnEnd - first->base;
++                    auto [symBegin, symEnd] = image.symbols.equal_range(first->base);
++                    for (auto sym = symBegin; sym != symEnd; ++sym)
++                    {
++                        if (sym->type == Symbol_Function)
++                        {
++                            Symbol updated = *sym;
++                            updated.size = first->size;
++                            image.symbols.erase(sym);
++                            image.symbols.insert(std::move(updated));
++                            break;
++                        }
++                    }
++
++                    functions.erase(first + 1, fnIt + 1);
++                    changed = true;
++                    break; // iterators are invalidated, restart
++                }
++            }
++
++            size_t wantedEnd = fnEnd;
++            for (auto label : switchTable.labels)
++            {
++                if (label >= fnIt->base)
++                    wantedEnd = std::max<size_t>(wantedEnd, label + 4);
++            }
++            if (wantedEnd == fnEnd)
++                continue;
++
++            auto last = fnIt + 1;
++            size_t newEnd = fnEnd;
++            while (last != functions.end() && last->base < wantedEnd && last->base == newEnd && scanDiscovered.count(last->base) != 0)
++            {
++                newEnd = last->base + last->size;
++                ++last;
++            }
++            if (last == fnIt + 1)
++                continue;
++
++            for (auto it = fnIt + 1; it != last; ++it)
++            {
++                auto [symBegin, symEnd] = image.symbols.equal_range(it->base);
++                for (auto sym = symBegin; sym != symEnd;)
++                {
++                    if (sym->type == Symbol_Function)
++                        sym = image.symbols.erase(sym);
++                    else
++                        ++sym;
++                }
++                scanDiscovered.erase(it->base);
++                ++mergedCount;
++            }
++
++            fnIt->size = newEnd - fnIt->base;
++            auto [symBegin, symEnd] = image.symbols.equal_range(fnIt->base);
++            for (auto sym = symBegin; sym != symEnd; ++sym)
++            {
++                if (sym->type == Symbol_Function)
++                {
++                    Symbol updated = *sym;
++                    updated.size = fnIt->size;
++                    image.symbols.erase(sym);
++                    image.symbols.insert(std::move(updated));
++                    break;
++                }
++            }
++
++            functions.erase(fnIt + 1, last);
++            changed = true;
++            break; // iterators are invalidated, restart
++        }
++    }
++
++    if (mergedCount != 0)
++        fmt::println("Merged {} jump table fragment(s) into their parent functions", mergedCount);
++
++    // Branches into the middle of the directly following scan-discovered fragment(s) (e.g. the
++    // default/fall-through code of a switch) mean those fragments belong to this function.
++    size_t fallthroughMerged = 0;
++    for (size_t i = 0; i < functions.size(); i++)
++    {
++        auto& fn = functions[i];
++        const auto* section = image.Find(fn.base) != nullptr ? (const uint8_t*)image.Find(fn.base) : nullptr;
++        if (section == nullptr)
++            continue;
++
++        size_t mergeUpTo = i;
++        for (size_t addr = fn.base; addr < fn.base + fn.size; addr += 4)
++        {
++            const uint32_t instruction = ByteSwap(*(const uint32_t*)(section + (addr - fn.base)));
++            if (PPC_BL(instruction))
++                continue;
++
++            size_t target;
++            const uint32_t op = PPC_OP(instruction);
++            if (op == PPC_OP_B && !PPC_BA(instruction))
++                target = addr + PPC_BI(instruction);
++            else if (op == PPC_OP_BC && !PPC_BA(instruction))
++                target = addr + PPC_BD(instruction);
++            else
++                continue;
++
++            if (target < fn.base + fn.size)
++                continue;
++
++            // Walk contiguous scan-discovered fragments following this function.
++            size_t j = i + 1;
++            size_t end = fn.base + fn.size;
++            while (j < functions.size() && functions[j].base == end && scanDiscovered.count(functions[j].base) != 0)
++            {
++                if (target < functions[j].base + functions[j].size)
++                {
++                    if (target != functions[j].base)
++                        mergeUpTo = std::max(mergeUpTo, j);
++                    break;
++                }
++                end = functions[j].base + functions[j].size;
++                j++;
++            }
++        }
++
++        if (mergeUpTo == i)
++            continue;
++
++        for (size_t k = i + 1; k <= mergeUpTo; k++)
++        {
++            auto [symBegin, symEnd] = image.symbols.equal_range(functions[k].base);
++            for (auto sym = symBegin; sym != symEnd;)
++            {
++                if (sym->type == Symbol_Function)
++                    sym = image.symbols.erase(sym);
++                else
++                    ++sym;
++            }
++            scanDiscovered.erase(functions[k].base);
++            ++fallthroughMerged;
++        }
++
++        fn.size = functions[mergeUpTo].base + functions[mergeUpTo].size - fn.base;
++        auto [symBegin, symEnd] = image.symbols.equal_range(fn.base);
++        for (auto sym = symBegin; sym != symEnd; ++sym)
++        {
++            if (sym->type == Symbol_Function)
++            {
++                Symbol updated = *sym;
++                updated.size = fn.size;
++                image.symbols.erase(sym);
++                image.symbols.insert(std::move(updated));
++                break;
++            }
++        }
++
++        functions.erase(functions.begin() + i + 1, functions.begin() + mergeUpTo + 1);
++        i--; // rescan the grown function
++    }
++
++    if (fallthroughMerged != 0)
++        fmt::println("Merged {} fall-through fragment(s) into their parent functions", fallthroughMerged);
+ }
+ 
+ bool Recompiler::Recompile(
+@@ -267,7 +481,9 @@ bool Recompiler::Recompile(
+     // TODO: we could cache these formats in an array
+     auto r = [&](size_t index)
+         {
+-            if ((config.nonArgumentRegistersAsLocalVariables && (index == 0 || index == 2 || index == 11 || index == 12)) || 
++            // r2 stays in the context: some GTA IV code reads it as a global base register without
++            // setting it (lwz rX,N(r2)), which a per-function local would leave uninitialized.
++            if ((config.nonArgumentRegistersAsLocalVariables && (index == 0 || index == 11 || index == 12)) || 
+                 (config.nonVolatileRegistersAsLocalVariables && index >= 14))
+             {
+                 localVariables.r[index] = true;
+@@ -608,7 +824,10 @@ bool Recompiler::Recompile(
+     case PPC_INST_BCTR:
+         if (switchTable != config.switchTables.end())
+         {
+-            println("\tswitch ({}.u64) {{", r(switchTable->second.r));
++            // The index is a 32-bit value: the guest's bounds check (cmplwi) only looks at the low
++            // word, and an index computed from a zero-extended negative number (lwz + addi) has
++            // garbage in the upper word. Switching on u64 then hit __builtin_unreachable().
++            println("\tswitch ({}.u32) {{", r(switchTable->second.r));
+ 
+             for (size_t i = 0; i < switchTable->second.labels.size(); i++)
+             {
+@@ -648,7 +867,19 @@ bool Recompiler::Recompile(
+ 
+     case PPC_INST_BDZ:
+         println("\t--{}.u64;", ctr());
+-        println("\tif ({}.u32 == 0) goto loc_{:X};", ctr(), insn.operands[0]);
++        if (insn.operands[0] < fn.base || insn.operands[0] >= fn.base + fn.size)
++        {
++            // Branch out of the function (shared code between entry points): tail call.
++            println("\tif ({}.u32 == 0) {{", ctr());
++            print("\t");
++            printFunctionCall(insn.operands[0]);
++            println("\t\treturn;");
++            println("\t}}");
++        }
++        else
++        {
++            println("\tif ({}.u32 == 0) goto loc_{:X};", ctr(), insn.operands[0]);
++        }
+         break;
+ 
+     case PPC_INST_BDZLR:
+@@ -658,13 +889,37 @@ bool Recompiler::Recompile(
+ 
+     case PPC_INST_BDNZ:
+         println("\t--{}.u64;", ctr());
+-        println("\tif ({}.u32 != 0) goto loc_{:X};", ctr(), insn.operands[0]);
++        if (insn.operands[0] < fn.base || insn.operands[0] >= fn.base + fn.size)
++        {
++            // Branch out of the function (shared code between entry points): tail call.
++            println("\tif ({}.u32 != 0) {{", ctr());
++            print("\t");
++            printFunctionCall(insn.operands[0]);
++            println("\t\treturn;");
++            println("\t}}");
++        }
++        else
++        {
++            println("\tif ({}.u32 != 0) goto loc_{:X};", ctr(), insn.operands[0]);
++        }
+         break;
+ 
+     case PPC_INST_BDNZF:
+         // NOTE: assuming eq here as a shortcut because all the instructions in the game do that
+         println("\t--{}.u64;", ctr());
+-        println("\tif ({}.u32 != 0 && !{}.eq) goto loc_{:X};", ctr(), cr(insn.operands[0] / 4), insn.operands[1]);
++        if (insn.operands[1] < fn.base || insn.operands[1] >= fn.base + fn.size)
++        {
++            // Branch out of the function (shared code between entry points): tail call.
++            println("\tif ({}.u32 != 0 && !{}.eq) {{", ctr(), cr(insn.operands[0] / 4));
++            print("\t");
++            printFunctionCall(insn.operands[1]);
++            println("\t\treturn;");
++            println("\t}}");
++        }
++        else
++        {
++            println("\tif ({}.u32 != 0 && !{}.eq) goto loc_{:X};", ctr(), cr(insn.operands[0] / 4), insn.operands[1]);
++        }
+         break;
+ 
+     case PPC_INST_BEQ:
+@@ -711,7 +966,12 @@ bool Recompiler::Recompile(
+         break;
+ 
+     case PPC_INST_BLRL:
+-        println("__builtin_debugtrap();");
++        // Indirect call through LR (mtlr rX; blrl).
++        println("\t{}.u32 = ctx.lr;", temp());
++        if (!config.skipLr)
++            println("\tctx.lr = 0x{:X};", base + 4);
++        println("\tPPC_CALL_INDIRECT_FUNC({}.u32);", temp());
++        csrState = CSRState::Unknown; // the call could change it
+         break;
+ 
+     case PPC_INST_BLT:
+@@ -803,6 +1063,10 @@ bool Recompiler::Recompile(
+         // no op
+         break;
+ 
++    case PPC_INST_DCBST:
++        // no op
++        break;
++
+     case PPC_INST_DCBT:
+         // no op
+         break;
+@@ -826,29 +1090,30 @@ bool Recompiler::Recompile(
+         break;
+ 
+     case PPC_INST_DIVD:
+-        println("\t{}.s64 = {}.s64 / {}.s64;", r(insn.operands[0]), r(insn.operands[1]), r(insn.operands[2]));
++        println("\t{}.s64 = ppc_divd({}.s64, {}.s64);", r(insn.operands[0]), r(insn.operands[1]), r(insn.operands[2]));
+         break;
+ 
+     case PPC_INST_DIVDU:
+-        println("\t{}.u64 = {}.u64 / {}.u64;", r(insn.operands[0]), r(insn.operands[1]), r(insn.operands[2]));
++        println("\t{}.u64 = ppc_divdu({}.u64, {}.u64);", r(insn.operands[0]), r(insn.operands[1]), r(insn.operands[2]));
+         if (strchr(insn.opcode->name, '.'))
+             println("\t{}.compare<int32_t>({}.s32, 0, {});", cr(0), r(insn.operands[0]), xer());
+         break;
+ 
+     case PPC_INST_DIVW:
+-        println("\t{}.s32 = {}.s32 / {}.s32;", r(insn.operands[0]), r(insn.operands[1]), r(insn.operands[2]));
++        println("\t{}.s32 = ppc_divw({}.s32, {}.s32);", r(insn.operands[0]), r(insn.operands[1]), r(insn.operands[2]));
+         if (strchr(insn.opcode->name, '.'))
+             println("\t{}.compare<int32_t>({}.s32, 0, {});", cr(0), r(insn.operands[0]), xer());
+         break;
+ 
+     case PPC_INST_DIVWU:
+-        println("\t{}.u32 = {}.u32 / {}.u32;", r(insn.operands[0]), r(insn.operands[1]), r(insn.operands[2]));
++        println("\t{}.u32 = ppc_divwu({}.u32, {}.u32);", r(insn.operands[0]), r(insn.operands[1]), r(insn.operands[2]));
+         if (strchr(insn.opcode->name, '.'))
+             println("\t{}.compare<int32_t>({}.s32, 0, {});", cr(0), r(insn.operands[0]), xer());
+         break;
+ 
+     case PPC_INST_EIEIO:
+-        // no op
++        // Memory barriers are needed on weakly ordered hosts (ARM64); they were no-ops for x86.
++        println("\t__atomic_thread_fence(__ATOMIC_SEQ_CST);");
+         break;
+ 
+     case PPC_INST_EXTSB:
+@@ -999,6 +1264,12 @@ bool Recompiler::Recompile(
+         println("\t{}.f64 = sqrt({}.f64);", f(insn.operands[0]), f(insn.operands[1]));
+         break;
+ 
++    case PPC_INST_FRSQRTE:
++        // Reciprocal square root estimate; computed exactly.
++        printSetFlushMode(false);
++        println("\t{}.f64 = 1.0 / sqrt({}.f64);", f(insn.operands[0]), f(insn.operands[1]));
++        break;
++
+     case PPC_INST_FSQRTS:
+         printSetFlushMode(false);
+         println("\t{}.f64 = double(float(sqrt({}.f64)));", f(insn.operands[0]), f(insn.operands[1]));
+@@ -1216,7 +1487,7 @@ bool Recompiler::Recompile(
+         break;
+ 
+     case PPC_INST_LWSYNC:
+-        // no op
++        println("\t__atomic_thread_fence(__ATOMIC_ACQ_REL);");
+         break;
+ 
+     case PPC_INST_LWZ:
+@@ -1267,7 +1538,7 @@ bool Recompiler::Recompile(
+         break;
+ 
+     case PPC_INST_MFTB:
+-        println("\t{}.u64 = __rdtsc();", r(insn.operands[0]));
++        println("\t{}.u64 = PPC_MFTB();", r(insn.operands[0]));
+         break;
+ 
+     case PPC_INST_MR:
+@@ -1718,7 +1989,7 @@ bool Recompiler::Recompile(
+         break;
+ 
+     case PPC_INST_SYNC:
+-        // no op
++        println("\t__atomic_thread_fence(__ATOMIC_SEQ_CST);");
+         break;
+ 
+     case PPC_INST_TDLGEI:
+@@ -1840,7 +2111,20 @@ bool Recompiler::Recompile(
+ 
+     case PPC_INST_VCMPBFP:
+     case PPC_INST_VCMPBFP128:
+-        println("\t__builtin_debugtrap();");
++        // Bounds compare: bit 31 = !(a <= b), bit 30 = !(a >= -b) (both set for NaN or b < 0).
++        printSetFlushMode(true);
++        for (size_t i = 0; i < 4; i++)
++        {
++            println("\t{0}.u32[{1}] = (!({2}.f32[{1}] <= {3}.f32[{1}]) ? 0x80000000u : 0u) | (!({2}.f32[{1}] >= -{3}.f32[{1}]) ? 0x40000000u : 0u);",
++                vTemp(), i, v(insn.operands[1]), v(insn.operands[2]));
++        }
++        println("\t{} = {};", v(insn.operands[0]), vTemp());
++        if (strchr(insn.opcode->name, '.'))
++        {
++            // CR6: eq = all elements within bounds; lt/gt/so are 0.
++            println("\t{0}.lt = 0; {0}.gt = 0; {0}.so = 0;", cr(6));
++            println("\t{0}.eq = ({1}.u32[0] | {1}.u32[1] | {1}.u32[2] | {1}.u32[3]) == 0;", cr(6), v(insn.operands[0]));
++        }
+         break;
+ 
+     case PPC_INST_VCMPEQFP:
+@@ -2025,6 +2309,55 @@ bool Recompiler::Recompile(
+             println("\t{}.u32[3] = {}.u32;", v(insn.operands[0]), temp());
+             break;
+ 
++        // Operands: type, pack (1 = 32-bit result, 2 = 64-bit), shift. Per Xenia, a 32-bit result goes to
++        // element 3 - shift (host u32[shift]); a 64-bit result (shift < 3) to elements 2 - shift, 3 - shift.
++        case 2: // VPACK_NORMPACKED32 (2:10:10:10 from values biased by 3.0, W biased by 3.0 too)
++        {
++            if (insn.operands[3] != 1 || insn.operands[4] > 3)
++            {
++                println("\t__builtin_debugtrap();");
++                break;
++            }
++            constexpr uint32_t minBits[] = { 0x40400000, 0x403FFE01, 0x403FFE01, 0x403FFE01 };
++            constexpr uint32_t maxBits[] = { 0x40400003, 0x404001FF, 0x404001FF, 0x404001FF };
++            for (size_t i = 0; i < 4; i++)
++            {
++                float lo, hi;
++                memcpy(&lo, &minBits[i], 4);
++                memcpy(&hi, &maxBits[i], 4);
++                println("\t{}.f32[{}] = fminf(fmaxf({}.f32[{}], {:a}f), {:a}f);", vTemp(), i, v(insn.operands[1]), i, double(lo), double(hi));
++            }
++            println("\t{}.u32 = ({}.u32[3] & 0x3FF) | (({}.u32[2] & 0x3FF) << 10) | (({}.u32[1] & 0x3FF) << 20) | (({}.u32[0] & 0x3) << 30);",
++                temp(), vTemp(), vTemp(), vTemp(), vTemp());
++            println("\t{}.u32[{}] = {}.u32;", v(insn.operands[0]), insn.operands[4], temp());
++            break;
++        }
++
++        case 3: // VPACK_FLOAT16_2: x in the high half
++        case 5: // VPACK_FLOAT16_4: words (x, y) and (z, w)
++        {
++            const bool four = insn.operands[2] == 5;
++            if (insn.operands[3] != (four ? 2u : 1u) || insn.operands[4] > (four ? 2u : 3u))
++            {
++                println("\t__builtin_debugtrap();");
++                break;
++            }
++            for (size_t i = 0; i < 4; i++)
++                println("\t{}.u32[{}] = __builtin_bit_cast(uint16_t, (_Float16)fminf(fmaxf({}.f32[{}], -65504.0f), 65504.0f));", vTemp(), i, v(insn.operands[1]), i);
++            println("\t{}.u32 = ({}.u32[3] << 16) | {}.u32[2];", temp(), vTemp(), vTemp());
++            if (four)
++            {
++                println("\t{}.u32[0] = ({}.u32[1] << 16) | {}.u32[0];", vTemp(), vTemp(), vTemp());
++                println("\t{}.u32[{}] = {}.u32[0];", v(insn.operands[0]), insn.operands[4], vTemp());
++                println("\t{}.u32[{}] = {}.u32;", v(insn.operands[0]), insn.operands[4] + 1, temp());
++            }
++            else
++            {
++                println("\t{}.u32[{}] = {}.u32;", v(insn.operands[0]), insn.operands[4], temp());
++            }
++            break;
++        }
++
+         default:
+             println("\t__builtin_debugtrap();");
+             break;
+@@ -2226,6 +2559,16 @@ bool Recompiler::Recompile(
+         println("{} = {};", v(insn.operands[0]), vTemp());
+         break;
+ 
++    case PPC_INST_VPKUWUS:
++    case PPC_INST_VPKUWUS128:
++        for (size_t i = 0; i < 4; i++)
++        {
++            println("\t{0}.u16[{1}] = {2}.u32[{1}] > USHRT_MAX ? USHRT_MAX : {2}.u32[{1}];", vTemp(), i, v(insn.operands[2]));
++            println("\t{0}.u16[{1}] = {2}.u32[{3}] > USHRT_MAX ? USHRT_MAX : {2}.u32[{3}];", vTemp(), i + 4, v(insn.operands[1]), i);
++        }
++        println("\t{} = {};", v(insn.operands[0]), vTemp());
++        break;
++
+     case PPC_INST_EQV:
+         println("\t{}.u64 = ~({}.u64 ^ {}.u64);", r(insn.operands[0]), r(insn.operands[1]), r(insn.operands[2]));
+         if (strchr(insn.opcode->name, '.'))
+@@ -2365,6 +2708,17 @@ bool Recompiler::Recompile(
+             println("\t{} = {};", v(insn.operands[0]), vTemp());
+             break;
+ 
++        case 2: // 2:10:10:10 from element 3: XYZ signed + 3.0 (-512 gives NaN, as in Xenia), W unsigned + 1.0
++            println("\t{}.u32 = {}.u32[0];", temp(), v(insn.operands[1]));
++            for (size_t i = 0; i < 3; i++)
++            {
++                println("\t{}.s32[{}] = 0x40400000 + (int32_t({}.u32 << {}) >> 22);", vTemp(), 3 - i, temp(), 22 - 10 * i);
++                println("\tif ({}.u32[{}] == 0x403FFE00) {}.u32[{}] = 0x7FC00000;", vTemp(), 3 - i, vTemp(), 3 - i);
++            }
++            println("\t{}.u32[0] = 0x3F800000 + ({}.u32 >> 30);", vTemp(), temp());
++            println("\t{} = {};", v(insn.operands[0]), vTemp());
++            break;
++
+         default:
+             println("\t__builtin_debugtrap();");
+             break;
+@@ -2540,6 +2894,7 @@ bool Recompiler::Recompile(const Function& fn)
+ 
+     println("PPC_FUNC_IMPL(__imp__{}) {{", name);
+     println("\tPPC_FUNC_PROLOGUE();");
++    println("\tPPC_FUNC_TRACE(0x{:X});", fn.base);
+ 
+     auto switchTable = config.switchTables.end();
+     bool allRecompiled = true;
+@@ -2557,6 +2912,8 @@ bool Recompiler::Recompile(const Function& fn)
+         if (labels.find(base) != labels.end())
+         {
+             println("loc_{:X}:", base);
++            if (base != fn.base)
++                println("\tPPC_FUNC_TRACE(0x{:X});", base);
+ 
+             // Anyone could jump to this label so we wouldn't know what the CSR state would be.
+             csrState = CSRState::Unknown;
+@@ -2770,6 +3127,16 @@ void Recompiler::Recompile(const std::filesystem::path& headerFilePath)
+     }
+ 
+     SaveCurrentOutData();
++
++    // Remove chunks left over from a previous run that produced more files.
++    for (size_t i = cppFileIndex;; i++)
++    {
++        std::filesystem::path stale = std::filesystem::path(config.directoryPath) / config.outDirectoryPath / fmt::format("ppc_recomp.{}.cpp", i);
++        std::error_code ec;
++        if (!std::filesystem::remove(stale, ec))
++            break;
++        fmt::println("Removed stale {}", stale.filename().string());
++    }
+ }
+ 
+ void Recompiler::SaveCurrentOutData(const std::string_view& name)
+diff --git a/XenonUtils/ppc_context.h b/XenonUtils/ppc_context.h
+index 668aeb1..ba72a00 100644
+--- a/XenonUtils/ppc_context.h
++++ b/XenonUtils/ppc_context.h
+@@ -33,6 +33,18 @@
+ 
+ #define PPC_FUNC_PROLOGUE() __builtin_assume(((size_t)base & 0x1F) == 0)
+ 
++// Optional call and branch-target counters for debugging (one uint32 per instruction slot of the
++// code section, bumped at function entries and at every branch label). The host allocates the array only when tracing is enabled; otherwise the pointer is null
++// and each call costs one load and a predicted branch.
++extern "C" uint32_t* g_ppcFuncTraceCounts;
++#ifndef PPC_FUNC_TRACE
++#define PPC_FUNC_TRACE(addr) \
++    do { \
++        uint32_t* traceCounts_ = g_ppcFuncTraceCounts; \
++        if (traceCounts_ != nullptr) [[unlikely]] traceCounts_[(uint32_t(addr) - PPC_CODE_BASE) >> 2]++; \
++    } while (0)
++#endif
++
+ #ifndef PPC_LOAD_U8
+ #define PPC_LOAD_U8(x) *(volatile uint8_t*)(base + (x))
+ #endif
+@@ -111,8 +123,19 @@
+ 
+ #define PPC_LOOKUP_FUNC(x, y) *(PPCFunc**)(x + PPC_IMAGE_BASE + PPC_IMAGE_SIZE + (uint64_t(uint32_t(y) - PPC_CODE_BASE) * 2))
+ 
++// Called when an indirect call targets an address without a recompiled function.
++struct PPCContext;
++extern "C" void PPCUnresolvedIndirectCall(PPCContext& ctx, uint8_t* base, uint32_t target);
++
+ #ifndef PPC_CALL_INDIRECT_FUNC
+-#define PPC_CALL_INDIRECT_FUNC(x) (PPC_LOOKUP_FUNC(base, x))(ctx, base)
++#define PPC_CALL_INDIRECT_FUNC(x) \
++    do { \
++        const uint32_t indirectTarget_ = uint32_t(x); \
++        PPCFunc* indirectFunc_ = (indirectTarget_ >= PPC_CODE_BASE && indirectTarget_ < PPC_CODE_BASE + PPC_CODE_SIZE) \
++            ? PPC_LOOKUP_FUNC(base, indirectTarget_) : nullptr; \
++        if (indirectFunc_ != nullptr) indirectFunc_(ctx, base); \
++        else PPCUnresolvedIndirectCall(ctx, base, indirectTarget_); \
++    } while (0)
+ // #define PPC_CALL_INDIRECT_FUNC(x) do { \
+ //     printf("Calling PPC_CALL_INDIRECT_FUNC with x = 0x%x and res is 0x%x\n", (uint32_t)(x), base + PPC_IMAGE_BASE + PPC_IMAGE_SIZE + (uint64_t(uint32_t(x) - PPC_CODE_BASE) * 2)); \
+ //     (PPC_LOOKUP_FUNC(base, x))(ctx, base); \
+@@ -121,6 +144,14 @@
+ 
+ typedef void PPCFunc(struct PPCContext& __restrict__ ctx, uint8_t* base);
+ 
++// Integer division. PowerPC leaves the quotient undefined for a zero divisor (and for the most
++// negative value divided by -1) but never traps; x86 div/idiv raise SIGFPE there. Return what
++// AArch64 sdiv/udiv give (0, and the wrapped quotient), so every host behaves like the ARM64 build.
++inline int32_t ppc_divw(int32_t a, int32_t b) { return b == 0 ? 0 : (b == -1 ? int32_t(0u - uint32_t(a)) : a / b); }
++inline uint32_t ppc_divwu(uint32_t a, uint32_t b) { return b == 0 ? 0 : a / b; }
++inline int64_t ppc_divd(int64_t a, int64_t b) { return b == 0 ? 0 : (b == -1 ? int64_t(0ull - uint64_t(a)) : a / b); }
++inline uint64_t ppc_divdu(uint64_t a, uint64_t b) { return b == 0 ? 0 : a / b; }
++
+ struct PPCFuncMapping
+ {
+     size_t guest;
+@@ -314,9 +345,7 @@ struct alignas(0x40) PPCContext
+     PPCRegister r0;
+ #endif
+     PPCRegister r1;
+-#ifndef PPC_CONFIG_NON_ARGUMENT_AS_LOCAL
+-    PPCRegister r2;
+-#endif
++    PPCRegister r2; // always in the context (read as a global base register by some code)
+     PPCRegister r4;
+     PPCRegister r5;
+     PPCRegister r6;
+@@ -708,14 +737,27 @@ inline simde__m128i simde_mm_vctuxs(simde__m128 src1)
+ }
+ 
+ #if defined(__aarch64__) || defined(_M_ARM64)
++// mftb: the guest divides time base ticks by KeQueryPerformanceFrequency (49.875 MHz, the Xenon
++// time base), so the ARM generic timer (often 19.2 or 24 MHz) is rescaled to that rate. Returning
++// raw counter ticks makes game time run at counter/49.875 MHz speed (slow motion).
++// g_ppcTimeBaseScale is 32.32 fixed point and set up by the host before guest code runs.
++extern "C" uint64_t g_ppcTimeBaseScale;
++
+ inline uint64_t __rdtsc()
+ {
+     uint64_t ret;
+     asm volatile("mrs %0, cntvct_el0\n\t"
+                  : "=r"(ret)::"memory");
+-    return ret;
++    return uint64_t(((unsigned __int128)ret * g_ppcTimeBaseScale) >> 32);
+ }
+-#elif !defined(__x86_64__) && !defined(_M_X64)
++#define PPC_MFTB() __rdtsc()
++#elif defined(__x86_64__) || defined(_M_X64)
++// mftb on x86: the TSC ticks at the CPU's nominal rate (GHz), but the guest converts time base
++// ticks with KeQueryPerformanceFrequency (49.875 MHz), so rescale like the ARM path; otherwise
++// game time runs dozens of times too fast. g_ppcTimeBaseScale is calibrated by the host at startup.
++extern "C" uint64_t g_ppcTimeBaseScale;
++#define PPC_MFTB() uint64_t(((unsigned __int128)__builtin_ia32_rdtsc() * g_ppcTimeBaseScale) >> 32)
++#else
+ #   error "Missing implementation for __rdtsc()"
+ #endif
+ 
