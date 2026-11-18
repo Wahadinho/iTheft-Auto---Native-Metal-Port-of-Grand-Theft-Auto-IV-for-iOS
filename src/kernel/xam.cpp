@@ -19,6 +19,7 @@
 // Set when gameplay starts after a save is loaded (see xenos_bridge.inl); used to time input recording/replay.
 std::atomic<int64_t> g_gameplayStartNs{ 0 };
 extern std::atomic<bool> g_xenosCaptureActive; // gpu/xenos_bridge.inl
+std::atomic<bool> g_captureRequested{ false }; // set by the capture key (ui/game_window.cpp)
 std::atomic<bool> g_gameplayStartArmed{ false };
 
 struct XamListener : KernelObject
@@ -532,7 +533,7 @@ uint32_t XamInputGetCapabilities(uint32_t unk, uint32_t userIndex, uint32_t flag
 
 // Debugging aid: RELIBERTY_FUNC_TRACE=1 counts calls of every recompiled guest function. For each
 // press of Y, the functions called during the following second are written to
-// $XDG_RUNTIME_DIR/reliberty/ytrace.txt together with their call counts in the second before the press, so the
+// <debug dir>/ytrace.txt together with their call counts in the second before the press, so the
 // code path a button triggers can be told apart from the per-frame background.
 extern "C" uint32_t* g_ppcFuncTraceCounts = [] () -> uint32_t*
 {
@@ -714,18 +715,22 @@ uint32_t XamInputGetState(uint32_t userIndex, uint32_t flags, XAMINPUT_STATE* st
             state->Gamepad.wButtons |= XAMINPUT_GAMEPAD_Y;
     }
 
-    // Bug reports (dev builds): F12, or L3 + R3 together, captures the current view for analysis
-    // into <live dir>/captures/<date-time>/: frame.ppm (+ .f32), the sun shadow map, the stencil
+    // Bug reports (dev builds): the capture key ("=" by default, see ui/game_window.cpp), or L3 + R3
+    // together, captures the current view for analysis into <debug dir>/captures/<date-time>/: frame.ppm (+ .f32), the sun shadow map, the stencil
     // and the reflection map, and reliberty.log with the next frame's full draw trace (marked
     // "capture N"). Uses the trace and screenshot live triggers of the Xenos bridge, one after
-    // another. F12 is for handhelds whose extra buttons can be mapped to a key (e.g. Steam Input).
+    // another. On handhelds, map a spare button to the key (e.g. Steam Input).
     {
         constexpr uint16_t combo = XAMINPUT_GAMEPAD_LEFT_THUMB | XAMINPUT_GAMEPAD_RIGHT_THUMB;
         static bool s_wasDown = false;
         static std::atomic<bool> s_busy{ false };
         static int s_count = 0;
-        bool down = Debug::kEnabled &&
-            ((state->Gamepad.wButtons & combo) == combo || (GameWindow::s_isFocused && keyboardState[SDL_SCANCODE_F12]));
+        bool down = Debug::kEnabled && (state->Gamepad.wButtons & combo) == combo;
+        if (g_captureRequested.exchange(false))
+        {
+            down = true;
+            s_wasDown = false;
+        }
         // RELIBERTY_CAPTURE_AT=<s>[,<s>...]: the same capture at those seconds after gameplay start
         // (for scripted tests).
         static std::vector<float> s_captureTimes = []

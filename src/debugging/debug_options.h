@@ -9,9 +9,9 @@
 //   [Debug]
 //   XENOS_FRAME_SUMMARY = true
 //
-// Live files (Debug::Live): triggers and outputs while the game runs, in
-// $RELIBERTY_LIVE_DIR, else $XDG_RUNTIME_DIR/reliberty/ (/tmp/reliberty-<uid>/ without it), e.g.
-// `touch $XDG_RUNTIME_DIR/reliberty/screenshot` writes screenshot.ppm next to it.
+// Live files (Debug::Live): triggers and outputs while the game runs, in the debug directory:
+// $RELIBERTY_LIVE_DIR, else <user dir>/debug, i.e. ~/.local/share/reliberty/debug (created when
+// first used), e.g. `touch ~/.local/share/reliberty/debug/screenshot` writes screenshot.ppm there.
 // See docs/debugging.md for the full list.
 
 #include <filesystem>

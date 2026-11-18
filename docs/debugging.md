@@ -33,10 +33,15 @@ XENOS_FRAME_SUMMARY = true
 
 `grep -rn 'Debug::Get("' src` lists them all.
 
-## Captures (F12)
+## Debug directory
 
-In a dev build, **F12** (or L3 + R3 together) captures the current view into
-`<live dir>/captures/<date-time>/`:
+Dev builds keep their debug files in `~/.local/share/reliberty/debug/` (next to the binary in
+portable mode), or in `$RELIBERTY_LIVE_DIR` when that is set. It is created when first used.
+
+## Captures (`=` key)
+
+In a dev build, **`=`** (or L3 + R3 together) captures the current view into
+`<debug dir>/captures/<date-time>/`:
 
 | File | Content |
 |---|---|
@@ -46,14 +51,15 @@ In a dev build, **F12** (or L3 + R3 together) captures the current view into
 | `frame-reflection.ppm` | the reflection map |
 | `reliberty.log` | the log up to that point, with a full draw trace of the captured frame (search for `capture N`) |
 
-Dev builds always write the log to `<live dir>/reliberty.log` as well. On a handheld, map a spare
-button (L4/R4) to the F12 key, e.g. in Steam Input. `CAPTURE_AT=<s,...>` takes the same capture at
+Dev builds always write the log to `<debug dir>/reliberty.log` as well. Another key can be set
+with `[Debug] CAPTURE_KEY = "<SDL key name>"` (e.g. `"F10"`). On a handheld, map a spare button
+(L4/R4) to the key, e.g. in Steam Input. `CAPTURE_AT=<s,...>` takes the same capture at
 fixed times for scripted tests.
 
 ## Live files
 
-While a dev build runs, files in its live directory (`$RELIBERTY_LIVE_DIR`, else
-`$XDG_RUNTIME_DIR/reliberty`) trigger actions; outputs are written there too.
+While a dev build runs, files in its debug directory trigger actions; outputs are written there
+too.
 
 | File | Action |
 |---|---|

@@ -179,7 +179,7 @@ namespace
         }
         const uint32_t writeOffset = uint32_t(pb->outputRb.write_offset() / 256);
         // RELIBERTY_XMA_DUMP=<ctx>,<ctx>...: append each listed context's decoded output (big endian
-        // s16 as written to the ring) to $XDG_RUNTIME_DIR/reliberty/xma-<ctx>.s16.
+        // s16 as written to the ring) to <debug dir>/xma-<ctx>.s16.
         {
             static const std::array<FILE*, kContextCount> s_dumps = [] {
                 std::array<FILE*, kContextCount> files{};

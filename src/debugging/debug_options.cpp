@@ -5,7 +5,6 @@
 #include <cctype>
 #include <cstdlib>
 #include <string>
-#include <unistd.h>
 #include <unordered_map>
 #include <toml++/toml.hpp>
 #include <user/paths.h>
@@ -75,12 +74,10 @@ namespace Debug
         static const std::filesystem::path directory = []
         {
             std::filesystem::path path;
-            if (const char* live = getenv("RELIBERTY_LIVE_DIR"); live != nullptr && live[0] == '/')
-                path = live; // e.g. on disk instead of a RAM-backed runtime directory
-            else if (const char* runtime = getenv("XDG_RUNTIME_DIR"); runtime != nullptr && runtime[0] == '/')
-                path = std::filesystem::path(runtime) / "reliberty";
+            if (const char* live = getenv("RELIBERTY_LIVE_DIR"); live != nullptr && live[0] != 0)
+                path = std::filesystem::absolute(live);
             else
-                path = std::filesystem::path("/tmp") / ("reliberty-" + std::to_string(getuid()));
+                path = GetUserPath() / "debug"; // ~/.local/share/reliberty/debug (next to the binary when portable)
             std::error_code ec;
             std::filesystem::create_directories(path, ec);
             return path;

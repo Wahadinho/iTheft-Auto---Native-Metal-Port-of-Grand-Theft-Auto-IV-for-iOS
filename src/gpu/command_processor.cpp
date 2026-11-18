@@ -306,8 +306,8 @@ namespace
 
     void ExecuteLinear(uint32_t guestAddress, uint32_t dwords, int depth);
 
-    // Frame capture for offline analysis: `touch $XDG_RUNTIME_DIR/reliberty/capture` and the next complete frame
-    // (from one VdSwap packet to the next) is written to $XDG_RUNTIME_DIR/reliberty/frame.bin as
+    // Frame capture for offline analysis: `touch <debug dir>/capture` and the next complete frame
+    // (from one VdSwap packet to the next) is written to <debug dir>/frame.bin as
     //   "LFRM" u32 version, u32 register count, register file (little endian dwords),
     //   then per packet: u32 depth, u32 dword count, packet dwords (header first).
     enum class CaptureState { Idle, Armed, Recording };
@@ -330,7 +330,7 @@ namespace
         {
             std::ofstream out(Debug::Live("frame.bin"), std::ios::binary);
             out.write(reinterpret_cast<const char*>(g_capture.data()), g_capture.size() * sizeof(uint32_t));
-            LOGF_IMPL(Utility, "GpuCP", "Captured one frame: {} dwords -> $XDG_RUNTIME_DIR/reliberty/frame.bin", g_capture.size());
+            LOGF_IMPL(Utility, "GpuCP", "Captured one frame: {} dwords -> <debug dir>/frame.bin", g_capture.size());
             g_capture.clear();
             g_capture.shrink_to_fit();
             g_captureState = CaptureState::Idle;

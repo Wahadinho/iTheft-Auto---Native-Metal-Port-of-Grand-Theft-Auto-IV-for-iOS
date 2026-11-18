@@ -4,8 +4,8 @@
 #include <cstdio>
 #include <mutex>
 
-// Dev builds also keep the log in <live dir>/reliberty.log (rewritten each run), so captures
-// (F12) can include it even when stdout is a terminal.
+// Dev builds also keep the log in <debug dir>/reliberty.log (rewritten each run), so captures
+// ("=" key) can include it even when stdout is a terminal.
 static FILE* LogFile()
 {
     if constexpr (!Debug::kEnabled)

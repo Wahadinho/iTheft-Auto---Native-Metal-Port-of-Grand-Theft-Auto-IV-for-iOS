@@ -352,7 +352,7 @@ namespace XenosBridge
         }
     }
 
-    // RELIBERTY_XENOS_NO_CONSTANT_FETCHES=1, or while $XDG_RUNTIME_DIR/reliberty/no_constant_fetches exists: read the
+    // RELIBERTY_XENOS_NO_CONSTANT_FETCHES=1, or while <debug dir>/no_constant_fetches exists: read the
     // vertex data for fetches the XDK made constant (old behaviour, for A/B tests).
     static bool g_noConstantFetches = Debug::Get("XENOS_NO_CONSTANT_FETCHES") != nullptr;
 
@@ -1438,7 +1438,7 @@ namespace XenosBridge
             }
             // Debug (RELIBERTY_XENOS_SHADOW_STENCIL=1): when a depth resolve is fetched as depth (the
             // shadow map conversion pass), also keep a depth-as-color copy so the stencil left by the
-            // caster passes can be dumped (`echo <address>1 > $XDG_RUNTIME_DIR/reliberty/screenshot`, R = stencil).
+            // caster passes can be dumped (`echo <address>1 > <debug dir>/screenshot`, R = stencil).
             static const bool s_shadowStencil = Debug::Get("XENOS_SHADOW_STENCIL") != nullptr;
             if ((s_shadowStencil || g_xenosCaptureActive.load(std::memory_order_relaxed)) && full != nullptr && RenderFormatIsDepth(full->format) && (fetchFormat == 22 || fetchFormat == 23))
             {
@@ -1782,10 +1782,10 @@ namespace XenosBridge
     };
 
     // Debug: global memory barrier after every vertex/index buffer upload (while
-    // $XDG_RUNTIME_DIR/reliberty/upload_barrier exists).
+    // <debug dir>/upload_barrier exists).
     static bool g_uploadBarrier = false;
     // Debug: global memory barrier after internal passes, bit mask read live from
-    // $XDG_RUNTIME_DIR/reliberty/pass_barrier (1 texture upload, 2 resolve, 4 clear, 8 color->depth,
+    // <debug dir>/pass_barrier (1 texture upload, 2 resolve, 4 clear, 8 color->depth,
     // 16 depth->color, 32 depth restore, 64 copy region).
     static std::atomic<uint32_t> g_passBarrierMask{ 0 };
     static std::atomic<bool> g_barrierSplitOnly{ false };
@@ -1996,7 +1996,7 @@ namespace XenosBridge
         uint32_t extraBlend[3]; // raw RB_BLENDCONTROL1..3, 0 = like RT0
         float halfPixelX, halfPixelY; // D3D9 half-pixel offset in NDC (0: none)
         bool halfPixelFromFramebuffer; // old behaviour: from the framebuffer size
-        bool barrierBefore; // debug: global memory barrier before the draw ($XDG_RUNTIME_DIR/reliberty/barrier_shader)
+        bool barrierBefore; // debug: global memory barrier before the draw (<debug dir>/barrier_shader)
     };
 
     static RenderComparisonFunction ConvertCompare(uint32_t value)
@@ -2074,7 +2074,7 @@ namespace XenosBridge
             return;
         if (args.barrierBefore)
         {
-            // $XDG_RUNTIME_DIR/reliberty/barrier_split exists: only end the render pass (no memory barrier).
+            // <debug dir>/barrier_split exists: only end the render pass (no memory barrier).
             if (g_barrierRebind)
             {
                 // Rebinding the descriptor sets makes Turnip invalidate its bindless descriptor cache.
@@ -2254,8 +2254,8 @@ namespace XenosBridge
     }
 
 
-    // Debug screenshots: `touch $XDG_RUNTIME_DIR/reliberty/screenshot` writes the next presented frontbuffer to
-    // $XDG_RUNTIME_DIR/reliberty/screenshot.ppm (read back a few frames later, once the GPU is done with it).
+    // Debug screenshots: `touch <debug dir>/screenshot` writes the next presented frontbuffer to
+    // <debug dir>/screenshot.ppm (read back a few frames later, once the GPU is done with it).
     static std::unique_ptr<RenderBuffer> g_readbackBuffer;
     static std::mutex g_debugSurfacesMutex;
     static std::unordered_map<uint32_t, GuestSurface*> g_debugSurfaces; // resolve destination -> source surface
@@ -3085,7 +3085,7 @@ namespace XenosBridge
     // or the live file exposure_scale override it). Updated at each swap.
     static float g_exposureScale = 2.0f;
     // Sun shadow caster bookkeeping for the frame (batches start at the stencil marking draws of
-    // the sector passes) and the debug skip read from $XDG_RUNTIME_DIR/reliberty/skip_casters (swap handler):
+    // the sector passes) and the debug skip read from <debug dir>/skip_casters (swap handler):
     //   b<first>[-<last>]  skip the caster draws of those batches (1-4)
     //   c<first>-<last>    skip caster draws by index, counted from the frame's first caster
     //   s                  skip the skinned casters (vertex shader shadowzdir/1: cars, peds)
@@ -3094,9 +3094,9 @@ namespace XenosBridge
     static CasterState g_casterState;
     static CasterSkip g_casterSkip;
     // Debug: skip every draw whose "vs|ps" shader names contain one of the comma separated
-    // substrings in $XDG_RUNTIME_DIR/reliberty/skip_shader (re-read every 15 frames), e.g. "vehglass/1|,interior2".
+    // substrings in <debug dir>/skip_shader (re-read every 15 frames), e.g. "vehglass/1|,interior2".
     static std::vector<std::string> g_skipShaders;
-    // Debug: global memory barrier before draws matching $XDG_RUNTIME_DIR/reliberty/barrier_shader (same syntax,
+    // Debug: global memory barrier before draws matching <debug dir>/barrier_shader (same syntax,
     // "*" = every draw), to find draws that read GPU writes without a barrier.
     static std::vector<std::string> g_barrierShaders;
     static bool MatchesShaderPatterns(const std::vector<std::string>& patterns, const std::string& names)
@@ -3107,7 +3107,7 @@ namespace XenosBridge
         return false;
     }
     // Old behaviour for A/B tests: clamp blended 7e3 colors before blending
-    // (RELIBERTY_XENOS_CLAMP_BLEND_SOURCE=1, or while $XDG_RUNTIME_DIR/reliberty/clamp_blend exists).
+    // (RELIBERTY_XENOS_CLAMP_BLEND_SOURCE=1, or while <debug dir>/clamp_blend exists).
     static bool g_clampBlendSource = Debug::Get("XENOS_CLAMP_BLEND_SOURCE") != nullptr;
     static bool TraceFrame()
     {
@@ -3729,7 +3729,7 @@ namespace XenosBridge
                 }
             }
         }
-        // Experiment: RELIBERTY_XENOS_EXPOSURE_SCALE=<k> (or a number in $XDG_RUNTIME_DIR/reliberty/exposure_scale, read
+        // Experiment: RELIBERTY_XENOS_EXPOSURE_SCALE=<k> (or a number in <debug dir>/exposure_scale, read
         // live) darkens the tone map as if the adapted luminance were k times higher: the final pass
         // (rage_postfx/12) divides ToneMapParams.y (c212.y) by k.
         {
@@ -4353,8 +4353,8 @@ void Video::XenosSwap()
             XenosBridge::g_noConstantFetches = off;
         }
     }
-    // $XDG_RUNTIME_DIR/reliberty/dump_mem: lines of "<gpu address hex> <size hex>"; each range is written to
-    // $XDG_RUNTIME_DIR/reliberty/mem_<address>.bin and the request file removed (debug: textures, buffers).
+    // <debug dir>/dump_mem: lines of "<gpu address hex> <size hex>"; each range is written to
+    // <debug dir>/mem_<address>.bin and the request file removed (debug: textures, buffers).
     {
         static uint32_t s_check = 0;
         if ((++s_check % 15) == 0)
@@ -4379,7 +4379,7 @@ void Video::XenosSwap()
             }
         }
     }
-    // $XDG_RUNTIME_DIR/reliberty/skip_shader: skip draws by shader name (see g_skipShaders).
+    // <debug dir>/skip_shader: skip draws by shader name (see g_skipShaders).
     {
         static uint32_t s_check = 0;
         if ((++s_check % 15) == 0)
@@ -4444,7 +4444,7 @@ void Video::XenosSwap()
             XenosBridge::g_passBarrierMask = mask;
         }
     }
-    // $XDG_RUNTIME_DIR/reliberty/barrier_shader: barrier before draws by shader name (see g_barrierShaders).
+    // <debug dir>/barrier_shader: barrier before draws by shader name (see g_barrierShaders).
     {
         static uint32_t s_check = 0;
         if ((++s_check % 15) == 0)
@@ -4479,7 +4479,7 @@ void Video::XenosSwap()
             XenosBridge::g_barrierShaders = std::move(patterns);
         }
     }
-    // $XDG_RUNTIME_DIR/reliberty/skip_casters: skip sun shadow casters (see CasterSkip), re-read every 15 frames.
+    // <debug dir>/skip_casters: skip sun shadow casters (see CasterSkip), re-read every 15 frames.
     {
         static uint32_t s_check = 0;
         if ((++s_check % 15) == 0)
@@ -4511,7 +4511,7 @@ void Video::XenosSwap()
             current = skip;
         }
     }
-    // `touch $XDG_RUNTIME_DIR/reliberty/clamp_blend`: old 7e3 blend clamping while the file exists (A/B tests).
+    // `touch <debug dir>/clamp_blend`: old 7e3 blend clamping while the file exists (A/B tests).
     {
         static uint32_t s_check = 0;
         static const bool s_env = XenosBridge::g_clampBlendSource;
@@ -4524,7 +4524,7 @@ void Video::XenosSwap()
             XenosBridge::g_clampBlendSource = clamp;
         }
     }
-    // `touch $XDG_RUNTIME_DIR/reliberty/trace`: trace the next frame (draw details and the packet stream).
+    // `touch <debug dir>/trace`: trace the next frame (draw details and the packet stream).
     {
         static uint32_t s_check = 0;
         XenosBridge::g_traceThisFrame = false;

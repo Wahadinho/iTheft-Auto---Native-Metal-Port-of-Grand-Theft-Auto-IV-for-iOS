@@ -5,6 +5,10 @@
 #include <os/version.h>
 #include <app.h>
 #include <sdl_listener.h>
+#include <debugging/debug_options.h>
+#include <atomic>
+
+extern std::atomic<bool> g_captureRequested; // kernel/xam.cpp
 #include <SDL_syswm.h>
 
 #if _WIN32
@@ -43,6 +47,19 @@ int Window_OnSDLEvent(void*, SDL_Event* event)
 
         case SDL_KEYDOWN:
         {
+            // Dev builds: the capture key (default "=", [Debug] CAPTURE_KEY = "<SDL key name>").
+            if constexpr (Debug::kEnabled)
+            {
+                static const SDL_Keycode s_captureKey = []
+                {
+                    const char* name = Debug::Get("CAPTURE_KEY");
+                    const SDL_Keycode key = name != nullptr ? SDL_GetKeyFromName(name) : SDLK_UNKNOWN;
+                    return key != SDLK_UNKNOWN ? key : SDLK_EQUALS;
+                }();
+                if (event->key.keysym.sym == s_captureKey && !event->key.repeat)
+                    g_captureRequested = true;
+            }
+
             switch (event->key.keysym.sym)
             {
                 // Toggle fullscreen on ALT+ENTER.
@@ -98,6 +115,7 @@ int Window_OnSDLEvent(void*, SDL_Event* event)
                     m_isFullscreenKeyReleased = true;
                     break;
             }
+            break;
         }
 
         case SDL_WINDOWEVENT:
