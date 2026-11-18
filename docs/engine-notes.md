@@ -615,3 +615,16 @@ Captures from the laptop (all glitches reproduce there; Turnip set aside).
   filter "base map" samples level 0; a fetch without the computed LOD samples an explicit level
   (`tfetch*Level` / `tfetch*Bias` in shader_common.h). `XENOS_RECOMP_LOD_STATS=1` makes XenosRecomp
   print each fetch that uses them. The walk-spin burst shows matte pavement throughout.
+
+## Shader name checks were dead since the import (2026-11-18)
+
+The bridge identifies a few GTA IV shaders by their cache name, but compared against
+`shader/<name>/<n>.xsh` (the old kit's folder) while reliberty's cache names are
+`shaders/<name>/<n>.xsh`. Every such check failed silently, most visibly the `[Graphics]
+ExposureScale` tone-map correction (ToneMapParams.y / k in `rage_postfx/12`, `/13`, ...), so
+reliberty rendered about twice as bright as intended (blown-out sunlit streets, very bright neon).
+Also affected: the skinned-caster detection and frame summary diagnostics. Fixed by using
+`shaders/`. Night scenes are now much darker than in builds before this fix.
+
+The tone-map switch while turning (`rage_postfx/12` still → `/13` with motion blur, only at high
+camera speed) shows no brightness jump at the switch in a night pan (`screenshot.txt` per shot).

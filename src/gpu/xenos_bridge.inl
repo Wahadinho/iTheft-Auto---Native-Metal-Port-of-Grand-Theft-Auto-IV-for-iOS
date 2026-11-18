@@ -710,6 +710,7 @@ namespace XenosBridge
     static std::unordered_map<uint64_t, CachedTexture> g_textureCache;
     static std::unordered_map<uint32_t, GuestTexture*> g_resolveByAddress;
     static uint32_t g_frameIndex = 0;
+    static const char* g_lastFinalPass = "none"; // the last tone mapping pass drawn (debug screenshots)
 
     // RELIBERTY_XENOS_FRAME_SUMMARY: one line per frame about the sun pass (deferred_lighting/21):
     // its reflection texture (slot 6), dReflectionParams (c209) and the reflection map resolves.
@@ -2431,6 +2432,12 @@ namespace XenosBridge
             std::filesystem::remove(Debug::Live("screenshot").c_str(), ec);
             requestedScreenshot = true;
             requested = g_presentSurface;
+            // Which final (tone mapping) pass made this frame: screenshot.txt next to the image.
+            if (FILE* info = fopen(Debug::Live("screenshot.txt").c_str(), "w"))
+            {
+                fprintf(info, "frame %u final %s\n", g_frameIndex, g_lastFinalPass);
+                fclose(info);
+            }
             if (!text.empty())
             {
                 const uint32_t rawAddress = uint32_t(strtoul(text.c_str(), nullptr, 16));
@@ -3528,7 +3535,7 @@ namespace XenosBridge
                 const uint32_t index = g_casterState.casters++;
                 const auto& skip = g_casterSkip;
                 const uint32_t key = skip.byBatch ? g_casterState.batch : index;
-                const bool skinned = vs != nullptr && vs->shaderCacheEntry != nullptr && strcmp(vs->shaderCacheEntry->filename, "shader/shadowzdir/1.xsh") == 0;
+                const bool skinned = vs != nullptr && vs->shaderCacheEntry != nullptr && strcmp(vs->shaderCacheEntry->filename, "shaders/shadowzdir/1.xsh") == 0;
                 if (TraceFrame())
                     LOGF_IMPL(Utility, "Xenos", "trace f{} draw {} caster batch {} index {}{}", g_frameIndex, g_draws.load(), g_casterState.batch, index, skinned ? " skinned" : "");
                 if (skip.active && (skip.skinnedOnly ? skinned : (key >= skip.first && key <= skip.last)))
@@ -3550,7 +3557,7 @@ namespace XenosBridge
         {
             // Sun pass (deferred_lighting/21): all pixel shader constants, for offline shadow analysis.
             GuestShader* tracePs = GetShader(psContainer, ResourceType::PixelShader);
-            if (tracePs && tracePs->shaderCacheEntry && strcmp(tracePs->shaderCacheEntry->filename, "shader/deferred_lighting/21.xsh") == 0)
+            if (tracePs && tracePs->shaderCacheEntry && strcmp(tracePs->shaderCacheEntry->filename, "shaders/deferred_lighting/21.xsh") == 0)
             {
                 for (uint32_t c = 0; c < 256; c += 4)
                 {
@@ -3578,16 +3585,16 @@ namespace XenosBridge
         {
             ps = GetShader(psContainer, ResourceType::PixelShader);
             if (g_frameSummaryEnabled && ps != nullptr && ps->shaderCacheEntry != nullptr &&
-                strcmp(ps->shaderCacheEntry->filename, "shader/rage_postfx/5.xsh") == 0)
+                strcmp(ps->shaderCacheEntry->filename, "shaders/rage_postfx/5.xsh") == 0)
                 g_frameSummary.exposure = RegF(SHADER_CONSTANT_ALU + (256 + 208) * 4);
             if (g_frameSummaryEnabled && ps != nullptr && ps->shaderCacheEntry != nullptr &&
-                strcmp(ps->shaderCacheEntry->filename, "shader/rage_postfx/6.xsh") == 0)
+                strcmp(ps->shaderCacheEntry->filename, "shaders/rage_postfx/6.xsh") == 0)
             {
                 for (uint32_t i = 0; i < 4; i++)
                     g_frameSummary.adapt[i] = RegF(SHADER_CONSTANT_ALU + (256 + 208 + i) * 4);
             }
             if (g_frameSummaryEnabled && ps != nullptr && ps->shaderCacheEntry != nullptr &&
-                strcmp(ps->shaderCacheEntry->filename, "shader/deferred_lighting/21.xsh") == 0 && (Reg(RB_COLOR_MASK) & 0xF) != 0)
+                strcmp(ps->shaderCacheEntry->filename, "shaders/deferred_lighting/21.xsh") == 0 && (Reg(RB_COLOR_MASK) & 0xF) != 0)
             {
                 if (g_frameSummary.sunDraws++ == 0)
                 {
@@ -3655,7 +3662,7 @@ namespace XenosBridge
                     Reg(SHADER_CONSTANT_FETCH + layout->streams[i].fetchConstant * 2) & 0x1FFFFFFC);
             LOGF_IMPL(Utility, "Xenos", "trace f{} draw {} layout{} streams{}", g_frameIndex, g_draws.load(), elements, streams);
             // Skinned shadow casters: the vertex shader constants (bones from c64).
-            if (vs != nullptr && vs->shaderCacheEntry != nullptr && strcmp(vs->shaderCacheEntry->filename, "shader/shadowzdir/1.xsh") == 0)
+            if (vs != nullptr && vs->shaderCacheEntry != nullptr && strcmp(vs->shaderCacheEntry->filename, "shaders/shadowzdir/1.xsh") == 0)
             {
                 // Highest bone index in the vertex data (BLENDINDICES bytes): the palette it needs.
                 for (uint32_t i = 0; i + 1 < layout->declaration->vertexElementCount; i++)
@@ -3759,7 +3766,7 @@ namespace XenosBridge
             static bool s_exposureOverridden = false;
             if (s_fixedExposure > 0.0f)
             {
-                const bool adapt = ps != nullptr && ps->shaderCacheEntry != nullptr && strcmp(ps->shaderCacheEntry->filename, "shader/rage_postfx/6.xsh") == 0;
+                const bool adapt = ps != nullptr && ps->shaderCacheEntry != nullptr && strcmp(ps->shaderCacheEntry->filename, "shaders/rage_postfx/6.xsh") == 0;
                 if (s_exposureOverridden)
                 {
                     memcpy(&g_device->pixelShaderFloatConstants[52 * 16], aluConstants + 0x400 + 52 * 16, 64);
@@ -3800,11 +3807,22 @@ namespace XenosBridge
             // ToneMapParams register of each tone mapping variant (13/15/17/19: with motion blur,
             // used while the camera turns quickly; 22: another final pass).
             static const std::pair<const char*, uint32_t> s_toneMapRegisters[] = {
-                { "shader/rage_postfx/12.xsh", 212 }, { "shader/rage_postfx/13.xsh", 217 },
-                { "shader/rage_postfx/14.xsh", 212 }, { "shader/rage_postfx/15.xsh", 217 },
-                { "shader/rage_postfx/16.xsh", 212 }, { "shader/rage_postfx/17.xsh", 217 },
-                { "shader/rage_postfx/18.xsh", 212 }, { "shader/rage_postfx/19.xsh", 217 },
-                { "shader/rage_postfx/22.xsh", 209 } };
+                { "shaders/rage_postfx/12.xsh", 212 }, { "shaders/rage_postfx/13.xsh", 217 },
+                { "shaders/rage_postfx/14.xsh", 212 }, { "shaders/rage_postfx/15.xsh", 217 },
+                { "shaders/rage_postfx/16.xsh", 212 }, { "shaders/rage_postfx/17.xsh", 217 },
+                { "shaders/rage_postfx/18.xsh", 212 }, { "shaders/rage_postfx/19.xsh", 217 },
+                { "shaders/rage_postfx/22.xsh", 209 } };
+            if (ps != nullptr && ps->shaderCacheEntry != nullptr)
+            {
+                for (const auto& [name, reg] : s_toneMapRegisters)
+                {
+                    if (strcmp(ps->shaderCacheEntry->filename, name) == 0)
+                    {
+                        g_lastFinalPass = name;
+                        break;
+                    }
+                }
+            }
             const float scale = g_exposureScale;
             if (scale > 0.0f && scale != 1.0f && ps != nullptr && ps->shaderCacheEntry != nullptr)
             {

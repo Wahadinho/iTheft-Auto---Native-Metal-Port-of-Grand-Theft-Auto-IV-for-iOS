@@ -64,7 +64,7 @@ too.
 
 | File | Action |
 |---|---|
-| `screenshot` (touch) | write the next frame to `screenshot.ppm` (and `.f32` for HDR targets) |
+| `screenshot` (touch) | write the next frame to `screenshot.ppm` (and `.f32` for HDR targets); `screenshot.txt` names the frame number and the final tone mapping pass (`rage_postfx/12` still, `/13` motion blur) |
 | `trace` (touch) | trace the next frame into the log |
 | `capture` (touch) | dump the next frame's PM4 command stream to `frame.bin` |
 | `exposure_scale` (number) | live exposure override |
