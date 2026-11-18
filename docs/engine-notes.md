@@ -559,6 +559,19 @@ Captures from the laptop (all glitches reproduce there; Turnip set aside).
   `gta_decal_dirt` draw (512x512 texture 0x10398000); in the "invisible" capture the game does not
   issue it at all. No occlusion queries are used, so it is the game's CPU-side visibility culling;
   a recompiled VMX/FPU difference in that math is the main suspect.
+  - Reviewed against the PowerPC/VMX128 semantics (and Xenia), all correct: vmsum3fp128/vmsum4fp128
+    (lane reversal), vcmp*fp and vcmpbfp with CR6, vrlimi128, vpermwi128, vmaddfp128 and
+    vmaddcfp128 operand order (vA*vD+vB), vctsxs/vctuxs saturation and NaN, vcfsx scaling,
+    vrfi*, fsel operand order, single-precision rounding of fadds/fmuls/fmadds/fdivs/fsqrts,
+    fctiwz saturation. Differences left: vmaxfp/vminfp return the second operand for NaN and may
+    give -0 for (+0, -0); vmaddfp is not fused (one extra rounding). vcmpgtub. has no CR6 update,
+    but the game never uses the record form.
+  - The user also noticed the graffiti fades with view angle (almost gone at 90 degrees); a decal
+    culled at grazing angles may be the game's intent. Needs a console reference.
+- **Camera-movement "mode switch" at night (SGTA401, `pan-out` replay):** traced frames still,
+  slow, medium and fast turning have the same pass structure (41 resolves, the same final pass
+  rage_postfx/12, motion blur /13 only at the highest speed); only scene content differs. Nothing
+  switches in the GPU work, so this waits for the user's retest after the ExposureScale fix.
 
 ## Pause menu exit and archive overlay (2026-11-18)
 
