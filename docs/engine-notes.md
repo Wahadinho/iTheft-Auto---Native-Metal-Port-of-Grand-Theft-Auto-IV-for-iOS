@@ -613,7 +613,7 @@ Captures from the laptop (all glitches reproduce there; Turnip set aside).
 - **Fix:** fetches now follow Xenia's rules: LOD = computed (pixel shaders, `useCompLod`) +
   register LOD (`useRegLod`, set by `setTexLOD` into `texLod`) + bias (signed 7 bits / 16); mip
   filter "base map" samples level 0; a fetch without the computed LOD samples an explicit level
-  (`tfetch*Level` / `tfetch*Bias` in shader_common.h). `XENOS_RECOMP_LOD_STATS=1` makes XenosRecomp
+  (`tfetch*Level` / `tfetch*Bias` in shader_common.h). `XENOS_RECOMP_LOD_STATS=1` (and `XENOS_RECOMP_FILTER_STATS=1` for the filter overrides) makes XenosRecomp
   print each fetch that uses them. The walk-spin burst shows matte pavement throughout.
 
 ## Shader name checks were dead since the import (2026-11-18)
@@ -628,3 +628,8 @@ Also affected: the skinned-caster detection and frame summary diagnostics. Fixed
 
 The tone-map switch while turning (`rage_postfx/12` still → `/13` with motion blur, only at high
 camera speed) shows no brightness jump at the switch in a night pan (`screenshot.txt` per shot).
+
+Sun shadow map: a camera-warped (perspective) 1280x1280 map, re-fitted to the view every frame, so
+its texels move when the camera turns and shadow edges re-rasterise (the "repaint" while turning is
+probably this, with 4 point-sampled taps per receiver). `deferred_lighting/21` fetches it with the
+fetch constant's filters (no instruction overrides: mag/min/mip "use fetch constant"), point here.

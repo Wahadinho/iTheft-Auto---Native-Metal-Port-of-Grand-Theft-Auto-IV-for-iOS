@@ -182,7 +182,7 @@ index e54c999..802802c 100644
  {
      Texture2D<float4> texture = g_Texture2DDescriptorHeap[resourceDescriptorIndex];
 diff --git a/XenosRecomp/shader_recompiler.cpp b/XenosRecomp/shader_recompiler.cpp
-index 777050a..9cb3dea 100644
+index 777050a..691e131 100644
 --- a/XenosRecomp/shader_recompiler.cpp
 +++ b/XenosRecomp/shader_recompiler.cpp
 @@ -17,7 +17,7 @@ static constexpr const char* USAGE_TYPES[] =
@@ -210,7 +210,7 @@ index 777050a..9cb3dea 100644
  };
  
  static constexpr std::pair<DeclUsage, size_t> INTERPOLATORS[] =
-@@ -243,9 +252,38 @@ void ShaderRecompiler::recompile(const VertexFetchInstruction& instr, uint32_t a
+@@ -243,9 +252,41 @@ void ShaderRecompiler::recompile(const VertexFetchInstruction& instr, uint32_t a
  
  void ShaderRecompiler::recompile(const TextureFetchInstruction& instr, bool bicubic)
  {
@@ -242,6 +242,9 @@ index 777050a..9cb3dea 100644
 +            lodSuffix = "Level";
 +            lodArgument = instr.useRegLod ? fmt::format("texLod + {}", lodBias) : fmt::format("{}", lodBias);
 +        }
++        if (getenv("XENOS_RECOMP_FILTER_STATS") != nullptr)
++            fprintf(stderr, "filter: %s const %u mag %u min %u mip %u aniso %u\n", isPixelShader ? "ps" : "vs",
++                uint32_t(instr.constIndex), uint32_t(instr.magFilter), uint32_t(instr.minFilter), uint32_t(instr.mipFilter), uint32_t(instr.anisoFilter));
 +        if (getenv("XENOS_RECOMP_LOD_STATS") != nullptr && !lodSuffix.empty())
 +            fprintf(stderr, "lod: %s const %u %s(%s) comp %u reg %u mipfilter %u\n", isPixelShader ? "ps" : "vs",
 +                uint32_t(instr.constIndex), lodSuffix.c_str(), lodArgument.c_str(), uint32_t(instr.useCompLod), uint32_t(instr.useRegLod), uint32_t(instr.mipFilter));
@@ -250,7 +253,7 @@ index 777050a..9cb3dea 100644
      if (instr.isPredicated)
      {
          indent();
-@@ -264,6 +302,21 @@ void ShaderRecompiler::recompile(const TextureFetchInstruction& instr, bool bicu
+@@ -264,6 +305,21 @@ void ShaderRecompiler::recompile(const TextureFetchInstruction& instr, bool bicu
                  out += SWIZZLES[((instr.srcSwizzle >> (i * 2))) & 0x3];
          };
  
@@ -272,7 +275,7 @@ index 777050a..9cb3dea 100644
      std::string constName;
      const char* constNamePtr = nullptr;
  #ifdef UNLEASHED_RECOMP
-@@ -283,6 +336,14 @@ void ShaderRecompiler::recompile(const TextureFetchInstruction& instr, bool bicu
+@@ -283,6 +339,14 @@ void ShaderRecompiler::recompile(const TextureFetchInstruction& instr, bool bicu
      {
          constName = fmt::format("s{}", instr.constIndex);
          constNamePtr = constName.c_str();
@@ -287,7 +290,7 @@ index 777050a..9cb3dea 100644
      }
  
  #ifdef UNLEASHED_RECOMP
-@@ -349,6 +410,7 @@ void ShaderRecompiler::recompile(const TextureFetchInstruction& instr, bool bicu
+@@ -349,6 +413,7 @@ void ShaderRecompiler::recompile(const TextureFetchInstruction& instr, bool bicu
      }
  
      out += dimension;
@@ -295,7 +298,7 @@ index 777050a..9cb3dea 100644
  
  #ifdef UNLEASHED_RECOMP
      if (bicubic)
-@@ -378,6 +440,9 @@ void ShaderRecompiler::recompile(const TextureFetchInstruction& instr, bool bicu
+@@ -378,6 +443,9 @@ void ShaderRecompiler::recompile(const TextureFetchInstruction& instr, bool bicu
              break;
      }
  
@@ -305,7 +308,7 @@ index 777050a..9cb3dea 100644
      out += ").";
  
      printDstSwizzle(instr.dstSwizzle, true);
-@@ -599,21 +664,25 @@ void ShaderRecompiler::recompile(const AluInstruction& instr)
+@@ -599,21 +667,25 @@ void ShaderRecompiler::recompile(const AluInstruction& instr)
      switch (instr.vectorOpcode)
      {
      case AluVectorOpcode::KillEq:
@@ -331,7 +334,7 @@ index 777050a..9cb3dea 100644
          indent();
          println("clip(any({} != {}) ? -1 : 1);", op(VECTOR_0).expression, op(VECTOR_1).expression);
          break;
-@@ -1264,6 +1333,7 @@ void ShaderRecompiler::recompile(const AluInstruction& instr)
+@@ -1264,6 +1336,7 @@ void ShaderRecompiler::recompile(const AluInstruction& instr)
  
      if (instr.scalarOpcode >= AluScalarOpcode::KillsEq && instr.scalarOpcode <= AluScalarOpcode::KillsOne)
      {
@@ -339,7 +342,7 @@ index 777050a..9cb3dea 100644
          indent();
          out += "clip(ps != 0.0 ? -1 : 1);\n";
      }
-@@ -1290,11 +1360,14 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+@@ -1290,11 +1363,14 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
      assert((shaderContainer->flags & 0xFFFFFF00) == 0x102A1100);
      assert(shaderContainer->constantTableOffset != NULL);
  
@@ -356,7 +359,7 @@ index 777050a..9cb3dea 100644
      const auto constantTableContainer = reinterpret_cast<const ConstantTableContainer*>(shaderData + shaderContainer->constantTableOffset);
      constantTableData = reinterpret_cast<const uint8_t*>(&constantTableContainer->constantTable);
  
-@@ -1356,16 +1429,19 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+@@ -1356,16 +1432,19 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
  
          case RegisterSet::Sampler:
          {
@@ -379,7 +382,7 @@ index 777050a..9cb3dea 100644
              break;
          }
  
-@@ -1425,16 +1501,19 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+@@ -1425,16 +1504,19 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
  
          case RegisterSet::Sampler:
          {
@@ -402,7 +405,7 @@ index 777050a..9cb3dea 100644
              break;
          }
  
-@@ -1484,14 +1563,15 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+@@ -1484,14 +1566,15 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
          {
              const char* constantName = reinterpret_cast<const char*>(constantTableData + constantInfo->name);
  
@@ -420,7 +423,7 @@ index 777050a..9cb3dea 100644
          }
      }
  
-@@ -1660,7 +1740,10 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+@@ -1660,7 +1743,10 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
          if (pixelShader->outputs & PIXEL_SHADER_OUTPUT_COLOR3)
              out += "\tfloat4 oC3 : SV_Target3;\n";
          if (pixelShader->outputs & PIXEL_SHADER_OUTPUT_DEPTH)
@@ -431,7 +434,7 @@ index 777050a..9cb3dea 100644
  
          out += "#endif\n";
      }
-@@ -1899,6 +1982,7 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+@@ -1899,6 +1985,7 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
      out += "\tint aL = 0;\n";
      out += "\tbool p0 = false;\n";
      out += "\tfloat ps = 0.0;\n";
@@ -439,7 +442,7 @@ index 777050a..9cb3dea 100644
      if (isPixelShader)
      {
  #ifdef UNLEASHED_RECOMP
-@@ -2224,6 +2308,23 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+@@ -2224,6 +2311,23 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
                      indent();
                      out += "}\n";
  
