@@ -603,5 +603,15 @@ Captures from the laptop (all glitches reproduce there; Turnip set aside).
     as 8888, `.z` = stencil byte) >= PLAYER_MASK, with a 32x32 wrapped JitterSampler.
 - **Not deferred_lighting/25 or /49:** skipping them (used more in the user's moving capture)
   keeps the gloss.
-- **Next:** skip the remaining lighting and reflection passes during the spin (`skip_shader`), and
-  compare an HDR dump (`.f32`) moving vs. still.
+- **Cause: texture LOD controls were dropped by XenosRecomp.** The sun pass
+  (`deferred_lighting/21`) picks the reflection level itself: `setTexLOD` from the G-buffer's
+  roughness, then a fetch of the paraboloid reflection map (ParabSampler, a 4-level mipped resolve)
+  with use-register-LOD and no computed LOD. The recompiler ignored `SetTextureLod`, the
+  `useCompLod`/`useRegLod` bits, the instruction's LOD bias and the "base map" mip filter, so every
+  pixel-shader fetch used implicit derivatives. Inside that per-pixel branch they are undefined
+  (here mostly mip 0: a mirror on rough pavement) and change with the camera's motion.
+- **Fix:** fetches now follow Xenia's rules: LOD = computed (pixel shaders, `useCompLod`) +
+  register LOD (`useRegLod`, set by `setTexLOD` into `texLod`) + bias (signed 7 bits / 16); mip
+  filter "base map" samples level 0; a fetch without the computed LOD samples an explicit level
+  (`tfetch*Level` / `tfetch*Bias` in shader_common.h). `XENOS_RECOMP_LOD_STATS=1` makes XenosRecomp
+  print each fetch that uses them. The walk-spin burst shows matte pavement throughout.
