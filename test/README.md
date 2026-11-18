@@ -1,0 +1,48 @@
+# Tests
+
+Dev builds only (they use the debug switches and live files, see docs/debugging.md).
+
+## Input recordings (`replays/`)
+
+Gamepad recordings made with `RELIBERTY_INPUT_RECORD`, replayed with `REPLAY=<name>`. They are
+timed from the start of gameplay and begin in Niko's apartment with the save in `profile/`
+(your own save data, gitignored).
+
+| Replay | What it does |
+|---|---|
+| `walk-out2` | walks from the apartment through the corridor onto the street |
+| `walk-rot4` | the same with camera turns outside (shadows, traffic) |
+| `walk-spin` | walks out, then spins the camera at full stick (motion blur tone map) |
+| `phone` | opens the phone (d-pad up) a few seconds in |
+| `walk-rot3`, `walk-rot5` | variations of `walk-rot4` |
+
+## Desktop (`desktop/`)
+
+```
+REPLAY=walk-out2 test/desktop/run-headless.sh 33 build/corridor.ppm
+```
+
+Runs the build in a virtual KWin Wayland session (no window, no sound) in `build/run-x64/`, in
+portable mode with a copy of `profile/`, and takes a screenshot after the given seconds.
+`PRESHOT="..."` runs commands first (e.g. `test/desktop/shot.sh` for more screenshots, or writing
+live files to `build/run-x64/live/`).
+
+## Device (`device/`)
+
+For a handheld reached over ssh. Settings go in `test/device/device.conf` (gitignored):
+
+```
+RELIBERTY_DEVICE=user@host
+RELIBERTY_DEVICE_DIR=/home/user/Projects/reliberty   # working folder on the device (not /tmp)
+RELIBERTY_DEVICE_ENV=/home/user/Projects/reliberty/session.env   # optional, see below
+```
+
+| Script | |
+|---|---|
+| `deploy.sh [preset]` | copy `build/<preset>/dist/reliberty` to the device (keeps `reliberty.prev`) |
+| `run.sh <seconds>` | start the game there (`REPLAY=` works), screenshot to `build/device-shot.ppm`, stop |
+| `faults.sh [seconds]` | GPU page faults the kernel logged in that time (Turnip/msm; read-only) |
+
+The scripts refuse to stop or replace a game someone is playing unless `FORCE=1`.
+`session.env` is the NUL-separated environment of a game started from the device's own UI
+(e.g. `cp /proc/<pid>/environ`), so test runs start inside the same gamescope session.

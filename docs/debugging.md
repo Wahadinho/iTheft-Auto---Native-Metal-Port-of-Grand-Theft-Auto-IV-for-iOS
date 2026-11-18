@@ -1,0 +1,61 @@
+# Debugging
+
+Dev builds (`*-dev` presets) include the debugging tools; release builds compile them out.
+
+## Switches
+
+Set `RELIBERTY_<NAME>` in the environment, or `<NAME>` in a `[Debug]` table of `config.toml`
+(the environment wins):
+
+```toml
+[Debug]
+XENOS_FRAME_SUMMARY = true
+```
+
+| Switch | Effect |
+|---|---|
+| `XENOS_FRAME_SUMMARY` | one summary line per frame (sun draws, exposure, adaptation) |
+| `XENOS_TRACE_FRAMES=<n,...>` | full draw trace of these frame numbers |
+| `XENOS_DEBUG` | verbose Xenos bridge log |
+| `INPUT_RECORD=<file>` / `INPUT_REPLAY=<file>` | record / replay the gamepad, timed from gameplay start (see `test/replays`) |
+| `AUTOPRESS=<frames>`, `AUTOSTICK` | press A through the start screens / hold a stick |
+| `CAPTURE_AT=<s,...>` | capture (trace + screenshot + shadow and reflection maps) at these seconds |
+| `XENOS_EXPOSURE_SCALE=<k>` | override `[Graphics] ExposureScale` |
+| `XENOS_FIXED_EXPOSURE=<lum>` | force the adapted luminance |
+| `DISPLAY_GAMMA_TYPE=<1-3>` | override `[Graphics] DisplayGammaType` |
+| `XENOS_NO_CONSTANT_FETCHES` | old vertex fetch for inputs missing from the declaration |
+| `XENOS_CLAMP_BLEND_SOURCE` | old 7e3 blend clamping |
+| `XENOS_DUMP_FETCHES=<shader>` | log original and patched vertex fetches of matching shaders |
+| `XENOS_NO_TEXTURES`, `XENOS_NO_STENCIL`, `XENOS_NO_CULL`, `XENOS_NO_DEPTH_TEST`, `XENOS_NO_MRT`, `XENOS_NO_ALPHA_TEST`, ... | turn one emulated feature off (A/B tests) |
+| `XENOS_NO_TEXTURE_MIPS`, `XENOS_NO_RESOLVE_MIPS`, `XENOS_NO_EDRAM_ALIASING`, `XENOS_NO_DEPTH_AS_COLOR`, `XENOS_NO_INDEX_CACHE`, `XENOS_NO_BUFFER_CACHE` | turn one optimisation or emulation path off |
+| `XMA_TRACE`, `XMA_DUMP`, `AUDIO_DUMP=<file>` | audio decoder tracing and dumps |
+| `FUNC_TRACE` | guest function call counters (slow) |
+
+`grep -rn 'Debug::Get("' src` lists them all.
+
+## Live files
+
+While a dev build runs, files in its live directory (`$RELIBERTY_LIVE_DIR`, else
+`$XDG_RUNTIME_DIR/reliberty`) trigger actions; outputs are written there too.
+
+| File | Action |
+|---|---|
+| `screenshot` (touch) | write the next frame to `screenshot.ppm` (and `.f32` for HDR targets) |
+| `trace` (touch) | trace the next frame into the log |
+| `capture` (touch) | dump the next frame's PM4 command stream to `frame.bin` |
+| `exposure_scale` (number) | live exposure override |
+| `skip_shader` (patterns) | skip draws whose `vs\|ps` shader names contain one of the comma separated patterns |
+| `barrier_shader` (patterns, `*` = all) | global memory barrier before matching draws |
+| `pass_barrier` (bit mask) | global memory barrier after internal passes |
+| `skip_casters` (`b<n>[-<m>]`, `c<a>-<b>`, `s`) | skip shadow caster batches / casters / skinned casters |
+| `no_constant_fetches`, `clamp_blend`, `upload_barrier`, `barrier_split`, `barrier_rebind` (exist) | A/B switches |
+| `dump_mem` (`<gpu address hex> <size hex>` lines) | write guest memory to `mem_<address>.bin` |
+
+The test scripts in `test/` drive these over ssh on a device, so captures never need button
+presses (which change the game's camera).
+
+## Crashes
+
+On aarch64 Linux a crash handler prints the registers, the guest context and a backtrace of image
+offsets to the log; symbolize them with `llvm-symbolizer --obj=build/<preset>/src/reliberty`
+(unstripped binary).

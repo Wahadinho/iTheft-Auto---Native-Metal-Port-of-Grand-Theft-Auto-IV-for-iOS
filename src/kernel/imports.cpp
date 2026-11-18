@@ -2486,7 +2486,7 @@ uint32_t KeDelayExecutionThread(uint32_t WaitMode, bool Alertable, be<int64_t>* 
     // them to 0 ms turned the game's short sleep loops into busy yield loops. Sleep(0) yields on
     // the Xbox; on a host with idle cores a yield returns at once, so sleep briefly instead.
     static const int64_t s_sleep0Us = [] {
-        const char* value = getenv("RELIBERTY_SLEEP0_US");
+        const char* value = Debug::Get("SLEEP0_US");
         return value != nullptr ? std::max<int64_t>(0, atoll(value)) : int64_t(50);
     }();
     const int64_t ticks = Timeout != nullptr ? int64_t(*Timeout) : INT64_MIN;
@@ -3533,7 +3533,7 @@ extern "C" uint64_t g_ppcTimeBaseScale = [] () -> uint64_t
 {
     uint64_t freq;
     asm volatile("mrs %0, cntfrq_el0" : "=r"(freq));
-    const char* raw = getenv("RELIBERTY_TIMEBASE_RAW");
+    const char* raw = Debug::Get("TIMEBASE_RAW");
     if (freq == 0 || (raw != nullptr && atoi(raw) != 0))
         return 1ull << 32;
     return uint64_t((unsigned __int128)49875000 << 32) / freq;
@@ -3543,7 +3543,7 @@ extern "C" uint64_t g_ppcTimeBaseScale = [] () -> uint64_t
 // once at startup (an invariant TSC is assumed) and scale it to 49.875 MHz.
 extern "C" uint64_t g_ppcTimeBaseScale = [] () -> uint64_t
 {
-    const char* raw = getenv("RELIBERTY_TIMEBASE_RAW");
+    const char* raw = Debug::Get("TIMEBASE_RAW");
     if (raw != nullptr && atoi(raw) != 0)
         return 1ull << 32;
     const auto t0 = std::chrono::steady_clock::now();
@@ -3737,10 +3737,10 @@ uint32_t VdIsHSIOTrainingSucceeded()
 
 // D3D's SetGammaRamp adjusts the display ramp for the display's gamma: 1 = sRGB, 2 = BT.709 (HDTV),
 // 3 = the power returned. Xenia's default, BT.709, looks closest to a 360 on an HDTV.
-// RELIBERTY_DISPLAY_GAMMA_TYPE overrides the type.
+// Config::DisplayGammaType (dev builds: RELIBERTY_DISPLAY_GAMMA_TYPE overrides it).
 void VdGetCurrentDisplayGamma(be<uint32_t>* type, be<float>* power)
 {
-    static const uint32_t s_type = [] { const char* v = getenv("RELIBERTY_DISPLAY_GAMMA_TYPE"); return v ? uint32_t(atoi(v)) : 2u; }();
+    static const uint32_t s_type = [] { const char* v = Debug::Get("DISPLAY_GAMMA_TYPE"); return v ? uint32_t(atoi(v)) : uint32_t(Config::DisplayGammaType); }();
     if (type != nullptr)
         *type = s_type;
     if (power != nullptr)

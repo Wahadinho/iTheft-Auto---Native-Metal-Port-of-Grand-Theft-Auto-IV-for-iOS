@@ -31,6 +31,7 @@ using Microsoft::WRL::ComPtr;
 #include <ankerl/unordered_dense.h>
 #include <ddspp.h>
 #include <ppc/ppc_recomp_shared.h>
+#include <debugging/debug_options.h>
 #include <toml++/toml.hpp>
 #include <zstd.h>
 #include <stb_image.h>

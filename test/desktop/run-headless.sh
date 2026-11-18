@@ -8,7 +8,8 @@
 #   PRESHOT="cmd"      run before the final screenshot (e.g. test/desktop/shot.sh extra shots)
 #
 # The game runs in build/run-x64/ (portable mode) with a copy of test/profile, so your own
-# configuration and saves are never touched. The log goes to build/run-x64/reliberty.log.
+# configuration and saves are never touched. The log goes to build/run-x64/reliberty.log, debug
+# triggers and outputs to build/run-x64/live (RELIBERTY_LIVE_DIR).
 set -u
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 SECS=$1; SHOT="$(realpath -m "$2")"; shift 2
@@ -21,7 +22,8 @@ mkdir -p "$RUN"
 cp "$BIN" "$RUN/reliberty"
 touch "$RUN/portable.txt"
 rm -rf "$RUN/save" && cp -r "$ROOT/test/profile/." "$RUN/"
-rm -f /tmp/reliberty_screenshot /tmp/reliberty_screenshot.ppm /tmp/reliberty_trace
+export RELIBERTY_LIVE_DIR="$RUN/live"
+rm -rf "$RELIBERTY_LIVE_DIR" && mkdir -p "$RELIBERTY_LIVE_DIR"
 
 REPLAY_ENV=()
 if [ -n "${REPLAY:-}" ]; then

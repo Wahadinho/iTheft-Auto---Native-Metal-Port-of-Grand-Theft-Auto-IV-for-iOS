@@ -31,6 +31,8 @@ set(RELIBERTY_CXX_SOURCES
     "stdafx.cpp"
     "${CMAKE_CURRENT_BINARY_DIR}/version.cpp"
 
+    "debugging/debug_options.cpp"
+
     "kernel/imports.cpp"
     "kernel/xdm.cpp"
     "kernel/heap.cpp"

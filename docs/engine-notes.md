@@ -1,0 +1,505 @@
+# Engine notes
+
+How reliberty runs GTA IV, and what was found along the way. These notes started as the change
+log of the build kit that preceded this repository (when the project was a fork of
+LibertyRecomp v1.1.0), so they are in chronological order. Names are updated to reliberty's
+(`RELIBERTY_*` environment variables, `/tmp/reliberty_*` trigger files); paths such as
+`LibertyRecompLib/` refer to what is now `recomp/`, and `kernel/`, `gpu/`, ... live under `src/`.
+
+## Runtime fixes (Milestone 1: game logic runs, nothing rendered yet)
+
+- **File I/O:** the `ReadFile` hook (`sub_829A1F00`) read at the wrong offset (`r6` is
+  `lpNumberOfBytesRead`, not an offset) and the kernel decrypted RPF TOCs that the game decrypts
+  itself. The hook now passes through to the original code, `NtReadFile` returns raw bytes and
+  signals the completion event, and handle→RPF mapping no longer goes stale.
+- **GPU command processor (`gpu/command_processor.cpp`, new):** consumes the ring buffer
+  (32 KB, `CP_RB_WPTR` at 0x7FC80714) and indirect buffers. It executes the sync side of PM4
+  (memory, fence and scratch writes, `WAIT_REG_MEM`, `COND_WRITE`, `INTERRUPT`) and 60 Hz vblank
+  interrupts, and skips drawing. It honours PM4 predication (bin mask/select, type 3 bit 0), which D3D's predicated tiling uses to fire its per-tile CPU callback once; without it the callback ran on every tile, D3D's worker re-ran its command list endlessly and presentation stalled. It replaces the `KeWaitForSingleObject` GPU hacks.
+  `VdSwap` fills its reserved 64 dwords, and `VdGetSystemCommandBuffer` initialises its outputs.
+- **Memory map:** the physical heap overlapped the executable and the function table
+  (0x80000000+). It is now 512 MB at 0xA0000000 with a first-fit allocator, so GPU physical
+  addresses map back exactly. `MmGetPhysicalAddress` returns real physical addresses.
+- **Kernel objects:** handles are validated against a registry of live objects.
+- **TLS:** guest threads get the executable's full static TLS (0x6D0 bytes), initialised from the
+  XEX template. The old 0x100 bytes overlapped the TEB.
+- **Wrong (Sonic '06) hooks removed:**
+  - `CreateDevice` on `sub_829D87E8`, which is really a fence wait.
+  - The effect and GPU memory stubs.
+  - The XMA hooks: `sub_8255C8D8` is a pool lookup in GTA IV.
+  - A logo-skip patch.
+- **Input:** `XamInputGetKeystrokeEx` now generates keystrokes from the gamepad (it used to
+  report "no controller").
+- On the device, `game/common` and `game/xbox360` are symlinks to the source game folder (the
+  installer only copies the top-level files).
+
+## XenonRecomp fixes (`xenonrecomp-fixes.patch`, applied to `tools/XenonRecomp` automatically)
+
+- **Analysis hang:** a conditional branch to before a function's start is treated as leaving the
+  function. A guard also stops any runaway analysis with a warning instead of exhausting memory.
+- **Inline jump tables:** GTA IV keeps its switch tables in `.text` right after the `bctr`. The
+  analysis ends functions at the `bctr`, so the table data and every case block became fake
+  separate functions. Before this fix, 5,747 switch cases in 347 tables compiled to a bare `return`.
+  A post-pass now merges these fragments back into their parent function: 2,483 jump-table
+  fragments and 22 fall-through fragments. Only fragments found by the linear scan are merged;
+  `.pdata`, config and call-target functions are left alone. Result: 0 broken switch cases.
+- **Missing instructions:** added `frsqrte` (159 uses), `vpkuwus`/`vpkuwus128` (4) and `dcbst` (1).
+- **D3D vector pack/unpack and `blrl`:** added `vupkd3d128` 2:10:10:10 (7 uses; the first one hit
+  trapped in gameplay), `vpkd3d128` 2:10:10:10, float16x2 and float16x4 (6), following Xenia's
+  semantics, and `blrl` as an indirect call (1). No `__builtin_debugtrap` remains in the output.
+- **`bdnz`/`bdnzf`/`bdz` leaving the function:** these are now emitted as tail calls, like the other
+  conditional branches. Before, they produced a `goto` to an undeclared label, which failed to compile.
+- **Stale chunks:** chunk files left over from an earlier run that produced more chunks are deleted,
+  so they don't get globbed into the build and cause duplicate symbols.
+- **Time base on ARM (`ppc_context.h`):** `mftb` reads `cntvct_el0`, which ticks at 19.2 MHz on
+  the RP6. The guest divides by `KeQueryPerformanceFrequency` (49.875 MHz), so the game ran at
+  ~38% speed (slow motion at any framerate). The counter is now rescaled to 49.875 MHz using
+  `cntfrq_el0`.
+- **Missing vtable method (`GTA4.toml`):** `0x823A61F8` (`li r3,51; blr`, vtable `0x8200DEEC`
+  slot 2) sits after `sub_823A5EA0`'s jump table inside its `.pdata` range, so it never became a
+  function. Entering a car called it and aborted with `PPCUnresolvedIndirectCall`. A scan of all
+  code-pointer tables in `.rdata`/`.data` found no other such target.
+- **Jump-table index width:** switches were emitted as `switch (rX.u64)`, but the guest bounds
+  check (`cmplwi`) only tests the low word. An index computed from a zero-extended negative value
+  (`lwz` then `addi rX,rY,7` for -7) is `0x1_00000000`; it passes the check, matches no case, and
+  lands in `__builtin_unreachable()`. Switches now use `.u32`. Symptom: Niko could not enter a car
+  as driver (seat-mode matcher `0x8236F140` returned garbage for mode -7), only rear seats.
+- **Debug tracing (`PPC_FUNC_TRACE`):** every function entry and branch label bumps a per-address
+  counter when `RELIBERTY_FUNC_TRACE=1` (or a hex button mask) is set; otherwise it costs one load
+  and branch. Each press of Y (or the mask) writes the counters for the following second, with the
+  counts from the second before, to `/tmp/reliberty-ytrace.txt`. Comparing a failing press with a
+  working one shows where the code paths split.
+- What's left: about 30 unresolved branches, all inside six fake "functions" that are really the
+  exception-handler data words (`0x82A0268C`, ptr) in front of C++ EH functions. Nothing calls them.
+
+## Shaders (Milestone 2)
+
+- Copy `common.rpf` from the game into `private/rpf/` and `RPF DUMP/aes_key.bin` (written by the
+  installer) to `private/aes_key.bin` in this kit. Both are game data; don't share them.
+- `build.sh` runs `rpf_extract.py --shaders` once. It decrypts the RPF2 TOC (AES-256 ×16),
+  inflates the entries (raw deflate) and cuts every shader container out of
+  `shaders/fxl_final/*.fxc` (1,267 shaders). In those files the shaders sit at unaligned offsets,
+  which XenosRecomp's scan would miss.
+- The `xex_shaders` host tool writes the 103 shaders embedded in `default.xex` (built-in D3D and
+  game shaders).
+- Stage 1c compiles all of them with XenosRecomp into `LibertyRecompLib/shader/shader_cache.cpp`
+  (SPIR-V, zstd-compressed).
+- `xenosrecomp-fixes.patch`:
+  - Vertex texture fetch uses `SampleLevel`.
+  - Samplers that have no constant-table entry bind descriptor 0.
+  - Extra vertex inputs: TEXCOORD4-7, COLOR1, BINORMAL1, BLEND*1. They are mirrored in `video.cpp`.
+  - Failed shaders are skipped instead of crashing.
+- At runtime, the game's own `CreatePixelShader`/`CreateVertexShader` (`sub_829D1758`/`sub_829D1868`)
+  check every shader against the cache. On the device: 1,200+ shaders created, 0 missing.
+
+## Rendering (Milestone 3)
+
+`gpu/command_processor.cpp` executes the PM4 ring and `gpu/xenos_bridge.inl` (included by `video.cpp`)
+translates draws, resolves and swaps into `video.cpp` render commands. Emulated Xenos behaviour:
+
+- **Predicated tiling:** three 256-row tiles, each resolving only its own rectangle.
+- **D3D's internal Clear:** a rect list drawn with built-in immediate shaders, turned into real clears.
+- **Clears through a 4x MSAA view:** these clear the 2x-wider surface that shares the same EDRAM, moved to each tile's screen position.
+- **EDRAM aliasing:**
+  - Depth is restored from its resolve texture when the game draws it back as 8888 color. The
+    stencil is then set as the game's restore pass leaves it (0xFF on geometry, 0x80 on sky), see
+    "Stencil and material IDs" below.
+  - Other 8888 writes over depth are decoded as 20e4 depth plus stencil.
+- **Resolves:**
+  - 4x MSAA averaging resolves become 2x2 downsamples, used for the HDR and luminance chains.
+  - The exponent bias is applied.
+  - Resolve textures are sized from the destination pitch and height.
+  - Padded resolves are cropped to their fetch size.
+  - Shadow cascades are composed into their 2048x2048 atlas.
+- **Vertex buffers:** streams of 16 KB or more are cached on the GPU, hashed once per frame.
+- **XenosRecomp:** declares `BLENDINDICES` as `float4` (GTA IV skins with normalized 8888 indices).
+
+Debugging aids (environment variables / files on the device):
+
+- **Automated input:**
+  - `RELIBERTY_AUTOPRESS=<s>` taps START, then A.
+  - `RELIBERTY_AUTOSTICK=start,end,lx,ly,rx,ry[;...]` holds the sticks.
+- **Screenshots and resolve dumps:**
+  - `touch /tmp/reliberty_screenshot` writes `/tmp/reliberty_screenshot.ppm`.
+  - Writing a resolve address in hex to that file dumps that texture and logs its average/min/max.
+  - An unknown address lists every resolve texture.
+  - Write the request file atomically (write to a temp file, then `mv`).
+- **Frame capture:** `touch /tmp/reliberty_capture` writes `/tmp/reliberty_frame.bin` for `tools/frame_dump.py`.
+- **Tracing:** `RELIBERTY_XENOS_TRACE_FRAMES=a-b,c-d` logs aliasing, clear and resolve events.
+- **Toggles:**
+  - `RELIBERTY_XENOS_NO_EDRAM_ALIASING`
+  - `RELIBERTY_XENOS_NO_DRAW_CLEARS`
+  - `RELIBERTY_XENOS_NO_BUFFER_CACHE`
+  - `RELIBERTY_XENOS_KEEP_DEPTH_ON_RESOLVE`
+  - `RELIBERTY_SLEEP0_US` (default 50: Sleep(0) sleeps instead of yielding)
+  - plus the older `RELIBERTY_XENOS_*` switches in the bridge.
+
+## Outdoor rendering, saves and test tooling (2026-11-16)
+
+- **Vertex fetch reordering:** the XDK binds a vertex shader to a declaration by rewriting its
+  vertex fetches (`sub_829DA138`) and reorders them by stream. The bridge now pairs each shader
+  element with the patched fetch that writes the same register (not the one at the same address),
+  and resolves mini fetches in patched order. This fixed smeared/swirly characters (normals were
+  fed as texture coordinates) and rainbow car paint.
+- **Immediate shader matching:** reordered fetch slots are skipped entirely (the set of fetched
+  registers must match), and ALU words that only have bits cleared (D3D prunes interpolator exports
+  in depth-only passes) are accepted. This brought back ~1700 shadow-caster draws per frame
+  (`shadowzdir`). Depth-only draws with D3D's stand-in pixel shader use a host stand-in shader.
+- **Square 1280-pitch surfaces:** the shadow map is a 1280x1280 depth target at the screen's
+  pitch; 720-row host surfaces cut off the lower cascades (black roads). The presented region now
+  comes from the frontbuffer resolve size.
+- **`k_2_10_10_10_FLOAT` targets:** 7e3 floats have no sign and max 31.875; host 16-bit float
+  targets kept negative light, which turned into white blotches after tone mapping. Pixel shader
+  outputs to such targets are clamped (specialization constant `SPEC_CONSTANT_UNSIGNED_FLOAT_RT0`).
+- **2:10:10:10 vertex data** is fetched natively (`R10G10B10A2_SNORM`, added to plume).
+- **Saves/profile:** overwritten saves keep the new display name; `NtWriteFile` handles NT special
+  offsets and reports failures; `NtSetInformationFile` is implemented; profile settings persist in
+  `~/.config/LibertyRecomp/profile_settings.bin`.
+- **Test tooling:** `RELIBERTY_INPUT_RECORD=<file>` / `RELIBERTY_INPUT_REPLAY=<file>` record/replay
+  the pad from gameplay start; `RELIBERTY_FUNC_TRACE=1` counts guest function/branch execution per
+  button press; `RELIBERTY_XENOS_TRACE_FRAMES=a-b` logs every draw, resolve and render-target fetch.
+
+## Audio, alpha test and performance (2026-11-16, evening)
+
+Outdoor test spot (walk-out replay, Retroid Pocket 6, performance profile): ~31 fps -> ~50 fps.
+GPU frame time ~25 ms -> ~17 ms.
+
+- **Audio underruns:** the guest mixer callback submits one 5.3 ms frame per call; one call per tick
+  could never catch up after a late tick, so the SDL queue sat at 1-4 frames and ran dry 20-250
+  times per 10 s. The audio thread now tops the queue up to 8 frames
+  (`RELIBERTY_AUDIO_TARGET_FRAMES`). Stats are logged every 10 s (`[Audio] stats`).
+- **Alpha test / alpha-to-mask** (`RB_COLORCONTROL`, `RB_ALPHA_REF`) is applied: tree leaves lost
+  their black boxes. Alpha-to-mask becomes a test at 0.5 (no MSAA). `RELIBERTY_XENOS_NO_ALPHA_TEST`.
+- **CP thread (was the limit at ~90% of a core):**
+  - the command processor tracks which constant blocks, fetch slots and booleans each packet
+    writes; draws copy and upload only those (was 8 KB and 16 sampler commands per draw);
+    constant loads are bulk copies (`RELIBERTY_XENOS_FULL_CONSTANTS` restores full uploads);
+  - textures and cached vertex buffers get a sparse 64-sample check every frame and a full hash
+    every 16th / 8th frame (`RELIBERTY_XENOS_FULL_TEXTURE_HASH`, `RELIBERTY_XENOS_FULL_BUFFER_HASH`);
+  - index buffers >= 4 KB are cached on the GPU like vertex buffers (`RELIBERTY_XENOS_NO_INDEX_CACHE`).
+- **GPU:**
+  - Turnip renders in sysmem mode (`TU_DEBUG=sysmem` is set at startup unless `TU_DEBUG` or
+    `RELIBERTY_GMEM` is set): binning thousands of shadow-caster draws cost ~4 ms per frame;
+  - predicated tiling dedup: the 2x MSAA G-buffer pass is replayed for 3 screen tiles. The first
+    tile's scene draws and D3D clears are translated with the tile clipping widened to all tiles;
+    the other tiles skip them. Resolves and per-tile rect passes still run per tile, and so does
+    anything after the first tile's first resolve (`RELIBERTY_XENOS_NO_TILE_DEDUP`);
+  - draws without color output skip the pixel shader unless it can kill or writes depth
+    (XenosRecomp records `SHADER_TRAIT_HAS_KILL` / `SHADER_TRAIT_WRITES_DEPTH` in the cache entry's
+    spec constant mask; `RELIBERTY_XENOS_DEPTH_ONLY_PS` keeps them).
+- **Diagnostics:** `[Video] frame stats` every 300 frames (GPU time from timestamps, waits);
+  `touch /tmp/reliberty_trace` logs the next frame's draws and PM4 packet stream (addresses,
+  predication, bin select/mask); `RELIBERTY_AUDIO_DUMP=<file>` writes the final stereo mix as raw
+  float32; XMA contexts log their channel layout (GTA IV music: two mono streams).
+- **XMA split frames:** when a frame continues in an input buffer that is not queued yet, the
+  decoder waits (up to `RELIBERTY_XMA_SPLIT_WAIT_MS`, default 200) instead of dropping the buffer.
+- **Radio/music echo (fixed):** GTA IV plays stereo music as two mono XMA streams (left, right).
+  The Xenia-derived packet scan stopped when fewer than 15 bits (a frame header) were left in a
+  packet, so a frame whose *header* straddles two packets was skipped. Each stream lost 512 samples
+  at different moments and the channels drifted apart (an echo that grew until the station or car
+  changed). `GetPacketInfo` now counts that frame and `Decode` reads its size across the packet
+  boundary. Verified on the intro music: the two decoded streams stay aligned (was 512/1024
+  samples apart within seconds). The audio thread also runs an XMA pass (`XmaHw::Pump`) right
+  before each mixer callback.
+- **XMA debugging:** `RELIBERTY_XMA_TRACE=<file>` (context register changes per run),
+  `RELIBERTY_XMA_DUMP=<ctx>,<ctx>` (decoded PCM to `/tmp/reliberty-xma-<ctx>.s16` and a per-frame
+  decode log to `/tmp/reliberty-xma-<ctx>.frames`).
+
+- **Recompiled code registers (XenonRecomp options):** `ctr_as_local`, `xer_as_local`,
+  `reserved_as_local` and `cr_as_local` are on: those registers live in C++ locals instead of the
+  shared context (smaller binary, about -15% frame time at the test spot). `non_volatile_as_local`
+  and `non_argument_as_local` stay off: GTA IV's MSVC exception funclets (e.g. `sub_829A78CC`) get
+  the parent frame in r12 and read the parent's r14-r31 directly, which per-function locals break
+  (loading hang / crash in CRT init); they would need funclet detection in XenonRecomp. r2 always
+  stays in the context (some code reads it as a global base register).
+- **Kernel waits:** `NtWaitForMultipleObjectsEx` and timed event/semaphore waits sleep on a futex
+  that `Event::Set` / `Semaphore::Release` wake (was polling with yields and 500 us sleeps).
+- **Profiling:** `[Video] frame stats` now has frame-time percentiles (p50/p95/p99/max) and
+  per-frame render counters (framebuffer changes, pipeline binds, constant uploads, buffer binds).
+  `RELIBERTY_GPU_PROFILE_FRAME=<n>` logs GPU time per render pass of render frame n (timestamps at
+  every framebuffer change); `RELIBERTY_LOG_FB_FRAME=<n>` logs that frame's framebuffer changes.
+  Outdoors at the test spot: ~118 passes, shadow casters 5.1 ms (~2000 draws, 1.85 M indices,
+  60% of draws under 300 indices: per-draw cost), G-buffer 2.6 ms, the rest small.
+
+- **Reflection map mips:** GTA IV's 256x256 reflection map (fmt 29, fetched with 3 mip levels at
+  0x194F1000) has each level rendered and resolved separately; the bridge only sampled the base
+  level, giving rough surfaces mirror-sharp reflections (reported as wet-looking pavement while the
+  camera moves). Mip chains of resolves are composed into one mipmapped texture
+  (`RELIBERTY_XENOS_NO_RESOLVE_MIPS` disables). Correct, but not the cause of the "shiny/flat"
+  toggling (see "Stencil and material IDs").
+- **Texture mips:** regular textures now get their mip levels above the packed tail (levels larger
+  than 16 texels: stored one after another at the fetch constant's mip address, power-of-two
+  sizes, padded to 32x32 blocks). GTA IV switches road/pavement reflections between the dynamic
+  reflection map and a static 128x128 DXT1 environment texture (e.g. while the camera turns);
+  sampled without mips the static one looked mirror-sharp.
+  `RELIBERTY_XENOS_NO_TEXTURE_MIPS` disables. The packed tail (<=16 texels) is not uploaded.
+- **Debug:** per-draw texture fetch fields in frame traces (mip min/max, mip address, LOD bias,
+  filters); `PA_CL_CLIP_CNTL` is logged and clip-disable maps to depth clamp
+  (`RELIBERTY_XENOS_NO_DEPTH_CLAMP`; GTA IV's shadow casters don't use it).
+
+Known: an intermittent abort at startup inside SDL's udev device scan
+(`Assertion 'close_nointr(fd) != -EBADF'`, before any game code; relaunch). A constant ~5 ms
+left/right offset in music (one mixer frame; not growing), occasional
+shadow/lighting flicker, possibly wrong exhaust smoke, strong exposure adaptation. At the test
+spot the GPU (~17 ms, ~6 ms of it shadow casters) and the game's own threads now limit together.
+
+## Stencil and material IDs (2026-11-17)
+
+These fix the material IDs and the lighting stencil. They were meant to fix the road/pavement
+switching between a glossy and a flat look, but the user still saw it afterwards (see "Exposure"
+below for the part that turned out to be exposure). Three parts:
+
+- **Material IDs:** the G-buffer pass writes a material ID into stencil, and the sun pass
+  (`deferred_lighting/21`) reads it back from the G-buffer depth resolve (0x1AD7E000) fetched as
+  k_8_8_8_8 (`GBufferStencilTextureSampler`, swizzle ZYXW, stencil = bits 0-7). ID 3 takes a
+  different lighting path (`|stencil*255 - 3| < 0.5`). The bridge bound the depth texture itself, so
+  the shader saw a depth byte: wherever it happened to equal 3, the pixel turned flat, changing
+  with camera distance and angle. Depth resolves fetched as 8888/2_10_10_10 now get a derived RGBA8
+  copy holding the EDRAM word bytes (`xenos_depth_to_color_ps`: 20e4 or unorm24 depth << 8 |
+  stencil, the stencil read through a stencil-aspect view; plume `RenderTextureViewDesc::stencilAspect`).
+  `RELIBERTY_XENOS_NO_DEPTH_AS_COLOR` disables.
+- **Stencil reference registers:** 0x210D is RB_STENCILREFMASK (front faces), 0x210C
+  RB_STENCILREFMASK_BF (back faces of two-sided stencil), as in Xenia. The bridge used 0x210C for
+  everything, so the G-buffer IDs were all 0. Back-face ref/masks now go to Vulkan separately
+  (plume `stencilSeparateBackMasks`). `RELIBERTY_XENOS_STENCIL_REF=back` restores the old behavior.
+- **The stencil the lighting passes test:** after the G-buffer, GTA IV restores scene depth with
+  `deferred_lighting/53`, drawn in EDRAM depth mode (RB_MODECONTROL 5): its color output becomes the
+  raw depth/stencil word, copying the depth bytes and writing stencil 0xFF where depth != 0 and
+  0x80 where it is 0 (sky). The sun pass tests `stencil & 1 == 1`; light volumes are marked with
+  z-fail incr/decr from 0xFF and lit with `!= 0xFF` + replace 0xFF. The bridge's restore copied the
+  G-buffer stencil instead (with the correct refs: no sun at all). It now clears stencil to 0x80 and
+  sets 0xFF where depth != 0 (`RELIBERTY_XENOS_RESTORE_KEEP_STENCIL` keeps the copied stencil).
+
+Cost: one full-screen RGBA8 copy and one stencil pass per frame, within run-to-run noise.
+
+With correct material IDs, interior lights (`deferred_lighting/30`, applied only where
+`stencil & 0x7F >= 8`) work for the first time. Before, interiors were lit by little more than ambient.
+
+## Exposure, half-pixel offset and MRT blending (2026-11-17, night)
+
+Symptom: in interiors (Niko's corridor) bright wall areas such as graffiti pulsed and blew out
+whenever the camera moved. The whole image's brightness swung back and forth (mean luma 53 to 127
+within a second).
+
+- **Cause:** GTA IV's eye adaptation (`rage_postfx/6`) adapts smoothly only when `AdaptTime`
+  (timecycle LumDelay x 10, c209) is >= 1. Below that it uses the current luminance directly, the
+  same on PC. In this interior `AdaptTime` is 0.376 (outdoors ~1.04), so exposure follows the
+  measured luminance frame by frame, which only works if that measurement is right.
+- **What was wrong:** the luminance reduction (320x180 -> ... -> 5x5 -> 1x1) was correct down to
+  5x5. The last pass (`rage_postfx/5`, 16 bilinear taps around the center) sampled the wrong
+  texels: the bridge's D3D9 half-pixel offset was computed from the framebuffer size (here an
+  80-wide EDRAM surface) instead of the viewport (1x1), so the game's half-texel-corrected UVs were
+  off. The measured luminance was then anything from 1.3x to 3.5x the scene average, varying with the view.
+- **Fix:** the half-pixel offset is half a pixel of the draw's viewport, applied while
+  PA_SU_VTX_CNTL (0x2302).pix_center is 0 (D3D9 convention), as Xenia does
+  (`RELIBERTY_XENOS_HALF_PIXEL=vtxcntl|viewport|framebuffer|none`, default vtxcntl). GTA IV
+  uses pix_center 0 (PA_SU_VTX_CNTL = 0x4) for every draw. Note: 0x2301 is PA_SC_AA_CONFIG;
+  `tools/frame_dump.py` had the two names swapped. The measured luminance now tracks the scene
+  (constant ratio) and the corridor's brightness is steady. Outdoor images are slightly less
+  blown out, since outdoor exposure was also measured off-center before.
+- **MRT blending:** each extra render target now uses its own RB_BLENDCONTROL1-3 (0x2209-0x220B)
+  instead of RT0's (`RELIBERTY_XENOS_SHARED_BLEND` restores the old behavior). GTA IV sets all four
+  the same, so this changes nothing visible here.
+- **Diagnostics:**
+  - `RELIBERTY_XENOS_LUM_PROBE` logs per frame the scene mean luminance, the reduction stages, the
+    measured and the adapted luminance.
+  - `RELIBERTY_XENOS_FIXED_EXPOSURE=<lum>` pins the adapted luminance.
+  - The frame summary (`RELIBERTY_XENOS_FRAME_SUMMARY`) includes the adaptation constants and `Exposure`.
+  - Depth/float resolve dumps also write `/tmp/reliberty_screenshot.f32` (raw R32F).
+  - The PM4 `EVENT_WRITE_ZPD` packet (occlusion queries) is handled and logged, though GTA IV doesn't use it.
+- **Vertex textures (fetch constants 16-19):** vertex shader samplers (e.g. `DamageSampler` in
+  every `gta_vehicle_*` shader, water, projected textures, particles) are vertex sampler register r =
+  texture fetch constant 16 + r. XenosRecomp looked them up by register (0) and fell back to
+  descriptor 0, so their shaders sampled a random texture. With any vehicle damage, the vehicle
+  shaders' damage branch decoded that as packed offsets and the car body fell apart. Now
+  XenosRecomp maps VS sampler r to constant 16 + r, with descriptor indices after the shared
+  constants (offset 320: 2D, array, cube, sampler x4). The bridge binds fetch constants 16-19 and
+  their sampler state into those slots. Seen in a trace: 128x128 R32F damage maps, the G-buffer
+  depth and the 1280x1280 sun shadow map are now bound there.
+- **Shadow map clear:** GTA IV clears its 1280x1280 1x shadow depth target through a 640x640 4x
+  MSAA view (2x2 samples per pixel). The bridge's twin clear only doubled the columns (right for
+  the 2x G-buffer), so rows 640-1279 were never cleared. The same host surface also holds the
+  scene depth, so leftover scene/caster depth there acted as a huge invisible shadow caster ("big
+  shadow where nothing drops it"). Twin clears that reach below row 720 now double the rows too
+  (`RELIBERTY_XENOS_TWIN_CLEAR_ROWS=0` restores the old behavior). Verified with an R32F dump of
+  0x1A733000: before, a solid block with Niko's silhouette in the lower half; after, only real casters.
+- **Reflections:** the sun pass (`deferred_lighting/21`) adds the paraboloid reflection map
+  (ParabSampler, slot 6) to every pixel. It is scaled by gloss (G-buffer RT2), Fresnel, RT2.z,
+  dReflectionParams.x and globalScalars.w (c39.w). globalScalars.w is a game-side fade: 0 in
+  interiors, ramping to ~0.40 over ~60 frames when stepping outside. Material ID 3 (trees) takes a
+  separate path. The frame summary logs c39.
+- **Stale vehicle damage:** textures over 16 KB get a sparse 64-sample check per frame and a full
+  hash every 16th frame. Damage maps (128x128 R32F, rewritten a few texels at a time) slipped
+  through, so a freshly hit car could draw with stale damage data for up to ~0.5 s. Vertex textures
+  (fetch constants 16+) are now always fully hashed.
+- **Road gloss:** a user capture driving fast showed constant reflection inputs (globalScalars.w
+  ~0.40, dReflectionParams, slot 6 = live map with 4-5 resolves per frame). The reflection term is
+  map x Fresnel x G-buffer RT2.x/RT2.z, with no shadow factor. It shows up at grazing view angles
+  (low camera while driving fast), which looks like the game's intended behavior.
+- **Still open:** the shiny/flat road toggling did not reproduce on the test replays. The
+  reflection source stayed the dynamic reflection map, with 4-5 reflection resolves every frame.
+  The "whole screen flickers when reflections disappear" part fits the exposure bug above.
+
+## Light volumes, x86_64 build and capture combo (2026-11-17, afternoon)
+
+- **Light volume discs** (kitchen lamp drawn as a flat disc with a wedge-shaped beam):
+  - GTA IV draws each volumetric light twice with additive blending, `deferred_lighting` PS 37/39
+    (back faces) and the identical PS 38/40 that output the *negative* value (front faces). Only
+    the scattering inside the volume is left.
+  - The host clamped every pixel-shader output written to a 7e3 target (`k_2_10_10_10_FLOAT`,
+    formats 3/12) to [0, 31.875], so the subtract pass did nothing.
+  - Like the EDRAM (and Xenia's ROV path), a blended 7e3 target now clamps only the fixed-point
+    alpha before blending (`SPEC_CONSTANT_UNSIGNED_FLOAT_BLEND_RT0`, bits 12-15). Draws without
+    blending still clamp RGB.
+  - Resolves of 7e3 surfaces always go through `xenos_downsample_ps` and clamp each sample to
+    [0, 31.875] / [0, 1] (push constant bit 23). That stands in for the clamp the EDRAM applies
+    after blending, since the host target is RGBA16F.
+  - The paraboloid reflection map (190 alpha-blended draws per frame) is also affected, so road
+    reflections may look different.
+  - A/B switches: `RELIBERTY_XENOS_CLAMP_BLEND_SOURCE=1` or `touch /tmp/reliberty_clamp_blend` (old
+    behaviour while the file exists), and `RELIBERTY_XENOS_NO_7E3_RESOLVE_CLAMP`.
+- **Native x86_64 build** (`TARGET=x64 ./build.sh`, `Containerfile.x64`, output
+  `out/dist/LibertyRecomp-Linux-x64`), for comparing against desktop drivers (RADV):
+  - Integer division: XenonRecomp emitted plain `/`, and x86 `div`/`idiv` raise SIGFPE on a zero
+    divisor, which GTA IV's D3D code (`sub_829E1220`) hits right after the first frame. PowerPC
+    doesn't trap there. `ppc_divw/divwu/divd/divdu` (ppc_context.h) now return what AArch64 does
+    (0, and the wrapped quotient for INT_MIN / -1).
+  - Time base: `mftb` returned the raw TSC (3.5 GHz here) while the guest divides by
+    KeQueryPerformanceFrequency (49.875 MHz), so the game ran ~70x too fast. XenonRecomp now emits
+    `PPC_MFTB()`. On x86 it scales the TSC by `g_ppcTimeBaseScale`, calibrated at startup (log
+    line `[Timebase]`). On ARM it is the existing scaled counter read.
+  - Headless runs on a desktop: `kwin_wayland --virtual --width 1280 --height 720 --socket
+    liberty-test`, then the game with `WAYLAND_DISPLAY=liberty-test SDL_VIDEODRIVER=wayland
+    SDL_AUDIODRIVER=dummy` and DISPLAY unset.
+  - A `portable.txt` next to the binary keeps saves and config in that folder. Game data:
+    `private/x64-run/game` (a copy of the device's `gta4-xbox360`).
+  - Input replays recorded on the device work on the laptop once the time base is right.
+- **Sun shadow map layout:** one 1280x1280 map with a radial (Chebyshev) warp centred on the
+  camera, not four cascades:
+  - `shadowsmartblit/10` stores (1 - depth) x 2 / (1 - max(|x|,|y|)), and `deferred_lighting/21`
+    applies the matching warp to receivers.
+  - Each of the four caster batches is preceded by a stencil-0x7F rect (`shadowsmartblit/0`,
+    passthrough VS).
+  - Frame traces now print the vertices of rect lists.
+  - Viewer: scratchpad `smviz2.py` (undoes the warp).
+- **Capture combo for bug reports:** pressing L3 + R3 together logs "capture N", traces the next
+  frame into the log, and writes `/tmp/reliberty-capture-N.ppm` (frame), `-shadow.f32/.ppm` (sun
+  shadow map), `-reflection.ppm` (reflection map) and `.log` (a copy of the log with the trace).
+  `RELIBERTY_CAPTURE_AT=<s>[,<s>...]` does the same at those seconds after gameplay start.
+
+## Phantom shadows: constant vertex fetches (2026-11-17, evening)
+
+- **Symptom:** big straight-edged shadows "from nothing" that appear and disappear with small camera
+  turns.
+- **How it was found:** bisected live on the device while the user held the view. `echo b3 >
+  /tmp/reliberty_skip_casters` removed it; `c<first>-<last>` narrowed it to skinned shadow casters
+  (`shadowzdir/1`).
+- **Cause:**
+  - Some rigid meshes are drawn with the skinned shadow shader, but their vertex format has no
+    BLENDWEIGHT/BLENDINDICES. For such inputs the XDK patches the vertex fetch so every destination
+    component selects a constant (swizzle 0xB24 = (0, 0, 0, 1)), and nothing is read from memory.
+  - The bridge ignored the constant selects and fetched 4 bytes at offset 0, which are the position
+    floats. That gave random bone indices and weights, so those meshes were skinned with stale
+    registers and flung across the shadow map.
+- **Fix:**
+  - All-constant fetches become a per-layout stride-0 FLOAT4 stream (`kConstantFetch`). Its value is
+    pre-swizzled so that the recompiled shader's baked-in original fetch swizzle yields the patched
+    constants.
+  - With (0, 0, 0, 1) the shader indexes bone 255, which is out of range and reads as zero (as in
+    Xenia), so these meshes collapse instead of casting garbage.
+  - `RELIBERTY_XENOS_NO_CONSTANT_FETCHES=1` restores the old behaviour.
+- **Live debug switches** (re-read every 15 frames):
+  - `/tmp/reliberty_skip_casters` with `b<n>[-<m>]` (caster batches), `c<first>-<last>` (caster
+    indices) or `s` (all skinned casters).
+  - Traced frames also log caster batch/index, vertex layouts, the sun pass PS constants, the
+    skinned casters' VS constants and highest bone index, and (CP) constant loads/writes into c64+.
+  - `RELIBERTY_XENOS_SHADOW_STENCIL=1` keeps the shadow-pass stencil dumpable as `1A733001`; the
+    capture saves it too.
+
+## Display gamma ramp and exposure (2026-11-17, night)
+
+- **Display gamma ramp:** GTA IV programs the 360's scanout ramp (DC_LUT_RW_INDEX 0x1922 +
+  DC_LUT_30_COLOR 0x1925, 256 entries of 10:10:10).
+  - The command processor stores it; the present shader and frontbuffer screenshots apply it in
+    place of the old fixed `pow(c, 1/0.85)`.
+  - `VdGetCurrentDisplayGamma` now returns BT.709 (type 2, power 2.222) like Xenia; D3D builds the
+    ramp from it. Override with `RELIBERTY_DISPLAY_GAMMA_TYPE`.
+  - Equivalent to an sRGB decode followed by a Rec.709 encode (FusionShaders' "X360 gamma ramp").
+    Darks get much darker; mid-grey 128 maps to 0.45. `RELIBERTY_NO_GAMMA_RAMP=1` restores the old
+    curve.
+- **Exposure:** against the user's 360 references (kit `real-xbox360-*.png`), our image is about
+  2x too bright.
+  - `RELIBERTY_XENOS_FIXED_EXPOSURE=24` (twice the measured adapted luminance of 12) matches the
+    corridor reference.
+  - The luminance chain is internally consistent: HDR mean 5.3 -> 5.17 at 320x180 -> 5x5 -> 1x1
+    (16 taps x Exposure/9, as in the PC port).
+  - The tone map is invariant to a global HDR scale, so the cause must be a mismatch somewhere in
+    the chain. Not found yet.
+  - **Compensation, default 2:** `RELIBERTY_XENOS_EXPOSURE_SCALE=<k>`, or a number in
+    `/tmp/reliberty_exposure_scale` (read live), divides ToneMapParams.y of every final tone-map
+    variant by k. The user confirmed 2 on the RP6 (corridor and outdoors).
+    - Variants and their registers: rage_postfx/12, 14, 16, 18 use c212; 13, 15, 17, 19 use c217
+      (the motion-blur variants, active while the camera turns fast); 22 uses c209.
+    - Patching only /12 made the image jump back to the old brightness and "wet" look during fast
+      camera turns.
+    - Remove the compensation once the real cause is found.
+- **Live A/B toggles:** `/tmp/reliberty_no_constant_fetches` (old vertex fetch behaviour) and
+  `/tmp/reliberty_clamp_blend` (old 7e3 clamp).
+
+## Car windows: fetches sharing a register
+
+- **Symptom:** black "duct tape" or cage bars across car windows.
+- **Cause:** `gta_vehicle_vehglass/1` fetches TEXCOORD0 into r7.xy and TEXCOORD1 (dirt UVs) into
+  r7.zw. `GetVertexLayout` matched XDK-patched fetches to declaration elements by destination
+  register only. Both elements got the last fetch writing r7, so the window UVs read the dirt UVs
+  (byte 32 instead of 28) and sampled the glass atlas in the wrong place.
+- **Fix:** match on register plus write mask (destination selects other than 7).
+- **Debug tools added while chasing it:**
+  - `/tmp/reliberty_skip_shader`: comma separated substrings of "vs|ps" shader names; matching
+    draws are skipped. Read live.
+  - `/tmp/reliberty_dump_mem`: lines of "<gpu addr hex> <size hex>"; each range is written to
+    `/tmp/reliberty_mem_<addr>.bin`. Needed on the laptop, where Yama blocks /proc/pid/mem.
+  - `RELIBERTY_XENOS_DUMP_FETCHES=<shader name part>`: original and patched vertex fetch words.
+
+## Missing phone: twin clear rows
+
+- **Symptom:** d-pad up raised the phone, but the phone model and screen never appeared at the
+  bottom right.
+- **How the phone draws:** the game clears the bottom-right depth quarter in two pieces before
+  drawing the phone model there at 1x: x 768-800 on the 1280-pitch buffer, and the rest through
+  a 640-wide 4x MSAA view, (400,184)-(640,360).
+- **Cause:** our "twin" clear onto the 1280-wide host surface kept the rows, which is right only
+  for the 2x G-buffer. So the depth clear landed at (800,184)-(1280,360) and the phone failed
+  the depth test against the scene.
+- **Fix:** twin clears are deferred until the surface is next bound. That draw's MSAA mode
+  decides the rows: 1x doubles them, 2x keeps them.
+  - Clears still pending at a resolve or swap use the old rule: only clears reaching below the
+    screen (the shadow map) double.
+  - The main depth buffer is shared by the 2x G-buffer and the 1x overlays, so "last drawn with"
+    is not enough.
+
+## Crashes on the RP6 (2026-11-18): GPU page faults, startup abort
+
+- **Startup abort** ("Assertion 'close_nointr(fd) != -EBADF' failed", systemd safe_close, inside
+  SDL_UDEV_Scan): the 6-hourly update check (curl in a thread) ran while HostStartup scanned
+  udev devices. Fixed: on Linux the check is opt-in (`RELIBERTY_UPDATE_CHECK=1`) and starts after
+  HostStartup.
+- **GPU page faults (not fixed):** Turnip on the RP6 (Mesa 26.2.6, Adreno 740) logs ~2000 GPU
+  faults per second in every session (`journalctl -k`: "gpu fault ... dir=READ type=TRANSLATION
+  source=UCHE"). Eventually one becomes a hang ("hangcheck recover"), then VK_ERROR_DEVICE_LOST,
+  and a crash in swapchain recreation (the user's 23:52 crash). The laptop (RADV) shows no faults.
+  - Fault addresses: a fairly stable low 32 bits, garbage in bits 32-47 (e.g. 0x0000fe56f638d340).
+  - Count tool: /tmp/faultcount.sh on the device (printed + rate-limited counts). Counts saturate
+    at the kernel's handling rate, so only a result of 0 is conclusive.
+  - **0 faults:** all game draws skipped; TU_DEBUG=flushall; TU_DEBUG=syncdraw; a global memory
+    barrier before every draw (`echo '*' > /tmp/reliberty_barrier_shader`), which costs 49 -> 29 fps.
+  - **Barriers everywhere except one group:** only deferred_lighting brings faults back. Barriers
+    before deferred_lighting+shadow: -95% faults, -15% fps; +gta_default: -99.7%, -22% fps.
+  - **No effect:** per-frame start barrier, barrier after every buffer upload, barrier after
+    every internal pass (`/tmp/reliberty_pass_barrier` mask 127), render pass split alone
+    (`/tmp/reliberty_barrier_split`), descriptor set rebind per draw (`/tmp/reliberty_barrier_rebind`),
+    TU_DEBUG=sysmem / nolrz, RELIBERTY_XENOS_NO_TEXTURES / POSITION_ONLY / EXPAND_INDICES /
+    NO_INDEX_CACHE / NO_BUFFER_CACHE / NO_DEPTH_AS_COLOR / NO_RESOLVE_MIPS.
+  - **Partial:** TU_DEBUG=noubwc (-95%, but -25% fps); TU_DEBUG=push_consts_per_stage (maybe -50%).
+  - plume gained `RenderCommandList::globalMemoryBarrier()` and `splitRenderPass()` (plume-fixes.patch).
+

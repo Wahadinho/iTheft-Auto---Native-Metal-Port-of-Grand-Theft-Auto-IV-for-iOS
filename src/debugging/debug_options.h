@@ -1,0 +1,36 @@
+#pragma once
+
+// Debugging tools: switches, traces, captures and live A/B triggers used to investigate the
+// emulation. Compiled in by the dev presets (RELIBERTY_DEBUG_TOOLS); in release builds every
+// accessor below is a constant, so the code behind it is removed by the compiler.
+//
+// Switches (Debug::Get): set RELIBERTY_<NAME> in the environment, or <NAME> in the [Debug]
+// table of config.toml (the environment wins). Example: RELIBERTY_XENOS_FRAME_SUMMARY=1, or
+//   [Debug]
+//   XENOS_FRAME_SUMMARY = true
+//
+// Live files (Debug::Live): triggers and outputs while the game runs, in
+// $RELIBERTY_LIVE_DIR, else $XDG_RUNTIME_DIR/reliberty/ (/tmp/reliberty-<uid>/ without it), e.g.
+// `touch $XDG_RUNTIME_DIR/reliberty/screenshot` writes screenshot.ppm next to it.
+// See docs/debugging.md for the full list.
+
+#include <filesystem>
+
+namespace Debug
+{
+#ifdef RELIBERTY_DEBUG_TOOLS
+    inline constexpr bool kEnabled = true;
+
+    // The value of switch <name>, or nullptr when it is not set (or set to false in the config).
+    const char* Get(const char* name);
+
+    // Path of live file <name> in the runtime directory (created on first use).
+    std::filesystem::path Live(const char* name);
+    const std::filesystem::path& LiveDirectory();
+#else
+    inline constexpr bool kEnabled = false;
+    inline constexpr const char* Get(const char*) { return nullptr; }
+    inline std::filesystem::path Live(const char*) { return {}; }
+    inline const std::filesystem::path& LiveDirectory() { static const std::filesystem::path empty; return empty; }
+#endif
+}

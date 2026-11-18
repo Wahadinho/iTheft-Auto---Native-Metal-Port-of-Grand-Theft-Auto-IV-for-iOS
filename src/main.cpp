@@ -386,15 +386,6 @@ int main(int argc, char *argv[])
     timeBeginPeriod(1);
 #endif
 
-#if defined(__linux__) && defined(__aarch64__)
-    // Turnip (Adreno): render directly to memory instead of binning into GMEM. The translated
-    // frames have thousands of small draws (shadow casters) per render pass, which the binning
-    // pass replays per tile; sysmem rendering cut GPU frame time from ~25 to ~21.5 ms outdoors on
-    // an Adreno 740. RELIBERTY_GMEM=1 (or an explicit TU_DEBUG) keeps the driver's choice.
-    if (getenv("TU_DEBUG") == nullptr && getenv("RELIBERTY_GMEM") == nullptr)
-        setenv("TU_DEBUG", "sysmem", 0);
-#endif
-
     os::process::CheckConsole();
 
     if (!os::registry::Init())
@@ -440,6 +431,13 @@ int main(int argc, char *argv[])
     }
 
     Config::Load();
+
+    // Turnip (Adreno): render directly to memory instead of binning into GMEM. The translated
+    // frames have thousands of small draws (shadow casters) per render pass, which the binning
+    // pass replays per tile; sysmem rendering cut GPU frame time from ~25 to ~21.5 ms outdoors on
+    // an Adreno 740. Config::AdrenoGmemRendering (or an explicit TU_DEBUG) keeps the driver's choice.
+    if (getenv("TU_DEBUG") == nullptr && !Config::AdrenoGmemRendering)
+        setenv("TU_DEBUG", "sysmem", 0);
 
     if (Config::ShowConsole)
         os::process::ShowConsole();

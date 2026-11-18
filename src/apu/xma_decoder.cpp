@@ -216,7 +216,7 @@ void UpdateLoopStatus(XmaPlayback *playback) {
 // wait too (true: try again later), but not forever: the last buffer of a stream has no successor.
 static bool WaitForNextBuffer(XmaPlayback *playback) {
     static const int64_t s_waitNs = [] {
-        const char* value = getenv("RELIBERTY_XMA_SPLIT_WAIT_MS");
+        const char* value = Debug::Get("XMA_SPLIT_WAIT_MS");
         return int64_t(value ? strtoul(value, nullptr, 10) : 200) * 1000000;
     }();
     const int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(

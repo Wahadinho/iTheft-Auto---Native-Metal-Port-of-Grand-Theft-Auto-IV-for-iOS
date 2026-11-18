@@ -22,3 +22,6 @@ shader_cache.cpp
 # Test save profile (local only, see test/README.md)
 /test/profile/*
 !/test/profile/README.md
+
+# Local device settings for test/device (see test/device/common.sh)
+/test/device/device.conf

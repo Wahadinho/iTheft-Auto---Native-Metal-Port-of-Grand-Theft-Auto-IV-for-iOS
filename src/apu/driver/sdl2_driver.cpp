@@ -88,7 +88,7 @@ static void AudioThread()
         // can never make up for a late tick (the mixer costs ~2.5 ms of a 5.3 ms tick here), so the
         // queue drained to a frame or two and ran dry: audible gaps. Top it up to a target depth.
         static const size_t s_targetFrames = [] {
-            const char* value = getenv("RELIBERTY_AUDIO_TARGET_FRAMES");
+            const char* value = Debug::Get("AUDIO_TARGET_FRAMES");
             return value ? std::clamp<size_t>(strtoul(value, nullptr, 10), 1, 10) : size_t(8);
         }();
         size_t queuedFrames = queuedAudioSize / callbackAudioSize;
@@ -184,7 +184,7 @@ void XAudioSubmitFrame(void* samples)
         }
 
         // RELIBERTY_AUDIO_DUMP=<file>: raw interleaved stereo float32 of the final mix (debugging).
-        static FILE* s_dump = [] { const char* path = getenv("RELIBERTY_AUDIO_DUMP"); return path ? fopen(path, "wb") : nullptr; }();
+        static FILE* s_dump = [] { const char* path = Debug::Get("AUDIO_DUMP"); return path ? fopen(path, "wb") : nullptr; }();
         if (s_dump != nullptr)
             fwrite(audioFrames.data(), sizeof(audioFrames), 1, s_dump);
 

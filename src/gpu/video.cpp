@@ -254,7 +254,7 @@ static int32_t g_profileSlot = -1;               // frame slot holding the profi
 static std::atomic<bool> g_profileRecorded{ false };
 static uint32_t ProfileFrame()
 {
-    static const uint32_t s_frame = [] { const char* v = getenv("RELIBERTY_GPU_PROFILE_FRAME"); return v ? uint32_t(strtoul(v, nullptr, 10)) : ~0u; }();
+    static const uint32_t s_frame = [] { const char* v = Debug::Get("GPU_PROFILE_FRAME"); return v ? uint32_t(strtoul(v, nullptr, 10)) : ~0u; }();
     return s_frame;
 }
 
@@ -3344,9 +3344,9 @@ static void ProcExecuteCommandList(const RenderCommand& cmd)
             } constants;
 
             // The game's display gamma ramp (what the 360 applies on scanout) replaces the default
-            // curve when the game programmed one (RELIBERTY_NO_GAMMA_RAMP=1: old curve). The
+            // curve when the game programmed one (Config::DisplayGammaRamp = false: old curve). The
             // Brightness setting still bends it.
-            static const bool s_noGammaRamp = getenv("RELIBERTY_NO_GAMMA_RAMP") != nullptr;
+            const bool s_noGammaRamp = !Config::DisplayGammaRamp;
             constants.useGammaRamp = !s_noGammaRamp && GpuCP::GetGammaRamp(constants.gammaRamp) ? 1 : 0;
             constants.gamma = constants.useGammaRamp ? 1.0f : 0.85f;
 
@@ -4119,7 +4119,7 @@ static void SetFramebuffer(GuestSurface* renderTarget, GuestSurface* depthStenci
                 settingForClear, g_renderCounters.flushes));
         }
         // RELIBERTY_LOG_FB_FRAME=<n>: log every framebuffer change of render frame n.
-        static const uint32_t s_logFrame = [] { const char* v = getenv("RELIBERTY_LOG_FB_FRAME"); return v ? uint32_t(strtoul(v, nullptr, 10)) : ~0u; }();
+        static const uint32_t s_logFrame = [] { const char* v = Debug::Get("LOG_FB_FRAME"); return v ? uint32_t(strtoul(v, nullptr, 10)) : ~0u; }();
         if (g_renderFrameIndex == s_logFrame)
             LOGF_IMPL(Utility, "Video", "fb change {}: color {}x{} fmt {} depth {}x{} extra {} {} {} clear {} draws so far {}", g_renderCounters.framebufferChanges,
                 renderTarget ? renderTarget->width : 0, renderTarget ? renderTarget->height : 0, renderTarget ? uint32_t(renderTarget->format) : 0,
@@ -5481,7 +5481,7 @@ static RenderFormat ConvertDeclType(uint32_t type)
         // it is fetched natively at full precision (character texture coordinates use it, and
         // 8-bit components smeared their textures). RELIBERTY_XENOS_DEC3N_BYTE4N restores the old
         // per-draw conversion to R8G8B8A8_SNORM.
-        static const bool s_byte4n = getenv("RELIBERTY_XENOS_DEC3N_BYTE4N") != nullptr;
+        static const bool s_byte4n = Debug::Get("XENOS_DEC3N_BYTE4N") != nullptr;
         return s_byte4n ? RenderFormat::R8G8B8A8_SNORM : RenderFormat::R10G10B10A2_SNORM;
     }
     case D3DDECLTYPE_FLOAT16_2:

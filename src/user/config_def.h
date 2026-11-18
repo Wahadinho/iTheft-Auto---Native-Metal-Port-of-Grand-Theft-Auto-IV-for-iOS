@@ -61,5 +61,18 @@ CONFIG_DEFINE_ENUM_LOCALISED("Video", EShadowResolution, ShadowResolution, EShad
 CONFIG_DEFINE_ENUM_LOCALISED("Video", EReflectionResolution, ReflectionResolution, EReflectionResolution::Half, false);
 CONFIG_DEFINE_ENUM_LOCALISED("Video", ERadialBlur, RadialBlur, ERadialBlur::Original, false);
 
+// reliberty's own settings.
+// ExposureScale: tone-mapping compensation; 1 = as emulated, 2 = matches Xbox 360 footage (the
+// emulated scene comes out about twice as bright; the cause is not found yet).
+CONFIG_DEFINE("Graphics", float, ExposureScale, 2.0f, false);
+// DisplayGammaRamp: apply the gamma ramp the game programs into the 360's display output (as on the
+// console); false uses a fixed curve. DisplayGammaType: what the game is told the TV is,
+// 1 = sRGB, 2 = BT.709 (HDTV, like Xenia), 3 = power 2.22.
+CONFIG_DEFINE("Graphics", bool, DisplayGammaRamp, true, false);
+CONFIG_DEFINE("Graphics", int32_t, DisplayGammaType, 2, true);
+// AdrenoGmemRendering: let Turnip (Adreno GPUs) render in tiles (GMEM). Off by default: direct
+// (sysmem) rendering is faster for GTA IV's many small draws.
+CONFIG_DEFINE("Graphics", bool, AdrenoGmemRendering, false, true);
+
 CONFIG_DEFINE_HIDDEN("Codes", bool, DisableDWMRoundedCorners, false, true);
 

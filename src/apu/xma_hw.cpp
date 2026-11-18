@@ -109,7 +109,7 @@ namespace
     // RELIBERTY_XMA_TRACE=<file>: one line per context run that changed something (debugging).
     FILE* TraceFile()
     {
-        static FILE* s_file = [] { const char* path = getenv("RELIBERTY_XMA_TRACE"); return path ? fopen(path, "w") : nullptr; }();
+        static FILE* s_file = [] { const char* path = Debug::Get("XMA_TRACE"); return path ? fopen(path, "w") : nullptr; }();
         return s_file;
     }
 
@@ -179,11 +179,11 @@ namespace
         }
         const uint32_t writeOffset = uint32_t(pb->outputRb.write_offset() / 256);
         // RELIBERTY_XMA_DUMP=<ctx>,<ctx>...: append each listed context's decoded output (big endian
-        // s16 as written to the ring) to /tmp/reliberty-xma-<ctx>.s16.
+        // s16 as written to the ring) to $XDG_RUNTIME_DIR/reliberty/xma-<ctx>.s16.
         {
             static const std::array<FILE*, kContextCount> s_dumps = [] {
                 std::array<FILE*, kContextCount> files{};
-                if (const char* list = getenv("RELIBERTY_XMA_DUMP"))
+                if (const char* list = Debug::Get("XMA_DUMP"))
                 {
                     for (const char* p = list; *p;)
                     {
@@ -191,7 +191,7 @@ namespace
                         const unsigned long ctx = strtoul(p, &end, 10);
                         if (end == p) break;
                         if (ctx < kContextCount)
-                            files[ctx] = fopen(fmt::format("/tmp/reliberty-xma-{}.s16", ctx).c_str(), "wb");
+                            files[ctx] = fopen((Debug::LiveDirectory() / fmt::format("xma-{}.s16", ctx)).c_str(), "wb");
                         p = *end ? end + 1 : end;
                     }
                 }
@@ -202,7 +202,7 @@ namespace
                 fflush(dump);
                 if (pb->frameTrace == nullptr)
                 {
-                    pb->frameTrace = fopen(fmt::format("/tmp/reliberty-xma-{}.frames", index).c_str(), "a");
+                    pb->frameTrace = fopen((Debug::LiveDirectory() / fmt::format("xma-{}.frames", index)).c_str(), "a");
                     if (pb->frameTrace)
                         setvbuf(pb->frameTrace, nullptr, _IOLBF, 0);
                 }

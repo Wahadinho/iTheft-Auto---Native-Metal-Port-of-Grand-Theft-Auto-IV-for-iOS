@@ -1,0 +1,70 @@
+# reliberty
+
+A native Linux port of **Grand Theft Auto IV** (Xbox 360) by static recompilation: the game's
+PowerPC code is translated to C++ and its Xenos GPU shaders to SPIR-V, and the console's kernel,
+GPU and audio hardware are emulated around them. Runs on x86_64 desktops and aarch64 handhelds
+(developed on a Retroid Pocket 6, Adreno 740 / Turnip).
+
+reliberty grew out of [LibertyRecomp](https://github.com/OZORDI/LibertyRecomp) (itself built on the
+UnleashedRecomp/MarathonRecomp work) and is now an independent project: a GPU command processor
+and Xenos-to-Vulkan bridge, XMA audio hardware, display gamma, and many fixes, with the Sonic-era
+installer, menus and assets removed. See [NOTICE](NOTICE) and [docs/engine-notes.md](docs/engine-notes.md).
+
+**Status:** the game boots, loads saves and plays; rendering is close to the console but not
+finished, and there are known GPU faults on Turnip (see the engine notes).
+
+## You need your own copy of the game
+
+This repository contains **no game code or data**, and no binaries are published: a reliberty
+binary contains code recompiled from your `default.xex`, so it is only for you.
+
+Put the contents of your GTA IV Xbox 360 disc into [`gamefiles/`](gamefiles/README.md).
+
+## Building
+
+Needs only `podman` (everything else runs in a container):
+
+```
+git clone --recursive <this repository> reliberty && cd reliberty
+# copy your game into gamefiles/ first
+tools/build/build.sh x64-release        # or x64-dev, arm64-release, arm64-dev
+```
+
+The binary is `build/<preset>/dist/reliberty`. See [docs/building.md](docs/building.md).
+
+| Preset | For |
+|---|---|
+| `x64-release`, `arm64-release` | playing: optimised, debug tools compiled out |
+| `x64-dev`, `arm64-dev` | development: debug info, traces, screenshots, live A/B switches ([docs/debugging.md](docs/debugging.md)) |
+
+## Running
+
+```
+build/x64-release/dist/reliberty
+```
+
+The game files are looked up in `--gamefiles <folder>`, `$RELIBERTY_GAMEFILES`, `gamefiles/` next
+to the binary, then `~/.local/share/reliberty/gamefiles`. Settings are in
+`~/.config/reliberty/config.toml`, saves in `~/.local/share/reliberty/` (a `portable.txt` next to
+the binary keeps both beside it instead).
+
+Settings worth knowing (`config.toml`):
+
+| Setting | Default | |
+|---|---|---|
+| `[Graphics] ExposureScale` | `2.0` | tone-mapping compensation; 2 matches the console's brightness |
+| `[Graphics] DisplayGammaRamp` | `true` | apply the gamma ramp the game programs for the TV, as on the console |
+| `[Graphics] DisplayGammaType` | `2` | the TV the game is told about: 1 sRGB, 2 BT.709 (HDTV), 3 power 2.22 |
+| `[Graphics] AdrenoGmemRendering` | `false` | let Turnip use tiled (GMEM) rendering; direct rendering is faster here |
+| `[Video] Fullscreen`, `VSync`, `FPS`, `ResolutionScale`, `Brightness` | | |
+| `[Audio] MasterVolume`, `MusicVolume`, `EffectsVolume` | | |
+
+## Testing
+
+[`test/`](test/README.md) has input recordings and scripts that run a build headless on the
+desktop or on a handheld over ssh, take screenshots and count GPU faults.
+
+## License
+
+GPL-3.0, see [COPYING](COPYING). Grand Theft Auto IV is a trademark of Take-Two Interactive; this
+project is not affiliated with or endorsed by Take-Two or Rockstar Games.

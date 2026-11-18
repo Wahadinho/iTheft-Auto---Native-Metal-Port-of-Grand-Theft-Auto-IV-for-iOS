@@ -1,0 +1,29 @@
+reliberty
+Copyright (C) 2026 reliberty contributors
+
+This program is free software: you can redistribute it and/or modify it under the terms of the
+GNU General Public License version 3 (see COPYING).
+
+reliberty is derived from LibertyRecomp (https://github.com/OZORDI/LibertyRecomp, GPL-3.0),
+imported at commit 4a647c69, which in turn builds on the UnleashedRecomp and MarathonRecomp
+projects by hedge-dev, sonicnext-dev and contributors (GPL-3.0).
+
+reliberty contains no code or data from Grand Theft Auto IV. The game is recompiled at build time
+from the player's own copy. Grand Theft Auto IV is a trademark of Take-Two Interactive Software;
+reliberty is not affiliated with or endorsed by Take-Two Interactive or Rockstar Games.
+
+Third-party components (git submodules, under their own licenses):
+  tools/XenonRecomp, tools/XenosRecomp   MIT, hedge-dev and contributors (patched, tools/patches/)
+  thirdparty/plume                       MIT, renderbag and contributors (patched, tools/patches/)
+  thirdparty/SDL                         zlib, Sam Lantinga
+  thirdparty/imgui                       MIT, Omar Cornut
+  thirdparty/implot                      MIT, Evan Pezent
+  thirdparty/json                        MIT, Niels Lohmann
+  thirdparty/magic_enum                  MIT, Daniil Goncharov
+  thirdparty/stb                         MIT / public domain, Sean Barrett
+  thirdparty/unordered_dense             MIT, Martin Leitner-Ankerl
+  thirdparty/concurrentqueue             BSD / Boost, Cameron Desrochers
+  thirdparty/ddspp                       MIT, Emilio López
+  thirdparty/ffmpeg-core                 LGPL (FFmpeg), sonicnext-dev build
+  thirdparty/vcpkg                       MIT, Microsoft
+  thirdparty/o1heap                      MIT, Pavel Kirienko

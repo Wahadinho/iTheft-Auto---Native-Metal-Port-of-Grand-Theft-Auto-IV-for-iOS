@@ -532,11 +532,11 @@ uint32_t XamInputGetCapabilities(uint32_t unk, uint32_t userIndex, uint32_t flag
 
 // Debugging aid: RELIBERTY_FUNC_TRACE=1 counts calls of every recompiled guest function. For each
 // press of Y, the functions called during the following second are written to
-// /tmp/reliberty-ytrace.txt together with their call counts in the second before the press, so the
+// $XDG_RUNTIME_DIR/reliberty/ytrace.txt together with their call counts in the second before the press, so the
 // code path a button triggers can be told apart from the per-frame background.
 extern "C" uint32_t* g_ppcFuncTraceCounts = [] () -> uint32_t*
 {
-    const char* value = getenv("RELIBERTY_FUNC_TRACE");
+    const char* value = Debug::Get("FUNC_TRACE");
     if (value == nullptr || strtoul(value, nullptr, 0) == 0)
         return nullptr;
     return new uint32_t[PPC_CODE_SIZE / 4]();
@@ -545,7 +545,7 @@ extern "C" uint32_t* g_ppcFuncTraceCounts = [] () -> uint32_t*
 // RELIBERTY_FUNC_TRACE=1 traces Y; a hex button mask (e.g. 0x1000 for A) traces other buttons.
 static const uint16_t g_traceButtons = [] () -> uint16_t
 {
-    const char* value = getenv("RELIBERTY_FUNC_TRACE");
+    const char* value = Debug::Get("FUNC_TRACE");
     const unsigned long mask = value ? strtoul(value, nullptr, 0) : 0;
     return mask > 1 ? uint16_t(mask) : uint16_t(XAMINPUT_GAMEPAD_Y);
 }();
@@ -566,7 +566,7 @@ static void TraceButtonWindows(uint16_t buttons)
     static Clock::time_point s_baselineTime = Clock::now(), s_previousTime = s_baselineTime, s_pressTime, s_releaseTime;
     static bool s_windowOpen = false, s_held = false;
     static int s_windows = 0;
-    static FILE* s_file = fopen("/tmp/reliberty-ytrace.txt", "w");
+    static FILE* s_file = fopen(Debug::Live("ytrace.txt").c_str(), "w");
 
     std::lock_guard lock(s_lock);
     const auto now = Clock::now();
@@ -624,7 +624,7 @@ static void TraceButtonWindows(uint16_t buttons)
 PPC_FUNC_IMPL(__imp__sub_829DA138);
 PPC_FUNC(sub_829DA138)
 {
-    static const bool s_debug = getenv("RELIBERTY_XENOS_DEBUG") != nullptr;
+    static const bool s_debug = Debug::Get("XENOS_DEBUG") != nullptr;
     if (s_debug)
     {
         static std::mutex s_lock;
@@ -716,8 +716,8 @@ uint32_t XamInputGetState(uint32_t userIndex, uint32_t flags, XAMINPUT_STATE* st
 
     // Bug reports: pressing L3 + R3 together captures the current view for analysis: the next frame's
     // full draw trace goes to the log (marked "capture N"), and the frame, the sun shadow map and the
-    // reflection map are written to /tmp/reliberty-capture-N*.{ppm,f32}. Uses the /tmp/reliberty_trace and
-    // /tmp/reliberty_screenshot debug triggers of the Xenos bridge, one after another.
+    // reflection map are written to $XDG_RUNTIME_DIR/reliberty/capture-N*.{ppm,f32}. Uses the $XDG_RUNTIME_DIR/reliberty/trace and
+    // $XDG_RUNTIME_DIR/reliberty/screenshot debug triggers of the Xenos bridge, one after another.
     {
         constexpr uint16_t combo = XAMINPUT_GAMEPAD_LEFT_THUMB | XAMINPUT_GAMEPAD_RIGHT_THUMB;
         static bool s_wasDown = false;
@@ -729,7 +729,7 @@ uint32_t XamInputGetState(uint32_t userIndex, uint32_t flags, XAMINPUT_STATE* st
         static std::vector<float> s_captureTimes = []
         {
             std::vector<float> times;
-            if (const char* v = getenv("RELIBERTY_CAPTURE_AT"))
+            if (const char* v = Debug::Get("CAPTURE_AT"))
                 for (const char* p = v; *p != 0; )
                 {
                     char* end = nullptr;
@@ -762,31 +762,31 @@ uint32_t XamInputGetState(uint32_t userIndex, uint32_t flags, XAMINPUT_STATE* st
                 std::error_code ec;
                 auto request = [&](const char* text, const char* suffix)
                 {
-                    fs::remove("/tmp/reliberty_screenshot.ppm", ec);
-                    fs::remove("/tmp/reliberty_screenshot.f32", ec);
-                    if (FILE* f = fopen("/tmp/reliberty_screenshot.tmp", "w")) { fputs(text, f); fclose(f); }
-                    fs::rename("/tmp/reliberty_screenshot.tmp", "/tmp/reliberty_screenshot", ec);
+                    fs::remove(Debug::Live("screenshot.ppm").c_str(), ec);
+                    fs::remove(Debug::Live("screenshot.f32").c_str(), ec);
+                    if (FILE* f = fopen(Debug::Live("screenshot.tmp").c_str(), "w")) { fputs(text, f); fclose(f); }
+                    fs::rename(Debug::Live("screenshot.tmp"), Debug::Live("screenshot"), ec);
                     // The request is consumed at the next present and written a few frames later.
-                    for (int i = 0; i < 200 && !fs::exists("/tmp/reliberty_screenshot.ppm", ec); i++)
+                    for (int i = 0; i < 200 && !fs::exists(Debug::Live("screenshot.ppm"), ec); i++)
                         std::this_thread::sleep_for(std::chrono::milliseconds(20));
                     std::this_thread::sleep_for(std::chrono::milliseconds(50));
-                    const std::string base = fmt::format("/tmp/reliberty-capture-{}{}", n, suffix);
-                    fs::rename("/tmp/reliberty_screenshot.ppm", base + ".ppm", ec);
-                    if (fs::exists("/tmp/reliberty_screenshot.f32", ec))
-                        fs::rename("/tmp/reliberty_screenshot.f32", base + ".f32", ec);
+                    const std::string base = (Debug::LiveDirectory() / fmt::format("capture-{}{}", n, suffix)).string();
+                    fs::rename(Debug::Live("screenshot.ppm"), base + ".ppm", ec);
+                    if (fs::exists(Debug::Live("screenshot.f32"), ec))
+                        fs::rename(Debug::Live("screenshot.f32"), base + ".f32", ec);
                 };
-                if (FILE* f = fopen("/tmp/reliberty_trace", "w")) fclose(f);
+                if (FILE* f = fopen(Debug::Live("trace").c_str(), "w")) fclose(f);
                 request("", "");
                 request("1A733000", "-shadow");
                 request("1A733001", "-stencil"); // R = stencil after the sector passes (only the last sector should be 0x7F)
                 request("19471000", "-reflection");
                 g_xenosCaptureActive = false;
-                LOGF_UTILITY("capture {}: written to /tmp/reliberty-capture-{}*", n, n);
+                LOGF_UTILITY("capture {}: written to $XDG_RUNTIME_DIR/reliberty/capture-{}*", n, n);
                 // Keep the log too (the trace is in it, and the launcher overwrites it next time).
                 fflush(stdout);
                 std::this_thread::sleep_for(std::chrono::milliseconds(200));
                 if (fs::is_regular_file("/proc/self/fd/1", ec))
-                    fs::copy_file("/proc/self/fd/1", fmt::format("/tmp/reliberty-capture-{}.log", n), fs::copy_options::overwrite_existing, ec);
+                    fs::copy_file("/proc/self/fd/1", Debug::LiveDirectory() / fmt::format("capture-{}.log", n), fs::copy_options::overwrite_existing, ec);
                 s_busy = false;
             }).detach();
         }
@@ -797,7 +797,7 @@ uint32_t XamInputGetState(uint32_t userIndex, uint32_t flags, XAMINPUT_STATE* st
     // after startup, so the game can be driven into gameplay without someone holding the device.
     // RELIBERTY_AUTOPRESS=<seconds>: stop pressing after that many seconds (1 = default of 75 s).
     static const int s_autoPressUntil = [] {
-        const char* value = getenv("RELIBERTY_AUTOPRESS");
+        const char* value = Debug::Get("AUTOPRESS");
         if (value == nullptr) return 0;
         const int seconds = atoi(value);
         return seconds > 20 ? seconds : 75;
@@ -814,7 +814,7 @@ uint32_t XamInputGetState(uint32_t userIndex, uint32_t flags, XAMINPUT_STATE* st
     // (values -1..1) between the two times; several segments can be separated by ';'.
     static const auto s_autoStick = [] {
         std::vector<std::array<float, 6>> segments;
-        if (const char* value = getenv("RELIBERTY_AUTOSTICK"))
+        if (const char* value = Debug::Get("AUTOSTICK"))
         {
             std::array<float, 6> v{};
             int consumed = 0;
@@ -850,12 +850,12 @@ uint32_t XamInputGetState(uint32_t userIndex, uint32_t flags, XAMINPUT_STATE* st
     //   RELIBERTY_INPUT_REPLAY=<file>  replaces the pad state with the recording (buttons included)
     // A walk recorded once can then be replayed by unattended tests.
     {
-        static FILE* s_record = [] { const char* v = getenv("RELIBERTY_INPUT_RECORD"); return v ? fopen(v, "w") : nullptr; }();
+        static FILE* s_record = [] { const char* v = Debug::Get("INPUT_RECORD"); return v ? fopen(v, "w") : nullptr; }();
         struct Sample { int64_t ms; uint16_t buttons; uint8_t lt, rt; int16_t lx, ly, rx, ry; };
         static const std::vector<Sample> s_replay = []
         {
             std::vector<Sample> samples;
-            if (const char* v = getenv("RELIBERTY_INPUT_REPLAY"))
+            if (const char* v = Debug::Get("INPUT_REPLAY"))
             {
                 if (FILE* f = fopen(v, "r"))
                 {
