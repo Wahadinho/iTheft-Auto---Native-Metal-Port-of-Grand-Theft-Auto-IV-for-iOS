@@ -714,16 +714,18 @@ uint32_t XamInputGetState(uint32_t userIndex, uint32_t flags, XAMINPUT_STATE* st
             state->Gamepad.wButtons |= XAMINPUT_GAMEPAD_Y;
     }
 
-    // Bug reports: pressing L3 + R3 together captures the current view for analysis: the next frame's
-    // full draw trace goes to the log (marked "capture N"), and the frame, the sun shadow map and the
-    // reflection map are written to $XDG_RUNTIME_DIR/reliberty/capture-N*.{ppm,f32}. Uses the $XDG_RUNTIME_DIR/reliberty/trace and
-    // $XDG_RUNTIME_DIR/reliberty/screenshot debug triggers of the Xenos bridge, one after another.
+    // Bug reports (dev builds): F12, or L3 + R3 together, captures the current view for analysis
+    // into <live dir>/captures/<date-time>/: frame.ppm (+ .f32), the sun shadow map, the stencil
+    // and the reflection map, and reliberty.log with the next frame's full draw trace (marked
+    // "capture N"). Uses the trace and screenshot live triggers of the Xenos bridge, one after
+    // another. F12 is for handhelds whose extra buttons can be mapped to a key (e.g. Steam Input).
     {
         constexpr uint16_t combo = XAMINPUT_GAMEPAD_LEFT_THUMB | XAMINPUT_GAMEPAD_RIGHT_THUMB;
         static bool s_wasDown = false;
         static std::atomic<bool> s_busy{ false };
         static int s_count = 0;
-        bool down = (state->Gamepad.wButtons & combo) == combo;
+        bool down = Debug::kEnabled &&
+            ((state->Gamepad.wButtons & combo) == combo || (GameWindow::s_isFocused && keyboardState[SDL_SCANCODE_F12]));
         // RELIBERTY_CAPTURE_AT=<s>[,<s>...]: the same capture at those seconds after gameplay start
         // (for scripted tests).
         static std::vector<float> s_captureTimes = []
@@ -754,11 +756,19 @@ uint32_t XamInputGetState(uint32_t userIndex, uint32_t flags, XAMINPUT_STATE* st
         if (down && !s_wasDown && !s_busy.exchange(true))
         {
             const int n = ++s_count;
-            LOGF_UTILITY("capture {}: L3+R3 pressed, tracing the next frame", n);
+            namespace fs = std::filesystem;
+            const fs::path dir = Debug::LiveDirectory() / "captures" / [] {
+                const std::time_t t = std::time(nullptr);
+                char name[32];
+                std::strftime(name, sizeof(name), "%Y%m%d-%H%M%S", std::localtime(&t));
+                return std::string(name);
+            }();
+            std::error_code dirError;
+            fs::create_directories(dir, dirError);
+            LOGF_UTILITY("capture {}: tracing the next frame, writing to {}", n, dir.string());
             g_xenosCaptureActive = true;
-            std::thread([n]
+            std::thread([n, dir]
             {
-                namespace fs = std::filesystem;
                 std::error_code ec;
                 auto request = [&](const char* text, const char* suffix)
                 {
@@ -770,7 +780,7 @@ uint32_t XamInputGetState(uint32_t userIndex, uint32_t flags, XAMINPUT_STATE* st
                     for (int i = 0; i < 200 && !fs::exists(Debug::Live("screenshot.ppm"), ec); i++)
                         std::this_thread::sleep_for(std::chrono::milliseconds(20));
                     std::this_thread::sleep_for(std::chrono::milliseconds(50));
-                    const std::string base = (Debug::LiveDirectory() / fmt::format("capture-{}{}", n, suffix)).string();
+                    const std::string base = (dir / fmt::format("frame{}", suffix)).string();
                     fs::rename(Debug::Live("screenshot.ppm"), base + ".ppm", ec);
                     if (fs::exists(Debug::Live("screenshot.f32"), ec))
                         fs::rename(Debug::Live("screenshot.f32"), base + ".f32", ec);
@@ -781,12 +791,11 @@ uint32_t XamInputGetState(uint32_t userIndex, uint32_t flags, XAMINPUT_STATE* st
                 request("1A733001", "-stencil"); // R = stencil after the sector passes (only the last sector should be 0x7F)
                 request("19471000", "-reflection");
                 g_xenosCaptureActive = false;
-                LOGF_UTILITY("capture {}: written to $XDG_RUNTIME_DIR/reliberty/capture-{}*", n, n);
+                LOGF_UTILITY("capture {}: done ({})", n, dir.string());
                 // Keep the log too (the trace is in it, and the launcher overwrites it next time).
                 fflush(stdout);
                 std::this_thread::sleep_for(std::chrono::milliseconds(200));
-                if (fs::is_regular_file("/proc/self/fd/1", ec))
-                    fs::copy_file("/proc/self/fd/1", Debug::LiveDirectory() / fmt::format("capture-{}.log", n), fs::copy_options::overwrite_existing, ec);
+                fs::copy_file(Debug::Live("reliberty.log"), dir / "reliberty.log", fs::copy_options::overwrite_existing, ec);
                 s_busy = false;
             }).detach();
         }

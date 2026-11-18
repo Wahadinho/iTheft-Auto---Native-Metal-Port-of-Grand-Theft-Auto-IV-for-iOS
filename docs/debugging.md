@@ -33,6 +33,23 @@ XENOS_FRAME_SUMMARY = true
 
 `grep -rn 'Debug::Get("' src` lists them all.
 
+## Captures (F12)
+
+In a dev build, **F12** (or L3 + R3 together) captures the current view into
+`<live dir>/captures/<date-time>/`:
+
+| File | Content |
+|---|---|
+| `frame.ppm` (+ `frame.f32`) | the frame as presented |
+| `frame-shadow.ppm/.f32` | the sun shadow map |
+| `frame-stencil.ppm` | stencil after the shadow sector passes |
+| `frame-reflection.ppm` | the reflection map |
+| `reliberty.log` | the log up to that point, with a full draw trace of the captured frame (search for `capture N`) |
+
+Dev builds always write the log to `<live dir>/reliberty.log` as well. On a handheld, map a spare
+button (L4/R4) to the F12 key, e.g. in Steam Input. `CAPTURE_AT=<s,...>` takes the same capture at
+fixed times for scripted tests.
+
 ## Live files
 
 While a dev build runs, files in its live directory (`$RELIBERTY_LIVE_DIR`, else

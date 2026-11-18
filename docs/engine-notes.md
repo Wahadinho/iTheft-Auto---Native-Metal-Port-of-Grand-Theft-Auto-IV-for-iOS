@@ -382,10 +382,10 @@ within a second).
     passthrough VS).
   - Frame traces now print the vertices of rect lists.
   - Viewer: scratchpad `smviz2.py` (undoes the warp).
-- **Capture combo for bug reports:** pressing L3 + R3 together logs "capture N", traces the next
-  frame into the log, and writes `/tmp/reliberty-capture-N.ppm` (frame), `-shadow.f32/.ppm` (sun
-  shadow map), `-reflection.ppm` (reflection map) and `.log` (a copy of the log with the trace).
-  `RELIBERTY_CAPTURE_AT=<s>[,<s>...]` does the same at those seconds after gameplay start.
+- **Capture combo for bug reports:** F12 or L3 + R3 traces the next frame into the log and writes
+  the frame, sun shadow map, stencil, reflection map and the log into
+  `<live dir>/captures/<date-time>/` (see docs/debugging.md). `RELIBERTY_CAPTURE_AT=<s>[,<s>...]`
+  does the same at those seconds after gameplay start.
 
 ## Phantom shadows: constant vertex fetches (2026-11-17, evening)
 

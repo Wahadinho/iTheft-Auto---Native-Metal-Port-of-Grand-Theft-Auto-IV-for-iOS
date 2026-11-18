@@ -66,10 +66,16 @@ CMD=(/src/tools/build/container-build.sh "$PRESET")
 [ "$SHELL_MODE" = 1 ] && CMD=(bash)
 
 echo "reliberty: preset $PRESET, game files from ${GAMEFILES:-<none>}"
-exec podman run --rm "${TTY[@]}" \
+podman run --rm "${TTY[@]}" \
     --userns=keep-id \
     -e HOME=/src/build/.home \
     -e JOBS="${JOBS:-$(nproc)}" \
     "${MOUNTS[@]}" \
     -w /src \
     "$IMAGE" "${CMD[@]}"
+
+# The game finds its files in gamefiles/ next to the binary: link the copy the build used, so
+# build/<preset>/dist/reliberty runs as it is (settings and saves stay in ~/.config and ~/.local/share).
+if [ "$SHELL_MODE" = 0 ] && [ -n "$GAMEFILES" ] && [ -d "$ROOT/build/$PRESET/dist" ]; then
+    ln -sfn "$GAMEFILES" "$ROOT/build/$PRESET/dist/gamefiles"
+fi
