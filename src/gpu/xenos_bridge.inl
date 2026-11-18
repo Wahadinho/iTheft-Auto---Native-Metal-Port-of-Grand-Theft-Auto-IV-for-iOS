@@ -3496,7 +3496,40 @@ namespace XenosBridge
                         return true;
                 return false;
             };
-            if (!s_constantPatterns.empty() && (matches(vs) || matches(tracePs)))
+            // Without patterns, every traced draw logs its float constants as a delta: the first draw
+            // of a traced frame all non-zero ones ("constants:"), later draws only the registers that
+            // changed since the previous draw ("constants changed:"). tools/trace_constants.py
+            // rebuilds the full set of any draw from that.
+            if (s_constantPatterns.empty())
+            {
+                const auto* aluRaw = reinterpret_cast<const uint32_t*>(g_memory.base + 0x7FC80000 + SHADER_CONSTANT_ALU * 4);
+                static uint32_t s_last[0x800];
+                static uint32_t s_lastFrame = UINT32_MAX;
+                const bool full = s_lastFrame != g_frameIndex;
+                s_lastFrame = g_frameIndex;
+                for (uint32_t stage = 0; stage < 2; stage++)
+                {
+                    std::string line;
+                    for (uint32_t c = 0; c < 256; c++)
+                    {
+                        uint32_t* last = s_last + stage * 0x400 + c * 4;
+                        const uint32_t* raw = aluRaw + stage * 0x400 + c * 4;
+                        uint32_t v[4];
+                        for (uint32_t i = 0; i < 4; i++)
+                            v[i] = ByteSwap(raw[i]);
+                        const bool changed = memcmp(v, last, sizeof(v)) != 0;
+                        memcpy(last, v, sizeof(v));
+                        if (full ? (v[0] | v[1] | v[2] | v[3]) == 0 : !changed)
+                            continue;
+                        line += fmt::format(" c{}=({:.6g} {:.6g} {:.6g} {:.6g})", c, std::bit_cast<float>(v[0]), std::bit_cast<float>(v[1]),
+                            std::bit_cast<float>(v[2]), std::bit_cast<float>(v[3]));
+                    }
+                    if (full || !line.empty())
+                        LOGF_IMPL(Utility, "Xenos", "trace f{} draw {} {} constants{}:{}", g_frameIndex, g_draws.load(), stage == 0 ? "vs" : "ps",
+                            full ? "" : " changed", line);
+                }
+            }
+            else if (matches(vs) || matches(tracePs))
             {
                 const auto* aluRaw = reinterpret_cast<const uint32_t*>(g_memory.base + 0x7FC80000 + SHADER_CONSTANT_ALU * 4);
                 float alu[0x800];
