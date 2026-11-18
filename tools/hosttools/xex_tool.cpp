@@ -5,6 +5,8 @@
 //                                                  embedded in the executable (D3D's and the
 //                                                  game's built-in shaders, which are not in the
 //                                                  .fxc files) to <guest address>.xsh
+//   xex_tool image <default.xex> <output file>     writes the loaded image (base address in the
+//                                                  log), for reverse engineering
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -64,12 +66,21 @@ static int WriteAesKey(const Image& image, const std::filesystem::path& outputFi
     return 0;
 }
 
+static int WriteImage(const Image& image, const std::filesystem::path& outputFile)
+{
+    std::ofstream out(outputFile, std::ios::binary | std::ios::trunc);
+    out.write(reinterpret_cast<const char*>(image.data.get()), image.size);
+    printf("xex_tool: image 0x%08zX, %zu bytes, written to %s\n", size_t(image.base), size_t(image.size), outputFile.string().c_str());
+    return 0;
+}
+
 int main(int argc, char** argv)
 {
-    if (argc < 4 || (strcmp(argv[1], "aes-key") != 0 && strcmp(argv[1], "shaders") != 0))
+    if (argc < 4 || (strcmp(argv[1], "aes-key") != 0 && strcmp(argv[1], "shaders") != 0 && strcmp(argv[1], "image") != 0))
     {
         fprintf(stderr, "Usage: xex_tool aes-key <default.xex> <output file>\n"
-                        "       xex_tool shaders <default.xex> <output dir>\n");
+                        "       xex_tool shaders <default.xex> <output dir>\n"
+                        "       xex_tool image <default.xex> <output file>\n");
         return 1;
     }
 
@@ -82,5 +93,7 @@ int main(int argc, char** argv)
         return 1;
     }
 
+    if (strcmp(argv[1], "image") == 0)
+        return WriteImage(image, argv[3]);
     return strcmp(argv[1], "aes-key") == 0 ? WriteAesKey(image, argv[3]) : WriteShaders(image, argv[3]);
 }

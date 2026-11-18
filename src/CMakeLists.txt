@@ -39,6 +39,7 @@ set(RELIBERTY_CXX_SOURCES
     "kernel/memory.cpp"
     "kernel/xam.cpp"
     "kernel/io/file_system.cpp"
+    "kernel/io/rpf_overlay.cpp"
 
     "locale/config_locale.cpp"
     "locale/locale.cpp"
@@ -70,7 +71,6 @@ set(RELIBERTY_CXX_SOURCES
     "patches/memcpy_patches.cpp"   # native memcpy (the recompiled one has broken control flow)
 
     "ui/game_window.cpp"
-    "ui/system_menu.cpp"
 
     "user/config.cpp"
     "user/persistent_storage_manager.cpp"

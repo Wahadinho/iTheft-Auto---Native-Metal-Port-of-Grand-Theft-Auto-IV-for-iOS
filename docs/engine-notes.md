@@ -559,3 +559,33 @@ Captures from the laptop (all glitches reproduce there; Turnip set aside).
   `gta_decal_dirt` draw (512x512 texture 0x10398000); in the "invisible" capture the game does not
   issue it at all. No occlusion queries are used, so it is the game's CPU-side visibility culling;
   a recompiled VMX/FPU difference in that math is the main suspect.
+
+## Pause menu exit and archive overlay (2026-11-18)
+
+- **"Exit to <uname>" in Pause > Game.** `kernel/io/rpf_overlay.cpp` changes files inside
+  `common.rpf` while the game reads it, without touching the player's copy:
+  - `data/frontend_menus.xml`: adds an option to `SCR_GAME`.
+  - `text/*.gxt`: adds the key `RL_EXIT` to each language's MAIN table. GXT v4 is 8-bit text;
+    keys are RAGE's atStringHash (Jenkins one-at-a-time over the lower-cased key), stored in
+    insertion order rather than sorted.
+- **How the archive is patched.**
+  - The game reads all of common.rpf into memory at startup (one 17 MB read), so the overlay
+    grows it as little as possible. A changed file is written over its old data when it fits in
+    its 2 KB-aligned slot (each .gxt has ~1 KB of padding); otherwise it is appended after the end
+    (the 37 KB uncompressed XML).
+  - The table of contents is re-encrypted (AES-256-ECB x16), and the reported file size includes
+    the appended data. Appending all five .gxt files (+15 MB) made the game fail at startup.
+- **Why a menu jump and not a quit action.**
+  - The action table (`0x820A8B2C`, name/value pairs) has `MENUOPT_QUIT` = 21, but the console
+    build ignores it.
+  - So the option is `MENUOPT_JUMP_NEXT_MENU` to `SCR_NETWORK_GAME`, a screen single player
+    never shows. `XamInputGetState` watches the current screen index (`0x82BEC844`, the order of
+    `<menu>`/`<menu360>` in the XML: Game 0, network Game 1, Brief 2, Map 3, ...) and exits on a
+    0 -> 1 switch. In multiplayer the network Game tab is reached from Display, not from Game.
+  - Menu internals seen on the way: screens at `0x82142B00` (24 bytes, +16 options, +20 count);
+    options are 22 bytes with the action as the first byte.
+- **Clean exits.** `XamLoaderTerminateTitle`, `XamLoaderLaunchTitle` and `HalReturnToFirmware`
+  call `App::RequestExit` too.
+- **Tools.** `xex_tool image <default.xex> <out>` dumps the loaded image (base 0x82000000) for
+  string and table searches. `RELIBERTY_FUNC_TRACE=0x1000` with a replay found the menu code
+  (basic-block hits after A presses).

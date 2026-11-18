@@ -1,4 +1,5 @@
 #include <app.h>
+#include <kernel/io/rpf_overlay.h>
 #include <cstdint>
 #include <cstdio>
 #include <unordered_set>
@@ -1631,9 +1632,11 @@ uint32_t XGetAVPack()
     return 0;
 }
 
+// The title leaves (to the dashboard, another title or the firmware): exit cleanly.
 void XamLoaderTerminateTitle()
 {
-    LOG_UTILITY("!!! STUB !!!");
+    LOG_UTILITY("the game is exiting");
+    App::RequestExit();
 }
 
 void XamGetExecutionId()
@@ -1641,9 +1644,11 @@ void XamGetExecutionId()
     LOG_UTILITY("!!! STUB !!!");
 }
 
+// The title leaves (to the dashboard, another title or the firmware): exit cleanly.
 void XamLoaderLaunchTitle()
 {
-    LOG_UTILITY("!!! STUB !!!");
+    LOG_UTILITY("the game is exiting");
+    App::RequestExit();
 }
 
 // NtOpenFile is essentially a simplified NtCreateFile for opening existing files
@@ -2606,6 +2611,8 @@ uint32_t NtQueryInformationFile(
             fileSize = std::filesystem::file_size(path, ec);
             if (ec)
                 fileSize = 0;
+            else if (const auto* overlay = RpfOverlay::Get(path))
+                fileSize = overlay->Size();
         }
 
         attrs = GetFileAttributesBestEffort(path);
@@ -3196,8 +3203,23 @@ uint32_t NtReadFile(
         }
     }
 
+    const auto* overlay = hFile->isRpf ? RpfOverlay::Get(hFile->path) : nullptr;
+    const std::streamoff readPosition = ByteOffset != nullptr ? std::streamoff(fileOffset) : std::streamoff(hFile->stream.tellg());
     hFile->stream.read(reinterpret_cast<char*>(Buffer), Length);
-    const uint32_t bytesRead = static_cast<uint32_t>(hFile->stream.gcount());
+    uint32_t bytesRead = static_cast<uint32_t>(hFile->stream.gcount());
+
+    // Files changed inside the archive (kernel/io/rpf_overlay.h); reads past the real end of the
+    // file are served from the overlay.
+    if (overlay != nullptr && readPosition >= 0)
+    {
+        const uint32_t realBytes = bytesRead;
+        bytesRead = RpfOverlay::ApplyToRead(*overlay, uint64_t(readPosition), reinterpret_cast<uint8_t*>(Buffer), Length, bytesRead);
+        if (bytesRead != realBytes)
+        {
+            hFile->stream.clear();
+            hFile->stream.seekg(readPosition + std::streamoff(bytesRead), std::ios::beg);
+        }
+    }
 
     if (bytesRead == 0 && Length != 0 && hFile->stream.eof())
     {
@@ -3477,9 +3499,11 @@ void RtlImageXexHeaderField()
     LOG_UTILITY("!!! STUB !!!");
 }
 
+// The title leaves (to the dashboard, another title or the firmware): exit cleanly.
 void HalReturnToFirmware()
 {
-    LOG_UTILITY("!!! STUB !!!");
+    LOG_UTILITY("the game is exiting");
+    App::RequestExit();
 }
 
 void RtlFillMemoryUlong()
@@ -4344,6 +4368,8 @@ uint32_t NtQueryFullAttributesFile(XOBJECT_ATTRIBUTES* ObjectAttributes, XFILE_N
         fileSize = std::filesystem::file_size(resolved, ec);
         if (ec)
             fileSize = 0;
+        else if (const auto* overlay = RpfOverlay::Get(resolved))
+            fileSize = overlay->Size();
     }
 
     const uint64_t allocationSize = RoundUpToPage(fileSize);

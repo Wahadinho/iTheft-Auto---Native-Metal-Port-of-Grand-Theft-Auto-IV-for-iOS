@@ -6,7 +6,8 @@
 #include "xdm.h"
 #include <hid/hid.h>
 #include <ui/game_window.h>
-#include <ui/system_menu.h>
+#include <kernel/io/rpf_overlay.h>
+#include <app.h>
 #include <cpu/guest_thread.h>
 #include <ranges>
 #include <array>
@@ -723,10 +724,22 @@ uint32_t XamInputGetState(uint32_t userIndex, uint32_t flags, XAMINPUT_STATE* st
             state->Gamepad.wButtons |= XAMINPUT_GAMEPAD_Y;
     }
 
-    // reliberty's menu (Esc / Guide): takes the input while open; the Guide bit never reaches the game.
-    if (SystemMenu::OnPad(state->Gamepad.wButtons))
-        memset(&state->Gamepad, 0, sizeof(state->Gamepad));
-    state->Gamepad.wButtons &= ~SystemMenu::kGuideButton;
+    // Pause menu > Game > "Exit to <platform>" (kernel/io/rpf_overlay.cpp): the option jumps from the
+    // Game screen to a screen single player never shows; seeing that switch, exit cleanly.
+    if (const auto screens = RpfOverlay::MenuExitScreens())
+    {
+        static int32_t s_previous = -1;
+        const int32_t screen = int32_t(ByteSwap(*static_cast<const uint32_t*>(g_memory.Translate(RpfOverlay::kCurrentMenuScreenAddress))));
+        if (screen != s_previous)
+        {
+            if (s_previous == screens->game && screen == screens->exit)
+            {
+                LOGN("Exit selected in the Game menu");
+                App::RequestExit();
+            }
+            s_previous = screen;
+        }
+    }
 
     // Bug reports (dev builds): the capture key ("=" by default, see ui/game_window.cpp), or L3 + R3
     // together, captures the current view for analysis into <debug dir>/captures/<date-time>/: frame.ppm (+ .f32), the sun shadow map, the stencil
