@@ -4526,10 +4526,9 @@ void Video::XenosSwap()
     }
     // `touch <debug dir>/trace`: trace the next frame (draw details and the packet stream).
     {
-        static uint32_t s_check = 0;
         XenosBridge::g_traceThisFrame = false;
         std::error_code ec;
-        if ((++s_check % 30) == 0 && std::filesystem::exists(Debug::Live("trace"), ec))
+        if (Debug::kEnabled && std::filesystem::exists(Debug::Live("trace"), ec))
         {
             std::filesystem::remove(Debug::Live("trace").c_str(), ec);
             XenosBridge::g_traceThisFrame = true;

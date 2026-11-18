@@ -758,7 +758,9 @@ uint32_t XamInputGetState(uint32_t userIndex, uint32_t flags, XAMINPUT_STATE* st
                 s_wasDown = false;
             }
         }
-        if (down && !s_wasDown && !s_busy.exchange(true))
+        if (down && !s_wasDown && s_busy)
+            LOGF_UTILITY("capture {} still in progress, key ignored", s_count);
+        else if (down && !s_wasDown && !s_busy.exchange(true))
         {
             const int n = ++s_count;
             namespace fs = std::filesystem;
@@ -775,26 +777,53 @@ uint32_t XamInputGetState(uint32_t userIndex, uint32_t flags, XAMINPUT_STATE* st
             std::thread([n, dir]
             {
                 std::error_code ec;
+                // One image per request, through the bridge's screenshot trigger. A request that is not
+                // picked up within 2 s (no present, e.g. loading screens) or not written within 2 s
+                // (unknown resolve address: the map does not exist in this frame) is skipped, so a
+                // capture always finishes in a few seconds.
                 auto request = [&](const char* text, const char* suffix)
                 {
-                    fs::remove(Debug::Live("screenshot.ppm").c_str(), ec);
-                    fs::remove(Debug::Live("screenshot.f32").c_str(), ec);
+                    using namespace std::chrono_literals;
+                    auto waitFor = [&](auto condition)
+                    {
+                        for (int i = 0; i < 100; i++)
+                        {
+                            if (condition())
+                                return true;
+                            std::this_thread::sleep_for(20ms);
+                        }
+                        return condition();
+                    };
+                    fs::remove(Debug::Live("screenshot.ppm"), ec);
+                    fs::remove(Debug::Live("screenshot.f32"), ec);
                     if (FILE* f = fopen(Debug::Live("screenshot.tmp").c_str(), "w")) { fputs(text, f); fclose(f); }
                     fs::rename(Debug::Live("screenshot.tmp"), Debug::Live("screenshot"), ec);
-                    // The request is consumed at the next present and written a few frames later.
-                    for (int i = 0; i < 200 && !fs::exists(Debug::Live("screenshot.ppm"), ec); i++)
-                        std::this_thread::sleep_for(std::chrono::milliseconds(20));
-                    std::this_thread::sleep_for(std::chrono::milliseconds(50));
-                    const std::string base = (dir / fmt::format("frame{}", suffix)).string();
+                    const std::string name = fmt::format("frame{}", suffix);
+                    if (!waitFor([&] { return !fs::exists(Debug::Live("screenshot"), ec); }))
+                    {
+                        fs::remove(Debug::Live("screenshot"), ec);
+                        LOGF_UTILITY("capture {}: {} skipped (no frame presented)", n, name);
+                        return;
+                    }
+                    if (!waitFor([&] { return fs::exists(Debug::Live("screenshot.ppm"), ec); }))
+                    {
+                        LOGF_UTILITY("capture {}: {} skipped (not in this frame)", n, name);
+                        return;
+                    }
+                    std::this_thread::sleep_for(50ms); // the .f32 is written right after the .ppm
+                    const std::string base = (dir / name).string();
                     fs::rename(Debug::Live("screenshot.ppm"), base + ".ppm", ec);
                     if (fs::exists(Debug::Live("screenshot.f32"), ec))
                         fs::rename(Debug::Live("screenshot.f32"), base + ".f32", ec);
+                    LOGF_UTILITY("capture {}: {}.ppm", n, name);
                 };
                 if (FILE* f = fopen(Debug::Live("trace").c_str(), "w")) fclose(f);
                 request("", "");
                 request("1A733000", "-shadow");
                 request("1A733001", "-stencil"); // R = stencil after the sector passes (only the last sector should be 0x7F)
                 request("19471000", "-reflection");
+                if (fs::remove(Debug::Live("trace"), ec))
+                    LOGF_UTILITY("capture {}: no frame presented, trace skipped", n);
                 g_xenosCaptureActive = false;
                 LOGF_UTILITY("capture {}: done ({})", n, dir.string());
                 // Keep the log too (the trace is in it, and the launcher overwrites it next time).

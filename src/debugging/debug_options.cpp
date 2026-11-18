@@ -80,6 +80,9 @@ namespace Debug
                 path = GetUserPath() / "debug"; // ~/.local/share/reliberty/debug (next to the binary when portable)
             std::error_code ec;
             std::filesystem::create_directories(path, ec);
+            // One-shot triggers left over from an earlier run (the directory is on disk).
+            for (const char* name : { "screenshot", "screenshot.tmp", "trace", "capture" })
+                std::filesystem::remove(path / name, ec);
             return path;
         }();
         return directory;
