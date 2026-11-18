@@ -98,6 +98,7 @@ void PumpSdlEventsIfNeeded()
                 std::_Exit(0);
             }
         }
+        GameWindow::Update();
     }
 }
 
