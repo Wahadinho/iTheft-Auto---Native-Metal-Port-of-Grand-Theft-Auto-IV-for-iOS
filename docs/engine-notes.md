@@ -503,3 +503,36 @@ within a second).
   - **Partial:** TU_DEBUG=noubwc (-95%, but -25% fps); TU_DEBUG=push_consts_per_stage (maybe -50%).
   - plume gained `RenderCommandList::globalMemoryBarrier()` and `splitRenderPass()` (plume-fixes.patch).
 
+
+## GPU page faults on Turnip: Mesa issue 15792 (2026-11-18)
+
+Every session on the Retroid Pocket 6 (Adreno 740) logs thousands of GPU page faults per second
+(`gpu fault ... dir=READ type=TRANSLATION source=UCHE`, addresses with garbage in bits 32-47);
+occasionally one becomes a GPU hang, VK_ERROR_DEVICE_LOST and a crash. RADV is clean. Measured
+with `test/device/faults.sh` / the A/B scripts, 15 s of the walk-rot4 replay outdoors:
+
+| Driver, setting | faults / 15 s | fps |
+|---|---|---|
+| Mesa 26.2.6 (system), sysmem (our default) | ~15-30k | 50 |
+| Mesa main d8cfbe8 (test/device/mesa), sysmem | ~14-32k | 50 |
+| GMEM (`TU_DEBUG=startup`) | ~20k | 49 |
+| `TU_DEBUG=flushall` (GMEM) | **0** | 28 |
+| `TU_DEBUG=flushall,sysmem` | 2264 | 39 |
+| Mesa main + `TU_FLUSH_MASK=200` (WAIT_FOR_ME per draw) | 27617 | 50 |
+| `TU_FLUSH_MASK=202` (+ CCU_CLEAN_COLOR) | 1798 | 44 |
+| `TU_FLUSH_MASK=383` (waits + CCU clean depth/color) | 525 | 39 |
+| `TU_FLUSH_MASK=38F` (waits + CCU clean/invalidate depth/color) | 77 | 37 |
+| `TU_FLUSH_MASK=2` (CCU_CLEAN_COLOR alone) | GPU hang | - |
+| app side: global barrier before every draw (`barrier_shader *`) | 0 | 29 |
+| `IR3_SHADER_DEBUG=nopreamble` / `nouboopt` | ~20-28k | 44-46 |
+
+This matches [Mesa issue 15792](https://gitlab.freedesktop.org/mesa/mesa/-/issues/15792) (open,
+no fix merged as of 2026-11-18): UnleashedRecomp, the same engine family (plume, XenosRecomp
+shaders), shows per-draw transient corruption on a7xx ("objects briefly fall apart for a frame")
+that only per-draw flushes fix: WAIT_FOR_ME on a725, CCU_CLEAN_COLOR on a750. On the a740 (between
+the two) it takes waits plus CCU clean and invalidate. The occasional "car falls apart for a few
+frames" glitch here is most likely the same thing.
+
+`test/device/mesa/` builds Mesa main for the device with `TU_FLUSH_MASK=<hex>` (ORed into every
+flush) for this bisection. The kernel's GPU crash dumps (`/sys/class/devcoredump`) would show the
+faulting command stream with `crashdec`, but reading them needs root on the device.
