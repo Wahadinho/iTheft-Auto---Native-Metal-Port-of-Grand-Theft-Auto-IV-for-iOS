@@ -12,6 +12,6 @@ namespace hk330
         be<uint32_t> m_type;
     };
 
-    LIBERTY_ASSERT_OFFSETOF(hkpShape, m_userData, 0x08);
-    LIBERTY_ASSERT_OFFSETOF(hkpShape, m_type, 0x0C);
+    RELIBERTY_ASSERT_OFFSETOF(hkpShape, m_userData, 0x08);
+    RELIBERTY_ASSERT_OFFSETOF(hkpShape, m_type, 0x0C);
 }

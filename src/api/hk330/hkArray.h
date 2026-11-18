@@ -19,7 +19,7 @@ namespace hk330
         }
     };
 
-    LIBERTY_ASSERT_OFFSETOF(hkArray<void>, m_data, 0x00);
-    LIBERTY_ASSERT_OFFSETOF(hkArray<void>, m_size, 0x04);
-    LIBERTY_ASSERT_OFFSETOF(hkArray<void>, m_capacityAndFlags, 0x08);
+    RELIBERTY_ASSERT_OFFSETOF(hkArray<void>, m_data, 0x00);
+    RELIBERTY_ASSERT_OFFSETOF(hkArray<void>, m_size, 0x04);
+    RELIBERTY_ASSERT_OFFSETOF(hkArray<void>, m_capacityAndFlags, 0x08);
 }

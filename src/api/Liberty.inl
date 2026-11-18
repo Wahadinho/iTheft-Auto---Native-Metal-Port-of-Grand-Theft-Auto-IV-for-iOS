@@ -9,19 +9,19 @@ constexpr float DEG2RADf = 0.0174533f;
 constexpr double RAD2DEG = 57.29578018188477;
 constexpr double DEG2RAD = 0.01745329238474369;
 
-#define LIBERTY_CONCAT2(x, y) x##y
-#define LIBERTY_CONCAT(x, y) LIBERTY_CONCAT2(x, y)
+#define RELIBERTY_CONCAT2(x, y) x##y
+#define RELIBERTY_CONCAT(x, y) RELIBERTY_CONCAT2(x, y)
 
-#define LIBERTY_INSERT_PADDING(length) \
-    uint8_t LIBERTY_CONCAT(pad, __LINE__)[length]
+#define RELIBERTY_INSERT_PADDING(length) \
+    uint8_t RELIBERTY_CONCAT(pad, __LINE__)[length]
 
-#define LIBERTY_ASSERT_OFFSETOF(type, field, offset) \
+#define RELIBERTY_ASSERT_OFFSETOF(type, field, offset) \
     static_assert(offsetof(type, field) == offset)
 
-#define LIBERTY_ASSERT_SIZEOF(type, size) \
+#define RELIBERTY_ASSERT_SIZEOF(type, size) \
     static_assert(sizeof(type) == size)
 
-#define LIBERTY_VIRTUAL_FUNCTION(returnType, virtualIndex, ...) \
+#define RELIBERTY_VIRTUAL_FUNCTION(returnType, virtualIndex, ...) \
     GuestToHostFunction<returnType>(*(be<uint32_t>*)(g_memory.Translate(*(be<uint32_t>*)(this) + (4 * virtualIndex))), __VA_ARGS__)
 
 struct liberty_null_ctor {};

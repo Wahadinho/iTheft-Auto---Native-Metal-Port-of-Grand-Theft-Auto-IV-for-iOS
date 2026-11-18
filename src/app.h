@@ -15,7 +15,6 @@ public:
 
     static inline GTA4::CGame* s_pApp;
 
-    static inline EPlayerCharacter s_playerCharacter;
     static inline ELanguage s_language;
 
     static inline double s_deltaTime;

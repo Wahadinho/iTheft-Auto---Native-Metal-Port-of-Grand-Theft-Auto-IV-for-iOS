@@ -14,8 +14,8 @@ namespace hk330
         be<uint32_t> m_collisionFilterInfo;
     };
 
-    LIBERTY_ASSERT_OFFSETOF(hkpTypedBroadPhaseHandle, m_type, 0x04);
-    LIBERTY_ASSERT_OFFSETOF(hkpTypedBroadPhaseHandle, m_ownerOffset, 0x05);
-    LIBERTY_ASSERT_OFFSETOF(hkpTypedBroadPhaseHandle, m_objectQualityType, 0x06);
-    LIBERTY_ASSERT_OFFSETOF(hkpTypedBroadPhaseHandle, m_collisionFilterInfo, 0x08);
+    RELIBERTY_ASSERT_OFFSETOF(hkpTypedBroadPhaseHandle, m_type, 0x04);
+    RELIBERTY_ASSERT_OFFSETOF(hkpTypedBroadPhaseHandle, m_ownerOffset, 0x05);
+    RELIBERTY_ASSERT_OFFSETOF(hkpTypedBroadPhaseHandle, m_objectQualityType, 0x06);
+    RELIBERTY_ASSERT_OFFSETOF(hkpTypedBroadPhaseHandle, m_collisionFilterInfo, 0x08);
 }

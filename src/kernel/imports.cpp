@@ -9,6 +9,10 @@
 #include <apu/audio.h>
 #include <gpu/video.h>
 #include <ui/game_window.h>
+#include <kernel/xex_aes_key.h>
+
+// The loaded default.xex image in guest memory (main.cpp).
+extern uint32_t g_executableImageBase, g_executableImageSize;
 #include "function.h"
 #include "xex.h"
 #include "xbox.h"
@@ -20,7 +24,6 @@
 #include <user/config.h>
 #include <user/paths.h>
 #include <os/logger.h>
-#include <install/rpf_extractor.h>
 #include <gpu/command_processor.h>
 #include <apu/xma_hw.h>
 
@@ -408,7 +411,7 @@ namespace
             return it->second.get();
         
         // Open the RPF file
-        std::filesystem::path rpfPath = GetGamePath() / "game" / (rpfName + ".rpf");
+        std::filesystem::path rpfPath = GetGameFilesPath() / (rpfName + ".rpf");
         if (!std::filesystem::exists(rpfPath))
         {
             LOGF_IMPL(Utility, "GetRpfStream", "RPF not found: {}", rpfPath.string());
@@ -503,7 +506,7 @@ namespace
             return 0;
         
         // Build path to extracted file
-        std::filesystem::path extractedPath = GetGamePath() / "extracted" / rpfName / entry->path;
+        std::filesystem::path extractedPath = GetGameFilesPath() / "extracted" / rpfName / entry->path;
         
         // Check cache first
         auto cacheKey = extractedPath.string();
@@ -756,7 +759,7 @@ namespace
         return (value + (align - 1)) & ~(align - 1);
     }
 
-    // AES key for RPF TOC decryption (loaded from RPF DUMP/aes_key.bin)
+    // AES key for RPF TOC decryption, found in the loaded default.xex (kernel/xex_aes_key.h).
     static std::vector<uint8_t> g_aesKey;
 
     static void LoadAesKeyIfNeeded()
@@ -764,39 +767,15 @@ namespace
         if (!g_aesKey.empty())
             return;
 
-        const auto keyPath = GetGamePath() / "RPF DUMP" / "aes_key.bin";
-        std::error_code ec;
-        if (!std::filesystem::exists(keyPath, ec))
+        const auto* image = static_cast<const uint8_t*>(g_memory.Translate(g_executableImageBase));
+        if (auto key = XexAesKey::Find(image, g_executableImageSize))
         {
-            // Not dumped yet: extract it from the installed executable (saved to keyPath).
-            std::vector<uint8_t> key;
-            if (RpfExtractor::ObtainAesKey(keyPath, GetGamePath() / "game" / "default.xex", key))
-            {
-                g_aesKey = std::move(key);
-                LOG_IMPL(Utility, "LoadAesKeyIfNeeded", "Extracted AES key from default.xex");
-                return;
-            }
-
-            LOGF_IMPL(Utility, "LoadAesKeyIfNeeded", "AES key not found: '{}'", keyPath.string());
-            return;
-        }
-
-        std::ifstream f(keyPath, std::ios::binary);
-        if (!f.is_open())
-        {
-            LOGF_IMPL(Utility, "LoadAesKeyIfNeeded", "Failed to open AES key: '{}'", keyPath.string());
-            return;
-        }
-
-        std::vector<uint8_t> key((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
-        if (key.size() >= 32)
-        {
-            g_aesKey.assign(key.begin(), key.begin() + 32);
-            LOGF_IMPL(Utility, "LoadAesKeyIfNeeded", "Loaded AES key ({} bytes)", (int)g_aesKey.size());
+            g_aesKey.assign(key->begin(), key->end());
+            LOG_IMPL(Utility, "LoadAesKeyIfNeeded", "Found the RPF key in default.xex");
         }
         else
         {
-            LOGF_IMPL(Utility, "LoadAesKeyIfNeeded", "AES key too small: {} bytes", (int)key.size());
+            LOG_IMPL(Utility, "LoadAesKeyIfNeeded", "RPF key not found in default.xex");
         }
     }
 
@@ -1919,7 +1898,7 @@ uint32_t NtCreateFile
                 if (pathLower.find("fxl_final") != std::string::npos)
                 {
                     // Open common.rpf for reading
-                    std::filesystem::path rpfPath = GetGamePath() / "game" / "common.rpf";
+                    std::filesystem::path rpfPath = GetGameFilesPath() / "common.rpf";
                     if (std::filesystem::exists(rpfPath))
                     {
                         std::fstream rpfStream;
@@ -1952,7 +1931,7 @@ uint32_t NtCreateFile
                     }
                     
                     // Fallback to extracted directory if RPF not available
-                    std::filesystem::path extractedPath = GetGamePath() / "RPF DUMP" / "common" / "shaders" / "fxl_final";
+                    std::filesystem::path extractedPath = GetGameFilesPath() / "RPF DUMP" / "common" / "shaders" / "fxl_final";
                     if (std::filesystem::exists(extractedPath))
                     {
                         NtDirHandle* hDir = CreateKernelObject<NtDirHandle>();
@@ -2507,7 +2486,7 @@ uint32_t KeDelayExecutionThread(uint32_t WaitMode, bool Alertable, be<int64_t>* 
     // them to 0 ms turned the game's short sleep loops into busy yield loops. Sleep(0) yields on
     // the Xbox; on a host with idle cores a yield returns at once, so sleep briefly instead.
     static const int64_t s_sleep0Us = [] {
-        const char* value = getenv("LIBERTY_SLEEP0_US");
+        const char* value = getenv("RELIBERTY_SLEEP0_US");
         return value != nullptr ? std::max<int64_t>(0, atoll(value)) : int64_t(50);
     }();
     const int64_t ticks = Timeout != nullptr ? int64_t(*Timeout) : INT64_MIN;
@@ -3548,13 +3527,13 @@ void KfAcquireSpinLock(uint32_t* spinLock)
 
 #if defined(__aarch64__) || defined(_M_ARM64)
 // Scale from the ARM generic timer to the 49.875 MHz Xenon time base read by mftb (see
-// ppc_context.h). LIBERTY_TIMEBASE_RAW=1 returns raw counter ticks instead (the old behaviour,
+// ppc_context.h). RELIBERTY_TIMEBASE_RAW=1 returns raw counter ticks instead (the old behaviour,
 // which runs the game in slow motion), for comparisons.
 extern "C" uint64_t g_ppcTimeBaseScale = [] () -> uint64_t
 {
     uint64_t freq;
     asm volatile("mrs %0, cntfrq_el0" : "=r"(freq));
-    const char* raw = getenv("LIBERTY_TIMEBASE_RAW");
+    const char* raw = getenv("RELIBERTY_TIMEBASE_RAW");
     if (freq == 0 || (raw != nullptr && atoi(raw) != 0))
         return 1ull << 32;
     return uint64_t((unsigned __int128)49875000 << 32) / freq;
@@ -3564,7 +3543,7 @@ extern "C" uint64_t g_ppcTimeBaseScale = [] () -> uint64_t
 // once at startup (an invariant TSC is assumed) and scale it to 49.875 MHz.
 extern "C" uint64_t g_ppcTimeBaseScale = [] () -> uint64_t
 {
-    const char* raw = getenv("LIBERTY_TIMEBASE_RAW");
+    const char* raw = getenv("RELIBERTY_TIMEBASE_RAW");
     if (raw != nullptr && atoi(raw) != 0)
         return 1ull << 32;
     const auto t0 = std::chrono::steady_clock::now();
@@ -3758,10 +3737,10 @@ uint32_t VdIsHSIOTrainingSucceeded()
 
 // D3D's SetGammaRamp adjusts the display ramp for the display's gamma: 1 = sRGB, 2 = BT.709 (HDTV),
 // 3 = the power returned. Xenia's default, BT.709, looks closest to a 360 on an HDTV.
-// LIBERTY_DISPLAY_GAMMA_TYPE overrides the type.
+// RELIBERTY_DISPLAY_GAMMA_TYPE overrides the type.
 void VdGetCurrentDisplayGamma(be<uint32_t>* type, be<float>* power)
 {
-    static const uint32_t s_type = [] { const char* v = getenv("LIBERTY_DISPLAY_GAMMA_TYPE"); return v ? uint32_t(atoi(v)) : 2u; }();
+    static const uint32_t s_type = [] { const char* v = getenv("RELIBERTY_DISPLAY_GAMMA_TYPE"); return v ? uint32_t(atoi(v)) : 2u; }();
     if (type != nullptr)
         *type = s_type;
     if (power != nullptr)

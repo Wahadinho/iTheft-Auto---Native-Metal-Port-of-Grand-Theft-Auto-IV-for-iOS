@@ -2,57 +2,65 @@
 #include <os/process.h>
 
 std::filesystem::path g_executableRoot = os::process::GetExecutableRoot();
-std::filesystem::path g_userPath = BuildUserPath();
+
+static std::filesystem::path g_gameFilesOverride;
 
 bool CheckPortable()
 {
     return std::filesystem::exists(g_executableRoot / "portable.txt");
 }
 
-std::filesystem::path BuildUserPath()
+static std::filesystem::path XdgDirectory(const char* variable, const char* fallback)
 {
-    if (CheckPortable())
-        return g_executableRoot;
+    if (const char* value = getenv(variable); value != nullptr && value[0] == '/')
+        return value;
 
-    std::filesystem::path userPath;
+    const char* home = getenv("HOME");
+    if (home == nullptr)
+        home = getpwuid(getuid())->pw_dir;
+    return std::filesystem::path(home) / fallback;
+}
 
-#if defined(_WIN32)
-    PWSTR knownPath = NULL;
-    if (SHGetKnownFolderPath(FOLDERID_RoamingAppData, 0, NULL, &knownPath) == S_OK)
-        userPath = std::filesystem::path{ knownPath } / USER_DIRECTORY;
-
-    CoTaskMemFree(knownPath);
-#elif defined(__linux__) || defined(__APPLE__)
-    const char* homeDir = getenv("HOME");
-#if defined(__linux__)
-    if (homeDir == nullptr)
-    {
-        homeDir = getpwuid(getuid())->pw_dir;
-    }
-#endif
-
-    if (homeDir != nullptr)
-    {
-        // Prefer to store in the .config directory if it exists. Use the home directory otherwise.
-        std::filesystem::path homePath = homeDir;
-#if defined(__linux__)
-        std::filesystem::path configPath = homePath / ".config";
-#else
-        std::filesystem::path configPath = homePath / "Library" / "Application Support";
-#endif
-        if (std::filesystem::exists(configPath))
-            userPath = configPath / USER_DIRECTORY;
-        else
-            userPath = homePath / ("." USER_DIRECTORY);
-    }
-#else
-    static_assert(false, "GetUserPath() not implemented for this platform.");
-#endif
-
-    return userPath;
+const std::filesystem::path& GetConfigPath()
+{
+    static const std::filesystem::path path = CheckPortable() ? g_executableRoot : XdgDirectory("XDG_CONFIG_HOME", ".config") / USER_DIRECTORY;
+    return path;
 }
 
 const std::filesystem::path& GetUserPath()
 {
-    return g_userPath;
+    static const std::filesystem::path path = CheckPortable() ? g_executableRoot : XdgDirectory("XDG_DATA_HOME", ".local/share") / USER_DIRECTORY;
+    return path;
+}
+
+void SetGameFilesOverride(const std::filesystem::path& path)
+{
+    g_gameFilesOverride = path;
+}
+
+std::vector<std::filesystem::path> GetGameFilesSearchPaths()
+{
+    std::vector<std::filesystem::path> paths;
+    if (!g_gameFilesOverride.empty())
+        paths.push_back(g_gameFilesOverride);
+    if (const char* value = getenv("RELIBERTY_GAMEFILES"); value != nullptr && value[0] != '\0')
+        paths.push_back(value);
+    paths.push_back(g_executableRoot / "gamefiles");
+    paths.push_back(XdgDirectory("XDG_DATA_HOME", ".local/share") / USER_DIRECTORY / "gamefiles");
+    return paths;
+}
+
+const std::filesystem::path& GetGameFilesPath()
+{
+    static const std::filesystem::path path = []
+    {
+        std::error_code ec;
+        for (const auto& candidate : GetGameFilesSearchPaths())
+        {
+            if (std::filesystem::exists(candidate / "default.xex", ec))
+                return std::filesystem::canonical(candidate, ec);
+        }
+        return std::filesystem::path();
+    }();
+    return path;
 }

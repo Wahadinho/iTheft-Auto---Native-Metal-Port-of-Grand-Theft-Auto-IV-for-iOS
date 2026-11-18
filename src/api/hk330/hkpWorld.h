@@ -32,7 +32,7 @@ namespace hk330
     {
     public:
         xpointer<hkpSimulation> m_simulation;
-        LIBERTY_INSERT_PADDING(0x14);
+        RELIBERTY_INSERT_PADDING(0x14);
         hkVector4 m_gravity;
         xpointer<hkpSimulationIsland> m_fixedIsland;
         xpointer<hkpRigidBody> m_fixedRigidBody;
@@ -55,7 +55,7 @@ namespace hk330
         be<int32_t> m_criticalOperationsLockCountForPhantoms;
         bool m_blockExecutingPendingOperations;
         bool m_criticalOperationsAllowed;
-        LIBERTY_INSERT_PADDING(0x2C);
+        RELIBERTY_INSERT_PADDING(0x2C);
         hkArray<xpointer<hkpPhantom>> m_phantoms;
 
         void updateCollisionFilterOnWorld(uint32_t updateMode, uint32_t updateShapeCollectionFilter)
@@ -65,28 +65,28 @@ namespace hk330
         }
     };
 
-    LIBERTY_ASSERT_OFFSETOF(hkpWorld, m_simulation, 0x08);
-    LIBERTY_ASSERT_OFFSETOF(hkpWorld, m_gravity, 0x20);
-    LIBERTY_ASSERT_OFFSETOF(hkpWorld, m_fixedIsland, 0x30);
-    LIBERTY_ASSERT_OFFSETOF(hkpWorld, m_fixedRigidBody, 0x34);
-    LIBERTY_ASSERT_OFFSETOF(hkpWorld, m_activeSimulationIslands, 0x38);
-    LIBERTY_ASSERT_OFFSETOF(hkpWorld, m_inactiveSimulationIslands, 0x44);
-    LIBERTY_ASSERT_OFFSETOF(hkpWorld, m_dirtySimulationIslands, 0x50);
-    LIBERTY_ASSERT_OFFSETOF(hkpWorld, m_maintenanceMgr, 0x5C);
-    LIBERTY_ASSERT_OFFSETOF(hkpWorld, m_memoryWatchDog, 0x60);
-    LIBERTY_ASSERT_OFFSETOF(hkpWorld, m_broadPhase, 0x64);
-    LIBERTY_ASSERT_OFFSETOF(hkpWorld, m_broadPhaseDispatcher, 0x68);
-    LIBERTY_ASSERT_OFFSETOF(hkpWorld, m_phantomBroadPhaseListener, 0x6C);
-    LIBERTY_ASSERT_OFFSETOF(hkpWorld, m_entityEntityBroadPhaseListener, 0x70);
-    LIBERTY_ASSERT_OFFSETOF(hkpWorld, m_broadPhaseBorderListener, 0x74);
-    LIBERTY_ASSERT_OFFSETOF(hkpWorld, m_collisionInput, 0x78);
-    LIBERTY_ASSERT_OFFSETOF(hkpWorld, m_collisionFilter, 0x7C);
-    LIBERTY_ASSERT_OFFSETOF(hkpWorld, m_collisionDispatcher, 0x80);
-    LIBERTY_ASSERT_OFFSETOF(hkpWorld, m_pendingOperations, 0x84);
-    LIBERTY_ASSERT_OFFSETOF(hkpWorld, m_pendingOperationsCount, 0x88);
-    LIBERTY_ASSERT_OFFSETOF(hkpWorld, m_criticalOperationsLockCount, 0x8C);
-    LIBERTY_ASSERT_OFFSETOF(hkpWorld, m_criticalOperationsLockCountForPhantoms, 0x90);
-    LIBERTY_ASSERT_OFFSETOF(hkpWorld, m_blockExecutingPendingOperations, 0x94);
-    LIBERTY_ASSERT_OFFSETOF(hkpWorld, m_criticalOperationsAllowed, 0x95);
-    LIBERTY_ASSERT_OFFSETOF(hkpWorld, m_phantoms, 0xC4);
+    RELIBERTY_ASSERT_OFFSETOF(hkpWorld, m_simulation, 0x08);
+    RELIBERTY_ASSERT_OFFSETOF(hkpWorld, m_gravity, 0x20);
+    RELIBERTY_ASSERT_OFFSETOF(hkpWorld, m_fixedIsland, 0x30);
+    RELIBERTY_ASSERT_OFFSETOF(hkpWorld, m_fixedRigidBody, 0x34);
+    RELIBERTY_ASSERT_OFFSETOF(hkpWorld, m_activeSimulationIslands, 0x38);
+    RELIBERTY_ASSERT_OFFSETOF(hkpWorld, m_inactiveSimulationIslands, 0x44);
+    RELIBERTY_ASSERT_OFFSETOF(hkpWorld, m_dirtySimulationIslands, 0x50);
+    RELIBERTY_ASSERT_OFFSETOF(hkpWorld, m_maintenanceMgr, 0x5C);
+    RELIBERTY_ASSERT_OFFSETOF(hkpWorld, m_memoryWatchDog, 0x60);
+    RELIBERTY_ASSERT_OFFSETOF(hkpWorld, m_broadPhase, 0x64);
+    RELIBERTY_ASSERT_OFFSETOF(hkpWorld, m_broadPhaseDispatcher, 0x68);
+    RELIBERTY_ASSERT_OFFSETOF(hkpWorld, m_phantomBroadPhaseListener, 0x6C);
+    RELIBERTY_ASSERT_OFFSETOF(hkpWorld, m_entityEntityBroadPhaseListener, 0x70);
+    RELIBERTY_ASSERT_OFFSETOF(hkpWorld, m_broadPhaseBorderListener, 0x74);
+    RELIBERTY_ASSERT_OFFSETOF(hkpWorld, m_collisionInput, 0x78);
+    RELIBERTY_ASSERT_OFFSETOF(hkpWorld, m_collisionFilter, 0x7C);
+    RELIBERTY_ASSERT_OFFSETOF(hkpWorld, m_collisionDispatcher, 0x80);
+    RELIBERTY_ASSERT_OFFSETOF(hkpWorld, m_pendingOperations, 0x84);
+    RELIBERTY_ASSERT_OFFSETOF(hkpWorld, m_pendingOperationsCount, 0x88);
+    RELIBERTY_ASSERT_OFFSETOF(hkpWorld, m_criticalOperationsLockCount, 0x8C);
+    RELIBERTY_ASSERT_OFFSETOF(hkpWorld, m_criticalOperationsLockCountForPhantoms, 0x90);
+    RELIBERTY_ASSERT_OFFSETOF(hkpWorld, m_blockExecutingPendingOperations, 0x94);
+    RELIBERTY_ASSERT_OFFSETOF(hkpWorld, m_criticalOperationsAllowed, 0x95);
+    RELIBERTY_ASSERT_OFFSETOF(hkpWorld, m_phantoms, 0xC4);
 }

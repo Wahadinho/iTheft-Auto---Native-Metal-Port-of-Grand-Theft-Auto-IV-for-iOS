@@ -2,20 +2,9 @@
 // the preprocessed output. The header is only going to have the declarations this way.
 
 CONFIG_DEFINE_ENUM_LOCALISED("System", ELanguage, Language, ELanguage::English, true);
-CONFIG_DEFINE_ENUM_LOCALISED("System", EVoiceLanguage, VoiceLanguage, EVoiceLanguage::English, false);
-CONFIG_DEFINE_LOCALISED("System", bool, Subtitles, true, false);
-CONFIG_DEFINE_LOCALISED("System", bool, Hints, true, false);
-CONFIG_DEFINE_LOCALISED("System", bool, ControlTutorial, true, false);
-CONFIG_DEFINE_LOCALISED("System", bool, Autosave, true, false);
-CONFIG_DEFINE_LOCALISED("System", bool, AchievementNotifications, true, false);
 CONFIG_DEFINE("System", bool, ShowConsole, false, false);
 
-CONFIG_DEFINE_ENUM_LOCALISED("Input", ECameraRotationMode, HorizontalCamera, ECameraRotationMode::Reverse, false);
-CONFIG_DEFINE_ENUM_LOCALISED("Input", ECameraRotationMode, VerticalCamera, ECameraRotationMode::Normal, false);
 CONFIG_DEFINE_LOCALISED("Input", bool, AllowBackgroundInput, false, false);
-CONFIG_DEFINE_ENUM_LOCALISED("Input", EControllerIcons, ControllerIcons, EControllerIcons::Auto, false);
-CONFIG_DEFINE_ENUM_LOCALISED("Input", ELightDash, LightDash, ELightDash::X, false);
-CONFIG_DEFINE_ENUM_LOCALISED("Input", ESlidingAttack, SlidingAttack, ESlidingAttack::X, false);
 
 CONFIG_DEFINE_ENUM("Bindings", SDL_Scancode, Key_A, SDL_SCANCODE_S, false);
 CONFIG_DEFINE_ENUM("Bindings", SDL_Scancode, Key_B, SDL_SCANCODE_D, false);
@@ -71,34 +60,6 @@ CONFIG_DEFINE("Video", uint32_t, AnisotropicFiltering, 16, false);
 CONFIG_DEFINE_ENUM_LOCALISED("Video", EShadowResolution, ShadowResolution, EShadowResolution::x4096, false);
 CONFIG_DEFINE_ENUM_LOCALISED("Video", EReflectionResolution, ReflectionResolution, EReflectionResolution::Half, false);
 CONFIG_DEFINE_ENUM_LOCALISED("Video", ERadialBlur, RadialBlur, ERadialBlur::Original, false);
-CONFIG_DEFINE_ENUM_LOCALISED("Video", ECutsceneAspectRatio, CutsceneAspectRatio, ECutsceneAspectRatio::Original, false);
-CONFIG_DEFINE_ENUM_LOCALISED("Video", EUIAlignmentMode, UIAlignmentMode, EUIAlignmentMode::Edge, false);
 
-CONFIG_DEFINE_HIDDEN("Codes", bool, AntigravityRetainsMomentum, false, false);
-CONFIG_DEFINE_HIDDEN("Codes", bool, ControllableBoundAttack, false, false);
-CONFIG_DEFINE_HIDDEN("Codes", bool, ControllableSpinkick, false, false);
-CONFIG_DEFINE_HIDDEN("Codes", bool, ControllableTeleportDash, false, false);
 CONFIG_DEFINE_HIDDEN("Codes", bool, DisableDWMRoundedCorners, false, true);
-CONFIG_DEFINE_HIDDEN("Codes", bool, DisableEdgeGrabLeftover, false, false);
-CONFIG_DEFINE_HIDDEN("Codes", bool, DisableKingdomValleyMist, false, false);
-CONFIG_DEFINE_HIDDEN("Codes", bool, DisableLowResolutionFontOnCustomUI, false, false);
-CONFIG_DEFINE_HIDDEN("Codes", bool, DisablePushState, false, false);
-CONFIG_DEFINE_HIDDEN("Codes", bool, DisableTitleInputDelay, false, false);
-CONFIG_DEFINE_HIDDEN("Codes", bool, EnableDebugMode, false, false);
-CONFIG_DEFINE_HIDDEN("Codes", bool, FixPowerUpJingleDuration, false, false);
-CONFIG_DEFINE_HIDDEN("Codes", bool, HUDToggleKey, false, false);
-CONFIG_DEFINE_HIDDEN("Codes", bool, InfiniteLives, false, false);
-CONFIG_DEFINE_HIDDEN("Codes", bool, MidairControlForMachSpeed, false, false);
-CONFIG_DEFINE_HIDDEN("Codes", bool, MidairControlForSnowboards, false, false);
-CONFIG_DEFINE_HIDDEN("Codes", bool, RestoreChainJumpFlips, false, false);
-CONFIG_DEFINE_HIDDEN("Codes", bool, RestoreChaosBoostJump, false, false);
-CONFIG_DEFINE_HIDDEN("Codes", bool, RestoreChaosSpearFlips, false, false);
-CONFIG_DEFINE_HIDDEN("Codes", bool, RestoreContextualHUDColours, false, false);
-CONFIG_DEFINE_HIDDEN("Codes", bool, RestoreDemoCameraMode, false, false);
-CONFIG_DEFINE_HIDDEN("Codes", bool, RestoreSonicActionGauge, false, false);
-CONFIG_DEFINE_HIDDEN("Codes", bool, SkipIntroLogos, false, false);
-CONFIG_DEFINE_HIDDEN("Codes", bool, TailsGauge, false, false);
-CONFIG_DEFINE_HIDDEN("Codes", bool, UnlimitedAntigravity, false, false);
-CONFIG_DEFINE_HIDDEN("Codes", bool, UseOfficialTitleOnTitleBar, false, true);
 
-CONFIG_DEFINE("Update", time_t, LastChecked, 0, false);

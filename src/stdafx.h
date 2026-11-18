@@ -13,7 +13,7 @@ using Microsoft::WRL::ComPtr;
 #include <pwd.h>
 #endif
 
-#ifdef LIBERTY_RECOMP_D3D12
+#ifdef RELIBERTY_RECOMP_D3D12
 #include <dxcapi.h>
 #endif
 
@@ -36,7 +36,6 @@ using Microsoft::WRL::ComPtr;
 #include <stb_image.h>
 #include <blockingconcurrentqueue.h>
 #include <SDL.h>
-#include <SDL_mixer.h>
 #include <imgui.h>
 #include <imgui_internal.h>
 #include <implot.h>

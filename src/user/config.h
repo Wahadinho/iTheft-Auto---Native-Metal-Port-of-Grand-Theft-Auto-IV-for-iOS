@@ -38,37 +38,6 @@ public:
 
 extern std::vector<IConfigDef*> g_configDefinitions;
 
-enum class EVoiceLanguage : uint32_t
-{
-    English,
-    Japanese
-};
-
-enum class ECameraRotationMode : uint32_t
-{
-    Normal,
-    Reverse
-};
-
-enum class ELightDash : uint32_t
-{
-    X,
-    Y
-};
-
-enum class ESlidingAttack : uint32_t
-{
-    B,
-    X
-};
-
-enum class EControllerIcons : uint32_t
-{
-    Auto,
-    Xbox,
-    PlayStation
-};
-
 enum class EChannelConfiguration : uint32_t
 {
     Stereo,
@@ -78,10 +47,10 @@ enum class EChannelConfiguration : uint32_t
 enum class EGraphicsAPI : uint32_t
 {
     Auto,
-#ifdef LIBERTY_RECOMP_D3D12
+#ifdef RELIBERTY_RECOMP_D3D12
     D3D12,
 #endif
-#ifdef LIBERTY_RECOMP_METAL
+#ifdef RELIBERTY_RECOMP_METAL
     Metal,
 #endif
     Vulkan
@@ -139,30 +108,6 @@ enum class ERadialBlur : uint32_t
     Off,
     Original,
     Enhanced
-};
-
-enum class ECutsceneAspectRatio : uint32_t
-{
-    Original,
-    Unlocked
-};
-
-enum class EUIAlignmentMode : uint32_t
-{
-    Edge,
-    Centre
-};
-
-enum class EPlayerCharacter : uint32_t
-{
-    Sonic,
-    Shadow,
-    Silver,
-    Blaze,
-    Amy,
-    Tails,
-    Rouge,
-    Knuckles
 };
 
 template<typename T, bool isHidden = false>
@@ -255,5 +200,4 @@ public:
     static void Load();
     static void Save();
 
-    static bool IsControllerIconsPS3();
 };

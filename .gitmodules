@@ -7,9 +7,6 @@
 [submodule "tools/XenosRecomp"]
 	path = tools/XenosRecomp
 	url = https://github.com/sonicnext-dev/XenosRecomp.git
-[submodule "thirdparty/msdf-atlas-gen"]
-	path = thirdparty/msdf-atlas-gen
-	url = https://github.com/Chlumsky/msdf-atlas-gen.git
 [submodule "thirdparty/vcpkg"]
 	path = thirdparty/vcpkg
 	url = https://github.com/microsoft/vcpkg
@@ -25,18 +22,12 @@
 [submodule "thirdparty/magic_enum"]
 	path = thirdparty/magic_enum
 	url = https://github.com/Neargye/magic_enum.git
-[submodule "thirdparty/nativefiledialog-extended"]
-	path = thirdparty/nativefiledialog-extended
-	url = https://github.com/btzy/nativefiledialog-extended.git
 [submodule "thirdparty/imgui"]
 	path = thirdparty/imgui
 	url = https://github.com/ocornut/imgui.git
 [submodule "thirdparty/unordered_dense"]
 	path = thirdparty/unordered_dense
 	url = https://github.com/martinus/unordered_dense.git
-[submodule "thirdparty/SDL_mixer"]
-	path = thirdparty/SDL_mixer
-	url = https://github.com/libsdl-org/SDL_mixer
 [submodule "thirdparty/implot"]
 	path = thirdparty/implot
 	url = https://github.com/epezent/implot.git

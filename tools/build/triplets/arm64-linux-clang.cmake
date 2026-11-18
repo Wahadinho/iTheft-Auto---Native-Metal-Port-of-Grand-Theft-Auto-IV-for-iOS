@@ -1,0 +1,6 @@
+# vcpkg overlay triplet: aarch64 Linux, static libraries, cross-compiled with clang.
+set(VCPKG_TARGET_ARCHITECTURE arm64)
+set(VCPKG_CRT_LINKAGE dynamic)
+set(VCPKG_LIBRARY_LINKAGE static)
+set(VCPKG_CMAKE_SYSTEM_NAME Linux)
+set(VCPKG_CHAINLOAD_TOOLCHAIN_FILE "/src/toolchains/linux-clang.cmake")

@@ -64,12 +64,12 @@ namespace XenosBridge
     };
 
     static GuestDevice* g_device;
-    static const bool g_debug = getenv("LIBERTY_XENOS_DEBUG") != nullptr;
-    static const bool g_debugNoTextures = getenv("LIBERTY_XENOS_NO_TEXTURES") != nullptr;
+    static const bool g_debug = getenv("RELIBERTY_XENOS_DEBUG") != nullptr;
+    static const bool g_debugNoTextures = getenv("RELIBERTY_XENOS_NO_TEXTURES") != nullptr;
     static std::unordered_map<uint64_t, GuestSurface*> g_surfaces;
 
     // EDRAM aliasing bookkeeping (see ResolveDepthAliasing): order of writes to host surfaces.
-    // LIBERTY_XENOS_TRACE_FRAMES=<first>-<last>: log EDRAM aliasing, clear and restore events.
+    // RELIBERTY_XENOS_TRACE_FRAMES=<first>-<last>: log EDRAM aliasing, clear and restore events.
     static bool TraceFrame();
     static uint64_t g_writeSerial = 0;
     static std::unordered_map<GuestSurface*, uint64_t> g_surfaceWrites;
@@ -183,8 +183,8 @@ namespace XenosBridge
     {
         // Square, like EDRAM itself has no height: GTA IV renders its shadow map as a 1280x1280
         // depth target at the screen's pitch, so 1280-pitch surfaces can't stop at 720 rows.
-        // LIBERTY_XENOS_SCREEN_HEIGHT_1280=1 restores the old 720-row surfaces.
-        static const bool s_screenHeight = getenv("LIBERTY_XENOS_SCREEN_HEIGHT_1280") != nullptr;
+        // RELIBERTY_XENOS_SCREEN_HEIGHT_1280=1 restores the old 720-row surfaces.
+        static const bool s_screenHeight = getenv("RELIBERTY_XENOS_SCREEN_HEIGHT_1280") != nullptr;
         return pitch == 1280 && s_screenHeight ? 720 : pitch;
     }
 
@@ -266,7 +266,7 @@ namespace XenosBridge
             g_renderQueue.enqueue(cmd);
             g_boundColor = colorSurface;
 
-            // Debug: clear a surface to gray the first time it is bound (LIBERTY_XENOS_DEBUG).
+            // Debug: clear a surface to gray the first time it is bound (RELIBERTY_XENOS_DEBUG).
             static std::unordered_set<GuestSurface*> s_cleared;
             if (colorSurface != nullptr && g_debug && s_cleared.insert(colorSurface).second)
             {
@@ -352,9 +352,9 @@ namespace XenosBridge
         }
     }
 
-    // LIBERTY_XENOS_NO_CONSTANT_FETCHES=1, or while /tmp/liberty_no_constant_fetches exists: read the
+    // RELIBERTY_XENOS_NO_CONSTANT_FETCHES=1, or while /tmp/reliberty_no_constant_fetches exists: read the
     // vertex data for fetches the XDK made constant (old behaviour, for A/B tests).
-    static bool g_noConstantFetches = getenv("LIBERTY_XENOS_NO_CONSTANT_FETCHES") != nullptr;
+    static bool g_noConstantFetches = getenv("RELIBERTY_XENOS_NO_CONSTANT_FETCHES") != nullptr;
 
     static const VertexLayout* GetVertexLayout(const uint8_t* container, uint32_t microcodeAddress)
     {
@@ -467,8 +467,8 @@ namespace XenosBridge
             const uint32_t originalW0 = original[address * 3];
             const uint32_t originalW1 = original[address * 3 + 1];
             const int32_t fetchIndex = findFetch(originalW0, originalW1);
-            // LIBERTY_XENOS_DUMP_FETCHES=<shader name part>: original and patched fetch words.
-            static const char* s_dumpFetches = getenv("LIBERTY_XENOS_DUMP_FETCHES");
+            // RELIBERTY_XENOS_DUMP_FETCHES=<shader name part>: original and patched fetch words.
+            static const char* s_dumpFetches = getenv("RELIBERTY_XENOS_DUMP_FETCHES");
             if (s_dumpFetches != nullptr)
             {
                 GuestShader* dumpShader = GetShader(container, ResourceType::VertexShader);
@@ -571,7 +571,7 @@ namespace XenosBridge
                 layout.streams[layout.streamCount++] = { constant, stride };
             }
 
-            static const bool s_positionOnly = getenv("LIBERTY_XENOS_POSITION_ONLY") != nullptr;
+            static const bool s_positionOnly = getenv("RELIBERTY_XENOS_POSITION_ONLY") != nullptr;
             if (s_positionOnly && usage != 0)
                 continue;
 
@@ -711,7 +711,7 @@ namespace XenosBridge
     static std::unordered_map<uint32_t, GuestTexture*> g_resolveByAddress;
     static uint32_t g_frameIndex = 0;
 
-    // LIBERTY_XENOS_FRAME_SUMMARY: one line per frame about the sun pass (deferred_lighting/21):
+    // RELIBERTY_XENOS_FRAME_SUMMARY: one line per frame about the sun pass (deferred_lighting/21):
     // its reflection texture (slot 6), dReflectionParams (c209) and the reflection map resolves.
     struct FrameSummary
     {
@@ -722,7 +722,7 @@ namespace XenosBridge
         float globalScalars[4] = {}; // sun pass c39
     };
     static FrameSummary g_frameSummary;
-    static const bool g_frameSummaryEnabled = getenv("LIBERTY_XENOS_FRAME_SUMMARY") != nullptr;
+    static const bool g_frameSummaryEnabled = getenv("RELIBERTY_XENOS_FRAME_SUMMARY") != nullptr;
     static std::atomic<uint32_t> g_textureUploads{ 0 };
     static std::atomic<uint32_t> g_unsupportedTextures{ 0 };
 
@@ -1428,7 +1428,7 @@ namespace XenosBridge
             const uint32_t fetchWidth = (fetch[2] & 0x1FFF) + 1;
             const uint32_t fetchHeight = ((fetch[2] >> 13) & 0x1FFF) + 1;
             // Depth resolve fetched as k_8_8_8_8 (6) or k_8_8_8_8_A (14): the raw EDRAM word bytes.
-            static const bool s_noDepthAsColor = getenv("LIBERTY_XENOS_NO_DEPTH_AS_COLOR") != nullptr;
+            static const bool s_noDepthAsColor = getenv("RELIBERTY_XENOS_NO_DEPTH_AS_COLOR") != nullptr;
             const uint32_t fetchFormat = fetch[1] & 0x3F;
             if (!s_noDepthAsColor && full != nullptr && RenderFormatIsDepth(full->format) && (fetchFormat == 6 || fetchFormat == 14))
             {
@@ -1436,17 +1436,17 @@ namespace XenosBridge
                 const bool unormDepth = region != g_resolveRegions.end() && region->second.depthUnorm;
                 return GetDepthAsColor(address, full, (fetch[3] >> 1) & 0xFFF, unormDepth);
             }
-            // Debug (LIBERTY_XENOS_SHADOW_STENCIL=1): when a depth resolve is fetched as depth (the
+            // Debug (RELIBERTY_XENOS_SHADOW_STENCIL=1): when a depth resolve is fetched as depth (the
             // shadow map conversion pass), also keep a depth-as-color copy so the stencil left by the
-            // caster passes can be dumped (`echo <address>1 > /tmp/liberty_screenshot`, R = stencil).
-            static const bool s_shadowStencil = getenv("LIBERTY_XENOS_SHADOW_STENCIL") != nullptr;
+            // caster passes can be dumped (`echo <address>1 > /tmp/reliberty_screenshot`, R = stencil).
+            static const bool s_shadowStencil = getenv("RELIBERTY_XENOS_SHADOW_STENCIL") != nullptr;
             if ((s_shadowStencil || g_xenosCaptureActive.load(std::memory_order_relaxed)) && full != nullptr && RenderFormatIsDepth(full->format) && (fetchFormat == 22 || fetchFormat == 23))
             {
                 auto region = g_resolveRegions.find(address);
                 const bool unormDepth = region != g_resolveRegions.end() && region->second.depthUnorm;
                 GetDepthAsColor(address, full, 0x688, unormDepth);
             }
-            static const bool s_noResolveMips = getenv("LIBERTY_XENOS_NO_RESOLVE_MIPS") != nullptr;
+            static const bool s_noResolveMips = getenv("RELIBERTY_XENOS_NO_RESOLVE_MIPS") != nullptr;
             const uint32_t mipMax = (fetch[4] >> 6) & 0xF, mipAddress = fetch[5] & 0x1FFFF000;
             TextureFormatInfo mipInfo;
             if (!s_noResolveMips && full != nullptr && mipMax > 0 && mipAddress != 0 && ((fetch[5] >> 9) & 3) == 1 &&
@@ -1519,7 +1519,7 @@ namespace XenosBridge
         // Mip levels (Xenos fetch constant: dword 4 bits 6-9 max level, dword 5 mip address). Levels
         // above the packed tail (16 texels and below share one tile) are stored one after another at
         // the mip address, each padded to 32x32 blocks, with power-of-two level sizes.
-        static const bool s_noTextureMips = getenv("LIBERTY_XENOS_NO_TEXTURE_MIPS") != nullptr;
+        static const bool s_noTextureMips = getenv("RELIBERTY_XENOS_NO_TEXTURE_MIPS") != nullptr;
         const uint32_t mipAddress = fetch[5] & 0x1FFFF000;
         uint32_t mipLevels = 1;
         if (!s_noTextureMips && dimension == 1 && mipAddress != 0)
@@ -1541,7 +1541,7 @@ namespace XenosBridge
         // textures rarely change in place: large ones get a sparse check (64 spread samples, which
         // catches streaming reusing the memory for a new texture) every frame and the full hash
         // every 16th frame, staggered by key.
-        static const bool s_fullTextureHash = getenv("LIBERTY_XENOS_FULL_TEXTURE_HASH") != nullptr;
+        static const bool s_fullTextureHash = getenv("RELIBERTY_XENOS_FULL_TEXTURE_HASH") != nullptr;
         const size_t hashedSize = std::min<size_t>(sourceSize, 0x40000);
         constexpr size_t kSampleSize = 64, kSamples = 64;
         uint64_t sparse = 0;
@@ -1739,7 +1739,7 @@ namespace XenosBridge
     // signed bytes (same size and position, so strides and offsets stay valid).
     static void ConvertDec3N(uint8_t* data, uint32_t size, uint32_t stride, const uint32_t* offsets, uint32_t offsetCount)
     {
-        static const bool s_byte4n = getenv("LIBERTY_XENOS_DEC3N_BYTE4N") != nullptr;
+        static const bool s_byte4n = getenv("RELIBERTY_XENOS_DEC3N_BYTE4N") != nullptr;
         if (stride == 0 || !s_byte4n)
             return; // fetched natively as R10G10B10A2_SNORM (see video.cpp)
         for (uint32_t k = 0; k < offsetCount; k++)
@@ -1782,10 +1782,10 @@ namespace XenosBridge
     };
 
     // Debug: global memory barrier after every vertex/index buffer upload (while
-    // /tmp/liberty_upload_barrier exists).
+    // /tmp/reliberty_upload_barrier exists).
     static bool g_uploadBarrier = false;
     // Debug: global memory barrier after internal passes, bit mask read live from
-    // /tmp/liberty_pass_barrier (1 texture upload, 2 resolve, 4 clear, 8 color->depth,
+    // /tmp/reliberty_pass_barrier (1 texture upload, 2 resolve, 4 clear, 8 color->depth,
     // 16 depth->color, 32 depth restore, 64 copy region).
     static std::atomic<uint32_t> g_passBarrierMask{ 0 };
     static std::atomic<bool> g_barrierSplitOnly{ false };
@@ -1830,7 +1830,7 @@ namespace XenosBridge
         // Like textures: a sparse check every frame (catches streaming reusing the memory) and the
         // full hash every 8th frame, staggered (in-place edits such as vehicle damage show up within
         // 8 frames). Full hashing of every cached buffer was ~18 MB per frame outdoors.
-        static const bool s_fullBufferHash = getenv("LIBERTY_XENOS_FULL_BUFFER_HASH") != nullptr;
+        static const bool s_fullBufferHash = getenv("RELIBERTY_XENOS_FULL_BUFFER_HASH") != nullptr;
         constexpr size_t kSampleSize = 64, kSamples = 64;
         uint64_t sparse = 0;
         {
@@ -1907,7 +1907,7 @@ namespace XenosBridge
 
         const uint8_t* source = g_memory.base + GpuCP::GpuToGuest(address);
         entry.checkedFrame = g_frameIndex;
-        static const bool s_fullBufferHash = getenv("LIBERTY_XENOS_FULL_BUFFER_HASH") != nullptr;
+        static const bool s_fullBufferHash = getenv("RELIBERTY_XENOS_FULL_BUFFER_HASH") != nullptr;
         constexpr size_t kSampleSize = 64, kSamples = 32;
         uint64_t sparse;
         {
@@ -1996,7 +1996,7 @@ namespace XenosBridge
         uint32_t extraBlend[3]; // raw RB_BLENDCONTROL1..3, 0 = like RT0
         float halfPixelX, halfPixelY; // D3D9 half-pixel offset in NDC (0: none)
         bool halfPixelFromFramebuffer; // old behaviour: from the framebuffer size
-        bool barrierBefore; // debug: global memory barrier before the draw (/tmp/liberty_barrier_shader)
+        bool barrierBefore; // debug: global memory barrier before the draw (/tmp/reliberty_barrier_shader)
     };
 
     static RenderComparisonFunction ConvertCompare(uint32_t value)
@@ -2074,7 +2074,7 @@ namespace XenosBridge
             return;
         if (args.barrierBefore)
         {
-            // /tmp/liberty_barrier_split exists: only end the render pass (no memory barrier).
+            // /tmp/reliberty_barrier_split exists: only end the render pass (no memory barrier).
             if (g_barrierRebind)
             {
                 // Rebinding the descriptor sets makes Turnip invalidate its bindless descriptor cache.
@@ -2254,8 +2254,8 @@ namespace XenosBridge
     }
 
 
-    // Debug screenshots: `touch /tmp/liberty_screenshot` writes the next presented frontbuffer to
-    // /tmp/liberty_screenshot.ppm (read back a few frames later, once the GPU is done with it).
+    // Debug screenshots: `touch /tmp/reliberty_screenshot` writes the next presented frontbuffer to
+    // /tmp/reliberty_screenshot.ppm (read back a few frames later, once the GPU is done with it).
     static std::unique_ptr<RenderBuffer> g_readbackBuffer;
     static std::mutex g_debugSurfacesMutex;
     static std::unordered_map<uint32_t, GuestSurface*> g_debugSurfaces; // resolve destination -> source surface
@@ -2274,13 +2274,13 @@ namespace XenosBridge
     static void WriteScreenshot()
     {
         const uint8_t* data = reinterpret_cast<const uint8_t*>(g_readbackBuffer->map());
-        FILE* file = fopen("/tmp/liberty_screenshot.ppm", "wb");
+        FILE* file = fopen("/tmp/reliberty_screenshot.ppm", "wb");
         if (file != nullptr && data != nullptr)
         {
             fprintf(file, "P6\n%u %u\n255\n", g_readbackWidth, g_readbackHeight);
             const uint32_t bpp = RenderFormatSize(g_readbackFormat);
             std::vector<uint8_t> row(g_readbackWidth * 3);
-            static const bool s_noGammaRamp = getenv("LIBERTY_NO_GAMMA_RAMP") != nullptr;
+            static const bool s_noGammaRamp = getenv("RELIBERTY_NO_GAMMA_RAMP") != nullptr;
             uint32_t ramp[256];
             const bool useRamp = g_readbackIsFrontbuffer && !s_noGammaRamp && g_readbackFormat == RenderFormat::R8G8B8A8_UNORM && GpuCP::GetGammaRamp(ramp);
             double channelSum[3]{};
@@ -2332,7 +2332,7 @@ namespace XenosBridge
         // Single-channel float resolves (luminance chain): also the raw values.
         if (data != nullptr && g_readbackFormat == RenderFormat::R32_FLOAT)
         {
-            if (FILE* raw = fopen("/tmp/liberty_screenshot.f32", "wb"))
+            if (FILE* raw = fopen("/tmp/reliberty_screenshot.f32", "wb"))
             {
                 const uint32_t size[2] = { g_readbackWidth, g_readbackHeight };
                 fwrite(size, 4, 2, raw);
@@ -2360,10 +2360,10 @@ namespace XenosBridge
         if (g_readbackBuffer != nullptr && --g_readbackCountdown == 0)
             WriteScreenshot();
 
-        // Diagnostic: LIBERTY_XENOS_LUM_PROBE logs per frame the scene luminance (mean of the 320x180
+        // Diagnostic: RELIBERTY_XENOS_LUM_PROBE logs per frame the scene luminance (mean of the 320x180
         // luminance resolve), the measured current luminance and the two adapted luminance textures.
         {
-            static const bool s_lumProbe = getenv("LIBERTY_XENOS_LUM_PROBE") != nullptr;
+            static const bool s_lumProbe = getenv("RELIBERTY_XENOS_LUM_PROBE") != nullptr;
             static constexpr uint32_t probeAddresses[7] = { 0x196C9000, 0x1BBDE000, 0x1BBDF000, 0x1BBE0000, 0x19705000, 0x19714000, 0x19720000 };
             struct ProbeSlot { std::unique_ptr<RenderBuffer> buffers[7]; uint32_t texels[7]{}; uint32_t widths[7]{}; uint32_t frame = 0; bool pending = false; };
             static ProbeSlot s_slots[NUM_FRAMES + 2];
@@ -2421,14 +2421,14 @@ namespace XenosBridge
         GuestSurface* requested = nullptr;
         GuestTexture* requestedTexture = nullptr;
         bool requestedScreenshot = false;
-        if (g_presentSurface != nullptr && g_readbackBuffer == nullptr && std::filesystem::exists("/tmp/liberty_screenshot", ec))
+        if (g_presentSurface != nullptr && g_readbackBuffer == nullptr && std::filesystem::exists("/tmp/reliberty_screenshot", ec))
         {
             // Empty file: the frontbuffer. Otherwise a hex resolve destination address to dump.
-            std::ifstream in("/tmp/liberty_screenshot");
+            std::ifstream in("/tmp/reliberty_screenshot");
             std::string text;
             in >> text;
             in.close();
-            std::filesystem::remove("/tmp/liberty_screenshot", ec);
+            std::filesystem::remove("/tmp/reliberty_screenshot", ec);
             requestedScreenshot = true;
             requested = g_presentSurface;
             if (!text.empty())
@@ -2640,7 +2640,7 @@ namespace XenosBridge
     static bool TileDedupBegin(const GpuCP::DrawInfo& info)
     {
         g_tileWiden = false;
-        static const bool s_disabled = getenv("LIBERTY_XENOS_NO_TILE_DEDUP") != nullptr;
+        static const bool s_disabled = getenv("RELIBERTY_XENOS_NO_TILE_DEDUP") != nullptr;
         const uint64_t select = CurrentTileSelect();
         if (select == ~0ull)
         {
@@ -2784,7 +2784,7 @@ namespace XenosBridge
         if (!fromDepth)
         {
             static constexpr uint32_t infoRegisters[4] = { RB_COLOR_INFO, 0x2003, 0x2004, 0x2005 };
-            static const bool s_noResolveClamp = getenv("LIBERTY_XENOS_NO_7E3_RESOLVE_CLAMP") != nullptr;
+            static const bool s_noResolveClamp = getenv("RELIBERTY_XENOS_NO_7E3_RESOLVE_CLAMP") != nullptr;
             const uint32_t format = (Reg(infoRegisters[source & 3]) >> 16) & 0xF;
             args.clamp7e3 = (format == 3 || format == 12) && !s_noResolveClamp;
         }
@@ -2803,9 +2803,9 @@ namespace XenosBridge
                 ++g_downsampleResolves;
             }
         }
-        static const bool s_noColorClears = getenv("LIBERTY_XENOS_NO_COLOR_CLEARS") != nullptr;
+        static const bool s_noColorClears = getenv("RELIBERTY_XENOS_NO_COLOR_CLEARS") != nullptr;
         args.clearColor = clearColor && !s_noColorClears && !fromDepth; // the source surface is cleared as color
-        static const bool s_keepDepth = getenv("LIBERTY_XENOS_KEEP_DEPTH_ON_RESOLVE") != nullptr;
+        static const bool s_keepDepth = getenv("RELIBERTY_XENOS_KEEP_DEPTH_ON_RESOLVE") != nullptr;
         args.clearDepth = clearDepth && !s_keepDepth;
         args.depth = args.clearDepth ? GetDepthSurface() : nullptr;
         const uint32_t color = Reg(RB_COLOR_CLEAR);
@@ -2888,7 +2888,7 @@ namespace XenosBridge
     // Call before the current depth buffer is read (depth or stencil test).
     static void ResolveDepthAliasing()
     {
-        static const bool s_disabled = getenv("LIBERTY_XENOS_NO_EDRAM_ALIASING") != nullptr;
+        static const bool s_disabled = getenv("RELIBERTY_XENOS_NO_EDRAM_ALIASING") != nullptr;
         const uint32_t pitch = Reg(RB_SURFACE_INFO) & 0x3FFF;
         const uint32_t depthInfo = Reg(RB_DEPTH_INFO);
         if (pitch == 0 || s_disabled)
@@ -2968,7 +2968,7 @@ namespace XenosBridge
         // depth bytes are copied, and the stencil byte is 0xFF where there is depth (geometry) and
         // 0x80 where the depth is 0 (sky). The lighting passes rely on it: the sun pass tests
         // "stencil & 1", light volumes start from 0xFF. Clear to 0x80, then 0xFF where depth != 0.
-        static const bool s_keepStencil = getenv("LIBERTY_XENOS_RESTORE_KEEP_STENCIL") != nullptr;
+        static const bool s_keepStencil = getenv("RELIBERTY_XENOS_RESTORE_KEEP_STENCIL") != nullptr;
         if (s_keepStencil)
             return;
         static std::unique_ptr<RenderPipeline> s_stencilPipeline;
@@ -3081,9 +3081,9 @@ namespace XenosBridge
     static bool g_traceThisFrame = false;
     // Default 2: our image is about twice as bright as the 360 (user's footage comparison, 2026-11-17);
     // the cause is not found yet, this compensates in the tone map until it is.
-    static float g_exposureScale = [] { const char* v = getenv("LIBERTY_XENOS_EXPOSURE_SCALE"); return v != nullptr ? float(atof(v)) : 2.0f; }();
+    static float g_exposureScale = [] { const char* v = getenv("RELIBERTY_XENOS_EXPOSURE_SCALE"); return v != nullptr ? float(atof(v)) : 2.0f; }();
     // Sun shadow caster bookkeeping for the frame (batches start at the stencil marking draws of
-    // the sector passes) and the debug skip read from /tmp/liberty_skip_casters (swap handler):
+    // the sector passes) and the debug skip read from /tmp/reliberty_skip_casters (swap handler):
     //   b<first>[-<last>]  skip the caster draws of those batches (1-4)
     //   c<first>-<last>    skip caster draws by index, counted from the frame's first caster
     //   s                  skip the skinned casters (vertex shader shadowzdir/1: cars, peds)
@@ -3092,9 +3092,9 @@ namespace XenosBridge
     static CasterState g_casterState;
     static CasterSkip g_casterSkip;
     // Debug: skip every draw whose "vs|ps" shader names contain one of the comma separated
-    // substrings in /tmp/liberty_skip_shader (re-read every 15 frames), e.g. "vehglass/1|,interior2".
+    // substrings in /tmp/reliberty_skip_shader (re-read every 15 frames), e.g. "vehglass/1|,interior2".
     static std::vector<std::string> g_skipShaders;
-    // Debug: global memory barrier before draws matching /tmp/liberty_barrier_shader (same syntax,
+    // Debug: global memory barrier before draws matching /tmp/reliberty_barrier_shader (same syntax,
     // "*" = every draw), to find draws that read GPU writes without a barrier.
     static std::vector<std::string> g_barrierShaders;
     static bool MatchesShaderPatterns(const std::vector<std::string>& patterns, const std::string& names)
@@ -3105,15 +3105,15 @@ namespace XenosBridge
         return false;
     }
     // Old behaviour for A/B tests: clamp blended 7e3 colors before blending
-    // (LIBERTY_XENOS_CLAMP_BLEND_SOURCE=1, or while /tmp/liberty_clamp_blend exists).
-    static bool g_clampBlendSource = getenv("LIBERTY_XENOS_CLAMP_BLEND_SOURCE") != nullptr;
+    // (RELIBERTY_XENOS_CLAMP_BLEND_SOURCE=1, or while /tmp/reliberty_clamp_blend exists).
+    static bool g_clampBlendSource = getenv("RELIBERTY_XENOS_CLAMP_BLEND_SOURCE") != nullptr;
     static bool TraceFrame()
     {
         if (g_traceThisFrame)
             return true;
         static const auto ranges = [] {
             std::vector<std::pair<uint32_t, uint32_t>> result;
-            if (const char* value = getenv("LIBERTY_XENOS_TRACE_FRAMES"))
+            if (const char* value = getenv("RELIBERTY_XENOS_TRACE_FRAMES"))
             {
                 uint32_t first, last;
                 int consumed;
@@ -3158,7 +3158,7 @@ namespace XenosBridge
     // quarter cleared through a 4x view). The main depth buffer is drawn both as 2x (G-buffer) and
     // 1x (overlays), so the rows are decided when the twin is next bound for drawing, with that
     // draw's mode. Before a resolve or a swap, pending clears use the old rule: only clears reaching
-    // below the screen (the square shadow map) double. LIBERTY_XENOS_TWIN_CLEAR_ROWS=0: never.
+    // below the screen (the square shadow map) double. RELIBERTY_XENOS_TWIN_CLEAR_ROWS=0: never.
     struct PendingTwinClear
     {
         ClearArgs args{};
@@ -3174,7 +3174,7 @@ namespace XenosBridge
     {
         if (g_pendingTwinClears.empty())
             return;
-        static const bool s_twinRows = [] { const char* v = getenv("LIBERTY_XENOS_TWIN_CLEAR_ROWS"); return v == nullptr || strcmp(v, "0") != 0; }();
+        static const bool s_twinRows = [] { const char* v = getenv("RELIBERTY_XENOS_TWIN_CLEAR_ROWS"); return v == nullptr || strcmp(v, "0") != 0; }();
         for (size_t i = 0; i < g_pendingTwinClears.size();)
         {
             PendingTwinClear& pending = g_pendingTwinClears[i];
@@ -3362,7 +3362,7 @@ namespace XenosBridge
         {
             if (info.vertexShaderAddress == 0 && IsClearDraw(info))
             {
-                static const bool s_noClears = getenv("LIBERTY_XENOS_NO_DRAW_CLEARS") != nullptr;
+                static const bool s_noClears = getenv("RELIBERTY_XENOS_NO_DRAW_CLEARS") != nullptr;
                 if (!s_noClears)
                     EmulateClear(depthOnly);
                 return;
@@ -3562,7 +3562,7 @@ namespace XenosBridge
             if (info.count < 300)
                 ++g_depthOnlySmall;
         }
-        static const bool s_keepDepthOnlyPs = getenv("LIBERTY_XENOS_DEPTH_ONLY_PS") != nullptr;
+        static const bool s_keepDepthOnlyPs = getenv("RELIBERTY_XENOS_DEPTH_ONLY_PS") != nullptr;
         if (!s_keepDepthOnlyPs && (depthOnly || (Reg(RB_COLOR_MASK) & 0xFFFF) == 0))
         {
             const uint32_t colorControl = Reg(RB_COLORCONTROL);
@@ -3576,7 +3576,7 @@ namespace XenosBridge
                 ++g_depthOnlyNoPs;
             }
         }
-        static const bool s_debugPs = getenv("LIBERTY_XENOS_DEBUG_PS") != nullptr;
+        static const bool s_debugPs = getenv("RELIBERTY_XENOS_DEBUG_PS") != nullptr;
         if (s_debugPs && (Reg(RB_SURFACE_INFO) & 0x30000) != 0 && info.indexAddress != 0 && info.count > 6)
         {
             static GuestShader* s_debugShader = nullptr;
@@ -3662,7 +3662,7 @@ namespace XenosBridge
         // tracks writes per 4-register block, sampler slot and boolean set); copying and uploading
         // all 512 constants and 16 samplers for every draw was the CP thread's main cost.
         const auto* aluConstants = reinterpret_cast<const uint32_t*>(g_memory.base + 0x7FC80000 + SHADER_CONSTANT_ALU * 4);
-        static const bool s_fullConstants = getenv("LIBERTY_XENOS_FULL_CONSTANTS") != nullptr;
+        static const bool s_fullConstants = getenv("RELIBERTY_XENOS_FULL_CONSTANTS") != nullptr;
         GpuCP::ConstantDirty dirtyConstants = GpuCP::TakeConstantDirty();
         // The host keeps pixel constants c0-c223 (56 blocks); FlushRenderStateForMainThread clamps
         // to that and would compute a negative size for blocks above it alone.
@@ -3702,10 +3702,10 @@ namespace XenosBridge
                 samplerDirty |= 0x8000000000000000ull >> (i + 20);
             }
         }
-        // Diagnostic: LIBERTY_XENOS_FIXED_EXPOSURE=<lum> clamps the luminance adaptation pass
+        // Diagnostic: RELIBERTY_XENOS_FIXED_EXPOSURE=<lum> clamps the luminance adaptation pass
         // (rage_postfx/6: AdaptedLumMin/Max, c210/c211) to one value, i.e. a fixed exposure.
         {
-            static const float s_fixedExposure = [] { const char* v = getenv("LIBERTY_XENOS_FIXED_EXPOSURE"); return v != nullptr ? float(atof(v)) : 0.0f; }();
+            static const float s_fixedExposure = [] { const char* v = getenv("RELIBERTY_XENOS_FIXED_EXPOSURE"); return v != nullptr ? float(atof(v)) : 0.0f; }();
             static bool s_exposureOverridden = false;
             if (s_fixedExposure > 0.0f)
             {
@@ -3727,7 +3727,7 @@ namespace XenosBridge
                 }
             }
         }
-        // Experiment: LIBERTY_XENOS_EXPOSURE_SCALE=<k> (or a number in /tmp/liberty_exposure_scale, read
+        // Experiment: RELIBERTY_XENOS_EXPOSURE_SCALE=<k> (or a number in /tmp/reliberty_exposure_scale, read
         // live) darkens the tone map as if the adapted luminance were k times higher: the final pass
         // (rage_postfx/12) divides ToneMapParams.y (c212.y) by k.
         {
@@ -3812,11 +3812,11 @@ namespace XenosBridge
                     dec3nOffsets[dec3nCount++] = element.offset;
             }
 
-            static const bool s_noBufferCache = getenv("LIBERTY_XENOS_NO_BUFFER_CACHE") != nullptr;
+            static const bool s_noBufferCache = getenv("RELIBERTY_XENOS_NO_BUFFER_CACHE") != nullptr;
             const uint32_t stride = layout->streams[i].stride;
             args.streams[i].size = size;
             args.streams[i].stride = stride;
-            static const bool s_expandIndicesEnv = getenv("LIBERTY_XENOS_EXPAND_INDICES") != nullptr;
+            static const bool s_expandIndicesEnv = getenv("RELIBERTY_XENOS_EXPAND_INDICES") != nullptr;
             if (size >= kCachedStreamMinSize && info.primitiveType != 8 && !s_noBufferCache && !s_expandIndicesEnv)
             {
                 args.streams[i].data = nullptr;
@@ -3831,8 +3831,8 @@ namespace XenosBridge
             }
         }
 
-        static const bool s_expandIndicesForCache = getenv("LIBERTY_XENOS_EXPAND_INDICES") != nullptr;
-        static const bool s_noIndexCache = getenv("LIBERTY_XENOS_NO_INDEX_CACHE") != nullptr;
+        static const bool s_expandIndicesForCache = getenv("RELIBERTY_XENOS_EXPAND_INDICES") != nullptr;
+        static const bool s_noIndexCache = getenv("RELIBERTY_XENOS_NO_INDEX_CACHE") != nullptr;
         if (info.indexAddress != 0 && !s_expandIndicesForCache && !s_noIndexCache && info.primitiveType != 8 &&
             info.count * (info.index32 ? 4u : 2u) >= kCachedIndexMinSize)
         {
@@ -3849,8 +3849,8 @@ namespace XenosBridge
             args.indexSize = info.index32 ? 4 : 2;
         }
 
-        // Debug: expand indexed draws into plain vertex streams (LIBERTY_XENOS_EXPAND_INDICES).
-        static const bool s_expandIndices = getenv("LIBERTY_XENOS_EXPAND_INDICES") != nullptr;
+        // Debug: expand indexed draws into plain vertex streams (RELIBERTY_XENOS_EXPAND_INDICES).
+        static const bool s_expandIndices = getenv("RELIBERTY_XENOS_EXPAND_INDICES") != nullptr;
         if (s_expandIndices && args.indexSize != 0 && info.primitiveType != 8)
         {
             const int32_t base = int32_t(Reg(0x2102));
@@ -3972,12 +3972,12 @@ namespace XenosBridge
         }
 
         // Depth/stencil.
-        static const bool s_noStencil = getenv("LIBERTY_XENOS_NO_STENCIL") != nullptr;
+        static const bool s_noStencil = getenv("RELIBERTY_XENOS_NO_STENCIL") != nullptr;
         args.stencilEnable = (depthControl & 1) && !s_noStencil;
         args.zEnable = (depthControl >> 1) & 1;
         args.zWriteEnable = (depthControl >> 2) & 1;
         args.zFunc = ConvertCompare(depthControl >> 4);
-        static const bool s_noDepthTest = getenv("LIBERTY_XENOS_NO_DEPTH_TEST") != nullptr;
+        static const bool s_noDepthTest = getenv("RELIBERTY_XENOS_NO_DEPTH_TEST") != nullptr;
         if (s_noDepthTest)
             args.zFunc = RenderComparisonFunction::ALWAYS;
         args.stencilTwoSided = (depthControl >> 7) & 1;
@@ -3991,10 +3991,10 @@ namespace XenosBridge
         args.stencilZFailCCW = ConvertStencil(depthControl >> 29);
         {
             // RB_STENCILREFMASK (0x210D) applies to front faces, RB_STENCILREFMASK_BF (0x210C) to back
-            // faces of two-sided stencil (as in Xenia). LIBERTY_XENOS_STENCIL_REF=back: 0x210C for
+            // faces of two-sided stencil (as in Xenia). RELIBERTY_XENOS_STENCIL_REF=back: 0x210C for
             // everything, the old behavior (G-buffer material IDs are lost, lighting looks the same).
             static const bool s_backRefs = [] {
-                const char* mode = getenv("LIBERTY_XENOS_STENCIL_REF");
+                const char* mode = getenv("RELIBERTY_XENOS_STENCIL_REF");
                 return mode != nullptr && strcmp(mode, "back") == 0;
             }();
             const uint32_t front = s_backRefs ? Reg(RB_STENCILREFMASK_BF) : Reg(RB_STENCILREFMASK);
@@ -4023,7 +4023,7 @@ namespace XenosBridge
             // The host shader can only do "alpha >= ref" (clip), which covers GREATER/GEQUAL, what
             // games use for cut-outs. Alpha-to-mask (foliage, fences) has no MSAA here, so it becomes
             // a test at 0.5, like the 360's 1-sample coverage would give.
-            static const bool s_noAlphaTest = getenv("LIBERTY_XENOS_NO_ALPHA_TEST") != nullptr;
+            static const bool s_noAlphaTest = getenv("RELIBERTY_XENOS_NO_ALPHA_TEST") != nullptr;
             const uint32_t colorControl = Reg(RB_COLORCONTROL);
             const uint32_t func = colorControl & 7;
             args.alphaTest = false;
@@ -4042,7 +4042,7 @@ namespace XenosBridge
             }
         }
         // MRT: targets 1-3 are used while their write mask is non-zero (contiguous from RT1).
-        static const bool s_noMrt = getenv("LIBERTY_XENOS_NO_MRT") != nullptr;
+        static const bool s_noMrt = getenv("RELIBERTY_XENOS_NO_MRT") != nullptr;
         for (uint32_t i = 0; i < 3 && !s_noMrt; i++)
         {
             const uint8_t mask = uint8_t((colorMask >> (4 * (i + 1))) & 0xF);
@@ -4051,7 +4051,7 @@ namespace XenosBridge
             args.extraTargets[i] = GetColorSurface(i + 1);
             args.extraWriteMasks[i] = mask;
             // RB_BLENDCONTROL1..3 (0x2209-0x220B): each MRT target has its own blend.
-            static const bool s_sharedBlend = getenv("LIBERTY_XENOS_SHARED_BLEND") != nullptr;
+            static const bool s_sharedBlend = getenv("RELIBERTY_XENOS_SHARED_BLEND") != nullptr;
             args.extraBlend[i] = (s_sharedBlend || g_debug) ? 0 : (Reg(0x2209 + i) | 0x80000000u);
         }
 
@@ -4084,9 +4084,9 @@ namespace XenosBridge
         args.cullMode = (mode & 1) ? RenderCullMode::FRONT : ((mode & 2) ? RenderCullMode::BACK : RenderCullMode::NONE);
         args.frontFace = (mode & 4) ? RenderFrontFace::CLOCKWISE : RenderFrontFace::COUNTER_CLOCKWISE;
         // PA_CL_CLIP_CNTL: bit 16 CLIP_DISABLE, bits 26/27 near/far Z clip disable.
-        static const bool s_noDepthClamp = getenv("LIBERTY_XENOS_NO_DEPTH_CLAMP") != nullptr;
+        static const bool s_noDepthClamp = getenv("RELIBERTY_XENOS_NO_DEPTH_CLAMP") != nullptr;
         args.depthClamp = !s_noDepthClamp && (Reg(0x2204) & ((1u << 16) | (1u << 26) | (1u << 27))) != 0;
-        static const bool s_noCull = getenv("LIBERTY_XENOS_NO_CULL") != nullptr;
+        static const bool s_noCull = getenv("RELIBERTY_XENOS_NO_CULL") != nullptr;
         if (s_noCull)
             args.cullMode = RenderCullMode::NONE;
 
@@ -4201,11 +4201,11 @@ namespace XenosBridge
         }
 
         {
-            // LIBERTY_XENOS_HALF_PIXEL: vtxcntl (default, as Xenia: half a pixel of the viewport while
+            // RELIBERTY_XENOS_HALF_PIXEL: vtxcntl (default, as Xenia: half a pixel of the viewport while
             // PA_SU_VTX_CNTL.pix_center is 0, the D3D9 convention; none for 1, the OpenGL one) |
             // viewport (always) | framebuffer (old: from the framebuffer size) | none.
             static const int s_halfPixelMode = [] {
-                const char* v = getenv("LIBERTY_XENOS_HALF_PIXEL");
+                const char* v = getenv("RELIBERTY_XENOS_HALF_PIXEL");
                 if (v == nullptr || strcmp(v, "vtxcntl") == 0) return 2;
                 if (strcmp(v, "viewport") == 0) return 0;
                 if (strcmp(v, "framebuffer") == 0) return 1;
@@ -4277,7 +4277,7 @@ namespace XenosBridge
 
 void Video::XenosDraw(const GpuCP::DrawInfo& info)
 {
-    static const bool s_disabled = getenv("LIBERTY_XENOS_DISABLE") != nullptr;
+    static const bool s_disabled = getenv("RELIBERTY_XENOS_DISABLE") != nullptr;
     if (s_disabled)
         return;
     XenosBridge::EnsureDevice();
@@ -4286,7 +4286,7 @@ void Video::XenosDraw(const GpuCP::DrawInfo& info)
         return;
     if (modeControl == 6) // EDRAM copy (resolve)
         XenosBridge::Resolve();
-    else if (static const bool s_skipDepthOnly = getenv("LIBERTY_XENOS_SKIP_DEPTH_ONLY") != nullptr;
+    else if (static const bool s_skipDepthOnly = getenv("RELIBERTY_XENOS_SKIP_DEPTH_ONLY") != nullptr;
         modeControl == 4 || (modeControl == 5 && !s_skipDepthOnly)) // color + depth, depth only
         XenosBridge::Draw(info, modeControl == 5);
 }
@@ -4326,7 +4326,7 @@ void Video::XenosSwap()
         if ((++s_check % 30) == 0)
         {
             float scale = s_env;
-            if (FILE* f = fopen("/tmp/liberty_exposure_scale", "r"))
+            if (FILE* f = fopen("/tmp/reliberty_exposure_scale", "r"))
             {
                 float v = 0.0f;
                 if (fscanf(f, "%f", &v) == 1 && v > 0.0f)
@@ -4344,26 +4344,26 @@ void Video::XenosSwap()
         std::error_code ec;
         if ((++s_check % 15) == 0)
         {
-            const bool off = s_env || std::filesystem::exists("/tmp/liberty_no_constant_fetches", ec);
+            const bool off = s_env || std::filesystem::exists("/tmp/reliberty_no_constant_fetches", ec);
             if (off != XenosBridge::g_noConstantFetches)
                 LOGF_IMPL(Utility, "Xenos", "constant vertex fetches {}", off ? "off (vertex data read)" : "on");
             XenosBridge::g_noConstantFetches = off;
         }
     }
-    // /tmp/liberty_dump_mem: lines of "<gpu address hex> <size hex>"; each range is written to
-    // /tmp/liberty_mem_<address>.bin and the request file removed (debug: textures, buffers).
+    // /tmp/reliberty_dump_mem: lines of "<gpu address hex> <size hex>"; each range is written to
+    // /tmp/reliberty_mem_<address>.bin and the request file removed (debug: textures, buffers).
     {
         static uint32_t s_check = 0;
         if ((++s_check % 15) == 0)
         {
-            if (FILE* f = fopen("/tmp/liberty_dump_mem", "r"))
+            if (FILE* f = fopen("/tmp/reliberty_dump_mem", "r"))
             {
                 unsigned address = 0, size = 0;
                 while (fscanf(f, " %x %x", &address, &size) == 2)
                 {
                     if (size == 0 || size > 0x1000000)
                         continue;
-                    const std::string name = fmt::format("/tmp/liberty_mem_{:08X}.bin", address);
+                    const std::string name = fmt::format("/tmp/reliberty_mem_{:08X}.bin", address);
                     if (FILE* out = fopen(name.c_str(), "wb"))
                     {
                         fwrite(g_memory.base + GpuCP::GpuToGuest(address), 1, size, out);
@@ -4372,17 +4372,17 @@ void Video::XenosSwap()
                     LOGF_IMPL(Utility, "Xenos", "dumped {:08X} size {:X} to {}", address, size, name);
                 }
                 fclose(f);
-                remove("/tmp/liberty_dump_mem");
+                remove("/tmp/reliberty_dump_mem");
             }
         }
     }
-    // /tmp/liberty_skip_shader: skip draws by shader name (see g_skipShaders).
+    // /tmp/reliberty_skip_shader: skip draws by shader name (see g_skipShaders).
     {
         static uint32_t s_check = 0;
         if ((++s_check % 15) == 0)
         {
             std::vector<std::string> patterns;
-            if (FILE* f = fopen("/tmp/liberty_skip_shader", "r"))
+            if (FILE* f = fopen("/tmp/reliberty_skip_shader", "r"))
             {
                 char line[512] = {};
                 if (fgets(line, sizeof(line), f))
@@ -4416,7 +4416,7 @@ void Video::XenosSwap()
         if ((++s_check % 15) == 0)
         {
             std::error_code ec;
-            const bool on = std::filesystem::exists("/tmp/liberty_upload_barrier", ec);
+            const bool on = std::filesystem::exists("/tmp/reliberty_upload_barrier", ec);
             if (on != XenosBridge::g_uploadBarrier)
                 LOGF_IMPL(Utility, "Xenos", "upload barrier {}", on ? "on" : "off");
             XenosBridge::g_uploadBarrier = on;
@@ -4427,27 +4427,27 @@ void Video::XenosSwap()
         if ((++s_check % 15) == 0)
         {
             uint32_t mask = 0;
-            if (FILE* f = fopen("/tmp/liberty_pass_barrier", "r"))
+            if (FILE* f = fopen("/tmp/reliberty_pass_barrier", "r"))
             {
                 if (fscanf(f, "%u", &mask) != 1)
                     mask = 0;
                 fclose(f);
             }
             std::error_code ec;
-            XenosBridge::g_barrierSplitOnly = std::filesystem::exists("/tmp/liberty_barrier_split", ec);
-            XenosBridge::g_barrierRebind = std::filesystem::exists("/tmp/liberty_barrier_rebind", ec);
+            XenosBridge::g_barrierSplitOnly = std::filesystem::exists("/tmp/reliberty_barrier_split", ec);
+            XenosBridge::g_barrierRebind = std::filesystem::exists("/tmp/reliberty_barrier_rebind", ec);
             if (mask != XenosBridge::g_passBarrierMask.load())
                 LOGF_IMPL(Utility, "Xenos", "pass barrier mask {}", mask);
             XenosBridge::g_passBarrierMask = mask;
         }
     }
-    // /tmp/liberty_barrier_shader: barrier before draws by shader name (see g_barrierShaders).
+    // /tmp/reliberty_barrier_shader: barrier before draws by shader name (see g_barrierShaders).
     {
         static uint32_t s_check = 0;
         if ((++s_check % 15) == 0)
         {
             std::vector<std::string> patterns;
-            if (FILE* f = fopen("/tmp/liberty_barrier_shader", "r"))
+            if (FILE* f = fopen("/tmp/reliberty_barrier_shader", "r"))
             {
                 char line[512] = {};
                 if (fgets(line, sizeof(line), f))
@@ -4476,13 +4476,13 @@ void Video::XenosSwap()
             XenosBridge::g_barrierShaders = std::move(patterns);
         }
     }
-    // /tmp/liberty_skip_casters: skip sun shadow casters (see CasterSkip), re-read every 15 frames.
+    // /tmp/reliberty_skip_casters: skip sun shadow casters (see CasterSkip), re-read every 15 frames.
     {
         static uint32_t s_check = 0;
         if ((++s_check % 15) == 0)
         {
             XenosBridge::CasterSkip skip;
-            if (FILE* f = fopen("/tmp/liberty_skip_casters", "r"))
+            if (FILE* f = fopen("/tmp/reliberty_skip_casters", "r"))
             {
                 char kind = 0;
                 unsigned first = 0, last = 0;
@@ -4508,27 +4508,27 @@ void Video::XenosSwap()
             current = skip;
         }
     }
-    // `touch /tmp/liberty_clamp_blend`: old 7e3 blend clamping while the file exists (A/B tests).
+    // `touch /tmp/reliberty_clamp_blend`: old 7e3 blend clamping while the file exists (A/B tests).
     {
         static uint32_t s_check = 0;
         static const bool s_env = XenosBridge::g_clampBlendSource;
         std::error_code ec;
         if ((++s_check % 15) == 0)
         {
-            const bool clamp = s_env || std::filesystem::exists("/tmp/liberty_clamp_blend", ec);
+            const bool clamp = s_env || std::filesystem::exists("/tmp/reliberty_clamp_blend", ec);
             if (clamp != XenosBridge::g_clampBlendSource)
                 LOGF_IMPL(Utility, "Xenos", "7e3 blend source clamp {}", clamp ? "on" : "off");
             XenosBridge::g_clampBlendSource = clamp;
         }
     }
-    // `touch /tmp/liberty_trace`: trace the next frame (draw details and the packet stream).
+    // `touch /tmp/reliberty_trace`: trace the next frame (draw details and the packet stream).
     {
         static uint32_t s_check = 0;
         XenosBridge::g_traceThisFrame = false;
         std::error_code ec;
-        if ((++s_check % 30) == 0 && std::filesystem::exists("/tmp/liberty_trace", ec))
+        if ((++s_check % 30) == 0 && std::filesystem::exists("/tmp/reliberty_trace", ec))
         {
-            std::filesystem::remove("/tmp/liberty_trace", ec);
+            std::filesystem::remove("/tmp/reliberty_trace", ec);
             XenosBridge::g_traceThisFrame = true;
             LOGF_IMPL(Utility, "Xenos", "tracing frame {}", XenosBridge::g_frameIndex);
         }

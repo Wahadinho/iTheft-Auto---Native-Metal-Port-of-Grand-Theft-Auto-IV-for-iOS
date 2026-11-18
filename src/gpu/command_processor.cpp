@@ -306,8 +306,8 @@ namespace
 
     void ExecuteLinear(uint32_t guestAddress, uint32_t dwords, int depth);
 
-    // Frame capture for offline analysis: `touch /tmp/liberty_capture` and the next complete frame
-    // (from one VdSwap packet to the next) is written to /tmp/liberty_frame.bin as
+    // Frame capture for offline analysis: `touch /tmp/reliberty_capture` and the next complete frame
+    // (from one VdSwap packet to the next) is written to /tmp/reliberty_frame.bin as
     //   "LFRM" u32 version, u32 register count, register file (little endian dwords),
     //   then per packet: u32 depth, u32 dword count, packet dwords (header first).
     enum class CaptureState { Idle, Armed, Recording };
@@ -328,9 +328,9 @@ namespace
         }
         else if (g_captureState == CaptureState::Recording)
         {
-            std::ofstream out("/tmp/liberty_frame.bin", std::ios::binary);
+            std::ofstream out("/tmp/reliberty_frame.bin", std::ios::binary);
             out.write(reinterpret_cast<const char*>(g_capture.data()), g_capture.size() * sizeof(uint32_t));
-            LOGF_IMPL(Utility, "GpuCP", "Captured one frame: {} dwords -> /tmp/liberty_frame.bin", g_capture.size());
+            LOGF_IMPL(Utility, "GpuCP", "Captured one frame: {} dwords -> /tmp/reliberty_frame.bin", g_capture.size());
             g_capture.clear();
             g_capture.shrink_to_fit();
             g_captureState = CaptureState::Idle;
@@ -520,7 +520,7 @@ namespace
                             ++g_immediateUnmatched;
 
                             // Debug: each distinct unmatched immediate shader once, with its microcode.
-                            static const bool s_debug = getenv("LIBERTY_XENOS_DEBUG") != nullptr;
+                            static const bool s_debug = getenv("RELIBERTY_XENOS_DEBUG") != nullptr;
                             static std::unordered_map<uint64_t, uint32_t> s_unmatched;
                             if (s_debug)
                             {
@@ -531,7 +531,7 @@ namespace
                                     LOGF_IMPL(Utility, "GpuCP", "unmatched immediate {} hash 0x{:016X} size {} count {}", (addressType & 3) ? "PS" : "VS", hash, sizeDwords, it->second);
                                     if (inserted)
                                     {
-                                        if (FILE* f = fopen(fmt::format("/tmp/liberty-ucode-{:016X}.bin", hash).c_str(), "wb"))
+                                        if (FILE* f = fopen(fmt::format("/tmp/reliberty-ucode-{:016X}.bin", hash).c_str(), "wb"))
                                         {
                                             fwrite(microcode, 4, sizeDwords, f);
                                             fclose(f);
@@ -679,9 +679,9 @@ namespace
                     LOGF_IMPL(Utility, "GpuCP", "query {} at 0x{:08X} (swap {}): {:08X} {:08X} {:08X} {:08X} {:08X} {:08X} {:08X} {:08X}", end ? "end" : "begin",
                         countAddress, g_swapCounter.load(), counts[0], counts[1], counts[2], counts[3], counts[4], counts[5], counts[6], counts[7]);
                 }
-                // LIBERTY_XENOS_QUERY_FAKE=<n>: Xenia's workaround, a fixed number of passed samples at
+                // RELIBERTY_XENOS_QUERY_FAKE=<n>: Xenia's workaround, a fixed number of passed samples at
                 // each end, zeros at begin. (GTA IV has not been seen to issue these.)
-                static const int s_fake = [] { const char* v = getenv("LIBERTY_XENOS_QUERY_FAKE"); return v != nullptr ? atoi(v) : -1; }();
+                static const int s_fake = [] { const char* v = getenv("RELIBERTY_XENOS_QUERY_FAKE"); return v != nullptr ? atoi(v) : -1; }();
                 if (s_fake >= 0)
                 {
                     memset(counts, 0, 8 * sizeof(uint32_t));
@@ -914,7 +914,7 @@ namespace
             {
                 lastCaptureCheck = now;
                 std::error_code ec;
-                if (g_captureState == CaptureState::Idle && std::filesystem::remove("/tmp/liberty_capture", ec))
+                if (g_captureState == CaptureState::Idle && std::filesystem::remove("/tmp/reliberty_capture", ec))
                 {
                     g_captureState = CaptureState::Armed;
                     LOG_IMPL(Utility, "GpuCP", "Frame capture armed");

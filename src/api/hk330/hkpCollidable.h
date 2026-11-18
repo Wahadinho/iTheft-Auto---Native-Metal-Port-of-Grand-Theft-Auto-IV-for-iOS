@@ -9,12 +9,12 @@ namespace hk330
     class hkpCollidable : public hkpCdBody
     {
     public:
-        LIBERTY_INSERT_PADDING(4);
+        RELIBERTY_INSERT_PADDING(4);
         hkpTypedBroadPhaseHandle m_broadPhaseHandle;
-        LIBERTY_INSERT_PADDING(0x28);
+        RELIBERTY_INSERT_PADDING(0x28);
         be<float> m_allowedPenetrationDepth;
     };
 
-    LIBERTY_ASSERT_OFFSETOF(hkpCollidable, m_broadPhaseHandle, 0x14);
-    LIBERTY_ASSERT_OFFSETOF(hkpCollidable, m_allowedPenetrationDepth, 0x48);
+    RELIBERTY_ASSERT_OFFSETOF(hkpCollidable, m_broadPhaseHandle, 0x14);
+    RELIBERTY_ASSERT_OFFSETOF(hkpCollidable, m_allowedPenetrationDepth, 0x48);
 }

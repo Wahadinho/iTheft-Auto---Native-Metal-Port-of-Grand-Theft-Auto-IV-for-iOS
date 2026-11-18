@@ -1,6 +1,5 @@
 #include "app.h"
 #include <gpu/video.h>
-#include <install/installer.h>
 #include <kernel/function.h>
 #include <kernel/memory.h>
 #include <os/process.h>

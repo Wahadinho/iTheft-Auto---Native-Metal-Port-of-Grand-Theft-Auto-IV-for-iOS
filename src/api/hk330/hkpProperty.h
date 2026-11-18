@@ -8,6 +8,6 @@ namespace hk330
     class hkpProperty
     {
     public:
-        LIBERTY_INSERT_PADDING(8);
+        RELIBERTY_INSERT_PADDING(8);
     };
 }

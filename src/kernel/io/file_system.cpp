@@ -4,7 +4,6 @@
 #include <kernel/xam.h>
 #include <kernel/xdm.h>
 #include <kernel/function.h>
-#include <mod/mod_loader.h>
 #include <os/logger.h>
 #include <user/config.h>
 #include <user/paths.h>
@@ -42,23 +41,6 @@ struct FindHandle : KernelObject
         // if by some rare chance the user has no DLC or update files.
         if (pathNoPrefix.empty())
             searchResult.emplace(u8"work", std::make_pair(0, true));
-
-        // Look for only work folder in mod folders, AR files cause issues.
-        if (pathNoPrefix.starts_with("work"))
-        {
-            std::string pathStr(pathNoPrefix);
-            std::replace(pathStr.begin(), pathStr.end(), '\\', '/');
-
-            for (size_t i = 0; ; i++)
-            {
-                auto* includeDirs = ModLoader::GetIncludeDirectories(i);
-                if (includeDirs == nullptr)
-                    break;
-
-                for (auto& includeDir : *includeDirs)
-                    addDirectory(includeDir / pathStr);
-            }
-        }
 
         addDirectory(FileSystem::ResolvePath(path, false));
 
@@ -410,7 +392,7 @@ std::filesystem::path FileSystem::ResolvePath(const std::string_view& path, bool
     LOGF_IMPL(Utility, "Game", "Loading file: \"{}\"", path);
     
     // Static path to extracted folder (computed once)
-    static std::filesystem::path s_extractedPath = GetGamePath() / "extracted";
+    static std::filesystem::path s_extractedPath = GetGameFilesPath() / "extracted";
     
     // Special handling for shader paths - redirect to extracted shader location
     std::string_view pathView = path;
@@ -473,7 +455,7 @@ std::filesystem::path FileSystem::ResolvePath(const std::string_view& path, bool
         }
         
         // Fallback to old RPF DUMP location
-        static std::filesystem::path s_rpfDumpPath = GetGamePath() / "RPF DUMP" / "Common RPF Dump" / "shaders";
+        static std::filesystem::path s_rpfDumpPath = GetGameFilesPath() / "RPF DUMP" / "Common RPF Dump" / "shaders";
         shaderPath = s_rpfDumpPath / cleanPath;
         LOGF_IMPL(Utility, "Game", "Trying RPF dump path: \"{}\"", s_rpfDumpPath.string());
         
@@ -481,19 +463,6 @@ std::filesystem::path FileSystem::ResolvePath(const std::string_view& path, bool
         return shaderPath;
     }
     
-    if (checkForMods)
-    {
-        std::filesystem::path resolvedPath = ModLoader::ResolvePath(path);
-
-        if (!resolvedPath.empty())
-        {
-            if (ModLoader::s_isLogTypeConsole)
-                LOGF_IMPL(Utility, "Mod Loader", "Loading file: \"{}\"", reinterpret_cast<const char*>(resolvedPath.u8string().c_str()));
-
-            return resolvedPath;
-        }
-    }
-
     thread_local std::string builtPath;
     builtPath.clear();
 
@@ -569,7 +538,7 @@ std::filesystem::path FileSystem::ResolvePath(const std::string_view& path, bool
                 else if (remainderLower.empty() || remainderLower == "\\" || remainderLower == "/")
                 {
                     // game:\ root - map to game folder for RPF mount detection
-                    builtPath += (const char*)(GetGamePath() / "game").u8string().c_str();
+                    builtPath += (const char*)GetGameFilesPath().u8string().c_str();
                     builtPath += '/';
                 }
                 else if (remainderLower.find("common") == 0)
@@ -596,7 +565,7 @@ std::filesystem::path FileSystem::ResolvePath(const std::string_view& path, bool
                 else
                 {
                     // Other game:\ paths - try game folder first, then extracted
-                    builtPath += (const char*)(GetGamePath() / "game").u8string().c_str();
+                    builtPath += (const char*)GetGameFilesPath().u8string().c_str();
                     builtPath += '/';
                 }
             }
@@ -640,9 +609,8 @@ std::filesystem::path FileSystem::ResolvePath(const std::string_view& path, bool
     // RPF DUMP fallback: map common/platform/audio extracted trees.
     // This keeps runtime simple (no RPF parsing) while still satisfying file loads.
     {
-        static const std::filesystem::path s_projectRoot = GetGamePath();
-        static const std::filesystem::path s_gameRoot = s_projectRoot / "game";
-        static const std::filesystem::path s_rpfDumpRoot = s_projectRoot / "RPF DUMP";
+        static const std::filesystem::path s_gameRoot = GetGameFilesPath();
+        static const std::filesystem::path s_rpfDumpRoot = GetGameFilesPath() / "RPF DUMP";
 
         auto tryReturn = [&](const std::filesystem::path& candidate) -> std::filesystem::path
         {

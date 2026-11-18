@@ -12,6 +12,6 @@ namespace hk330
         hkArray<xpointer<void>> m_phantomListeners;
     };
 
-    LIBERTY_ASSERT_OFFSETOF(hkpPhantom, m_overlapListeners, 0x8C);
-    LIBERTY_ASSERT_OFFSETOF(hkpPhantom, m_phantomListeners, 0x98);
+    RELIBERTY_ASSERT_OFFSETOF(hkpPhantom, m_overlapListeners, 0x8C);
+    RELIBERTY_ASSERT_OFFSETOF(hkpPhantom, m_phantomListeners, 0x98);
 }

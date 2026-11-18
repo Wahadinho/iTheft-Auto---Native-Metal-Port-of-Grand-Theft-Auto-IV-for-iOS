@@ -16,5 +16,5 @@ namespace hk330
         xpointer<Vftable> m_pVftable;
     };
 
-    LIBERTY_ASSERT_OFFSETOF(hkpRayCollidableFilter, m_pVftable, 0x00);
+    RELIBERTY_ASSERT_OFFSETOF(hkpRayCollidableFilter, m_pVftable, 0x00);
 }

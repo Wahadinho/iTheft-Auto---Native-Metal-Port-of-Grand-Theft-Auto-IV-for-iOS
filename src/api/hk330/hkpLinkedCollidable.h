@@ -11,14 +11,14 @@ namespace hk330
     public:
         struct CollisionEntry
         {
-            LIBERTY_INSERT_PADDING(4);
+            RELIBERTY_INSERT_PADDING(4);
             xpointer<hkpLinkedCollidable> m_partner;
         };
 
         hkArray<CollisionEntry> m_collisionEntries;
     };
 
-    LIBERTY_ASSERT_OFFSETOF(hkpLinkedCollidable::CollisionEntry, m_partner, 0x04);
+    RELIBERTY_ASSERT_OFFSETOF(hkpLinkedCollidable::CollisionEntry, m_partner, 0x04);
 
-    LIBERTY_ASSERT_OFFSETOF(hkpLinkedCollidable, m_collisionEntries, 0x4C);
+    RELIBERTY_ASSERT_OFFSETOF(hkpLinkedCollidable, m_collisionEntries, 0x4C);
 }

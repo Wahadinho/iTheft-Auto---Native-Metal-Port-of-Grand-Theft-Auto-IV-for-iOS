@@ -21,29 +21,16 @@
 #include <user/paths.h>
 #include <user/registry.h>
 #include <kernel/xdbf.h>
-#include <install/installer.h>
-#include <install/update_checker.h>
 #include <os/logger.h>
 #include <os/process.h>
 #include <os/registry.h>
 #include <ui/game_window.h>
-#include <ui/installer_wizard.h>
-#include <mod/mod_loader.h>
 #include <preload_executable.h>
 #include <iostream>
 #include <app.h>
 
 #ifdef _WIN32
 #include <timeapi.h>
-#endif
-
-#if defined(_WIN32) && defined(LIBERTY_RECOMP_D3D12)
-static std::array<std::string_view, 3> g_D3D12RequiredModules =
-{
-    "D3D12/D3D12Core.dll",
-    "dxcompiler.dll",
-    "dxil.dll"
-};
 #endif
 
 const size_t XMAIOBegin = 0x7FEA0000;
@@ -81,35 +68,14 @@ void KiSystemStartup()
     g_userHeap.Init();
 
     const auto gameContent = XamMakeContent(XCONTENTTYPE_RESERVED, "Game");
-    const std::string gamePath = (const char*)(GetGamePath() / "game").u8string().c_str();
+    const std::string gamePath = (const char*)GetGameFilesPath().u8string().c_str();
 
     BuildPathCache(gamePath);
 
-    // Also cache extracted assets living under "RPF DUMP" (nested RPFS, audio packs, etc.).
-    // This improves hit rate when the title requests files that are not present in game/.
-    const std::string rpfDumpPath = (const char*)(GetGamePath() / "RPF DUMP").u8string().c_str();
-    if (std::filesystem::exists(rpfDumpPath))
-        BuildPathCache(rpfDumpPath);
-
     XamRegisterContent(gameContent, gamePath);
 
-    const auto saveFilePath = GetSaveFilePath(true);
-    bool saveFileExists = std::filesystem::exists(saveFilePath);
-
-    if (!saveFileExists)
-    {
-        // Copy base save data to modded save as fallback.
-        std::error_code ec;
-        std::filesystem::create_directories(saveFilePath.parent_path(), ec);
-
-        if (!ec)
-        {
-            std::filesystem::copy_file(GetSaveFilePath(false), saveFilePath, ec);
-            saveFileExists = !ec;
-        }
-    }
-
-    if (saveFileExists)
+    const auto saveFilePath = GetSaveFilePath();
+    if (std::filesystem::exists(saveFilePath))
     {
         std::u8string savePathU8 = saveFilePath.parent_path().u8string();
         XamRegisterContent(XamMakeContent(XCONTENTTYPE_SAVEDATA, "GTA4SaveData.bin"), (const char*)(savePathU8.c_str()));
@@ -123,14 +89,13 @@ void KiSystemStartup()
     // OS mounts game data to D:
     XamContentCreateEx(0, "D", &gameContent, OPEN_EXISTING, nullptr, nullptr, 0, 0, nullptr);
 
-    // GTA IV uses "common:" and "platform:" root paths
-    // common: -> extracted/common/ (extracted from common.rpf)
-    // platform: -> extracted/xbox360/ (extracted from xbox360.rpf)
-    // We use the "extracted" folder which has proper structure from RPF extraction
-    const std::string extractedPath = (const char*)(GetGamePath() / "extracted").u8string().c_str();
-    const std::string commonPath = (const char*)(GetGamePath() / "extracted" / "common").u8string().c_str();
-    const std::string platformPath = (const char*)(GetGamePath() / "extracted" / "xbox360").u8string().c_str();
-    const std::string audioPath = (const char*)(GetGamePath() / "extracted" / "audio").u8string().c_str();
+    // "common:", "platform:" and "audio:" roots. The game reads its data from the RPF archives
+    // (kernel/imports.cpp); these roots point at an "extracted" folder that a game copy does not
+    // have, as upstream's installer used to unpack the archives there. Kept as they were until
+    // the file system fallbacks that use them are cleaned up.
+    const std::string commonPath = (const char*)(GetGameFilesPath() / "extracted" / "common").u8string().c_str();
+    const std::string platformPath = (const char*)(GetGameFilesPath() / "extracted" / "xbox360").u8string().c_str();
+    const std::string audioPath = (const char*)(GetGameFilesPath() / "extracted" / "audio").u8string().c_str();
     
     // Register main root paths
     XamRootCreate("common", commonPath);
@@ -145,7 +110,7 @@ void KiSystemStartup()
     LOGF_IMPL(Utility, "Main", "Registered audio: -> {}", audioPath);
 
     std::error_code ec;
-    for (auto& file : std::filesystem::directory_iterator(GetGamePath() / "dlc", ec))
+    for (auto& file : std::filesystem::directory_iterator(GetGameFilesPath() / "dlc", ec))
     {
         if (file.is_directory())
         {
@@ -282,6 +247,9 @@ static void ResolveImports(const uint8_t* xex)
     LOGF_IMPL(Utility, "LdrLoadModule", "resolved {} import address table entries and {} variables", resolvedIat, resolvedVariables);
 }
 
+// The loaded executable image in guest memory (the RPF key is read from it, kernel/imports.cpp).
+uint32_t g_executableImageBase = 0, g_executableImageSize = 0;
+
 uint32_t LdrLoadModule(const std::filesystem::path &path)
 {
     const auto loadResult = LoadFile(path);
@@ -311,6 +279,8 @@ uint32_t LdrLoadModule(const std::filesystem::path &path)
     }
 
     memcpy(g_memory.Translate(image.base), image.data.get(), image.size);
+    g_executableImageBase = image.base;
+    g_executableImageSize = image.size;
     ResolveImports(loadResult.data());
     XmaHw::Initialize(); // publishes the XMA context array before the game reads it
     g_xdbfWrapper = XDBFWrapper(static_cast<uint8_t*>(g_memory.Translate(image.resource_offset)), image.resource_size);
@@ -333,7 +303,7 @@ void init()
         printf("[*] CPU does not support the AVX instruction set.\n");
 
 #ifdef _WIN32
-        MessageBoxA(nullptr, "Your CPU does not meet the minimum system requirements.", "Liberty Recompiled", MB_ICONERROR);
+        MessageBoxA(nullptr, "Your CPU does not meet the minimum system requirements.", "reliberty", MB_ICONERROR);
 #endif
 
         std::_Exit(1);
@@ -420,8 +390,8 @@ int main(int argc, char *argv[])
     // Turnip (Adreno): render directly to memory instead of binning into GMEM. The translated
     // frames have thousands of small draws (shadow casters) per render pass, which the binning
     // pass replays per tile; sysmem rendering cut GPU frame time from ~25 to ~21.5 ms outdoors on
-    // an Adreno 740. LIBERTY_GMEM=1 (or an explicit TU_DEBUG) keeps the driver's choice.
-    if (getenv("TU_DEBUG") == nullptr && getenv("LIBERTY_GMEM") == nullptr)
+    // an Adreno 740. RELIBERTY_GMEM=1 (or an explicit TU_DEBUG) keeps the driver's choice.
+    if (getenv("TU_DEBUG") == nullptr && getenv("RELIBERTY_GMEM") == nullptr)
         setenv("TU_DEBUG", "sysmem", 0);
 #endif
 
@@ -436,19 +406,13 @@ int main(int argc, char *argv[])
     PreloadContext preloadContext;
     preloadContext.PreloadExecutable();
 
-    bool forceInstaller = false;
-    bool forceDLCInstaller = false;
     bool useDefaultWorkingDirectory = false;
-    bool forceInstallationCheck = false;
     bool graphicsApiRetry = false;
     const char *sdlVideoDriver = nullptr;
 
     for (uint32_t i = 1; i < argc; i++)
     {
-        forceInstaller = forceInstaller || (strcmp(argv[i], "--install") == 0);
-        forceDLCInstaller = forceDLCInstaller || (strcmp(argv[i], "--install-dlc") == 0);
         useDefaultWorkingDirectory = useDefaultWorkingDirectory || (strcmp(argv[i], "--use-cwd") == 0);
-        forceInstallationCheck = forceInstallationCheck || (strcmp(argv[i], "--install-check") == 0);
         graphicsApiRetry = graphicsApiRetry || (strcmp(argv[i], "--graphics-api-retry") == 0);
         App::s_isSkipLogos = App::s_isSkipLogos || (strcmp(argv[i], "--skip-logos") == 0);
 
@@ -458,6 +422,13 @@ int main(int argc, char *argv[])
                 sdlVideoDriver = argv[++i];
             else
                 LOGN_WARNING("No argument was specified for --sdl-video-driver. Option will be ignored.");
+        }
+        else if (strcmp(argv[i], "--gamefiles") == 0)
+        {
+            if ((i + 1) < argc)
+                SetGameFilesOverride(argv[++i]);
+            else
+                LOGN_WARNING("No argument was specified for --gamefiles. Option will be ignored.");
         }
     }
 
@@ -470,128 +441,34 @@ int main(int argc, char *argv[])
 
     Config::Load();
 
-    if (forceInstallationCheck)
-    {
-        // Create the console to show progress to the user, otherwise it will seem as if the game didn't boot at all.
-        os::process::ShowConsole();
-
-        Journal journal;
-        double lastProgressMiB = 0.0;
-        double lastTotalMib = 0.0;
-        Installer::checkInstallIntegrity(GAME_INSTALL_DIRECTORY, journal, [&]()
-        {
-            constexpr double MiBDivisor = 1024.0 * 1024.0;
-            constexpr double MiBProgressThreshold = 128.0;
-            double progressMiB = double(journal.progressCounter) / MiBDivisor;
-            double totalMiB = double(journal.progressTotal) / MiBDivisor;
-            if (journal.progressCounter > 0)
-            {
-                if ((progressMiB - lastProgressMiB) > MiBProgressThreshold)
-                {
-                    fprintf(stdout, "Checking files: %0.2f MiB / %0.2f MiB\n", progressMiB, totalMiB);
-                    lastProgressMiB = progressMiB;
-                }
-            }
-            else
-            {
-                if ((totalMiB - lastTotalMib) > MiBProgressThreshold)
-                {
-                    fprintf(stdout, "Scanning files: %0.2f MiB\n", totalMiB);
-                    lastTotalMib = totalMiB;
-                }
-            }
-
-            return true;
-        });
-
-        char resultText[512];
-        uint32_t messageBoxStyle;
-        if (journal.lastResult == Journal::Result::Success)
-        {
-            snprintf(resultText, sizeof(resultText), "%s", Localise("IntegrityCheck_Success").c_str());
-            fprintf(stdout, "%s\n", resultText);
-            messageBoxStyle = SDL_MESSAGEBOX_INFORMATION;
-        }
-        else
-        {
-            snprintf(resultText, sizeof(resultText), Localise("IntegrityCheck_Failed").c_str(), journal.lastErrorMessage.c_str());
-            fprintf(stderr, "%s\n", resultText);
-            messageBoxStyle = SDL_MESSAGEBOX_ERROR;
-        }
-
-        SDL_ShowSimpleMessageBox(messageBoxStyle, GameWindow::GetTitle(), resultText, GameWindow::s_pWindow);
-        std::_Exit(int(journal.lastResult));
-    }
-
-#if defined(_WIN32) && defined(LIBERTY_RECOMP_D3D12)
-    for (auto& dll : g_D3D12RequiredModules)
-    {
-        if (!std::filesystem::exists(g_executableRoot / dll))
-        {
-            char text[512];
-            snprintf(text, sizeof(text), Localise("System_Win32_MissingDLLs").c_str(), dll.data());
-            SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, GameWindow::GetTitle(), text, GameWindow::s_pWindow);
-            std::_Exit(1);
-        }
-    }
-#endif
-
     if (Config::ShowConsole)
         os::process::ShowConsole();
     LOGN_WARNING("Host Startup");
     HostStartup();
 
-    // Check the time since the last time an update was checked. Store the new time if the difference is more than six hours.
-    // Linux: opt-in (LIBERTY_UPDATE_CHECK=1). This build is not an upstream release, and the check
-    // used to run while HostStartup scanned udev devices: its curl thread and SDL's libudev scan
-    // shared file descriptors, and libudev aborted on a double close ("close_nointr(fd) != -EBADF")
-    // at roughly one start in six hours. When enabled, it now starts after HostStartup.
-#if defined(__linux__)
-    const bool updateCheckEnabled = getenv("LIBERTY_UPDATE_CHECK") != nullptr && strcmp(getenv("LIBERTY_UPDATE_CHECK"), "0") != 0;
-#else
-    const bool updateCheckEnabled = true;
-#endif
-    constexpr double TimeBetweenUpdateChecksInSeconds = 6 * 60 * 60;
-    time_t timeNow = std::time(nullptr);
-    double timeDifferenceSeconds = difftime(timeNow, Config::LastChecked);
-    if (updateCheckEnabled && timeDifferenceSeconds > TimeBetweenUpdateChecksInSeconds)
+    if (GetGameFilesPath().empty())
     {
-        UpdateChecker::initialize();
-        UpdateChecker::start();
-        Config::LastChecked = timeNow;
-        Config::Save();
+        std::string text = "Game files not found. reliberty needs your copy of GTA IV (Xbox 360): "
+            "the contents of the disc (default.xex, common.rpf, xbox360.rpf, audio.rpf, common/, xbox360/) "
+            "in one of these folders:\n";
+        for (const auto& path : GetGameFilesSearchPaths())
+            text += "\n  " + path.string();
+        text += "\n\nOr start with --gamefiles <folder>.";
+        fprintf(stderr, "%s\n", text.c_str());
+        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "reliberty", text.c_str(), nullptr);
+        std::_Exit(1);
     }
+    LOGF_IMPL(Utility, "Main", "Game files: {}", GetGameFilesPath().string());
 
-    std::filesystem::path modulePath;
-    bool isGameInstalled = Installer::checkGameInstall(GetGamePath(), modulePath);
-    bool runInstallerWizard = forceInstaller || forceDLCInstaller || !isGameInstalled;
-     if (runInstallerWizard)
-     {
-         if (!Video::CreateHostDevice(sdlVideoDriver, graphicsApiRetry))
-         {
-             SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, GameWindow::GetTitle(), Localise("Video_BackendError").c_str(), GameWindow::s_pWindow);
-             std::_Exit(1);
-         }
-
-         if (!InstallerWizard::Run(GetGamePath(), isGameInstalled && forceDLCInstaller))
-         {
-             std::_Exit(0);
-         }
-     }
-
-    // ModLoader::Init();
-
+    const std::filesystem::path modulePath = GetGameFilesPath() / "default.xex";
     KiSystemStartup();
 
     uint32_t entry = LdrLoadModule(modulePath);
 
-    if (!runInstallerWizard)
+    if (!Video::CreateHostDevice(sdlVideoDriver, graphicsApiRetry))
     {
-        if (!Video::CreateHostDevice(sdlVideoDriver, graphicsApiRetry))
-        {
-            SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, GameWindow::GetTitle(), Localise("Video_BackendError").c_str(), GameWindow::s_pWindow);
-            std::_Exit(1);
-        }
+        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, GameWindow::GetTitle(), Localise("Video_BackendError").c_str(), GameWindow::s_pWindow);
+        std::_Exit(1);
     }
     LOGN_WARNING("Start Guest Thread");
     LOGN_WARNING(modulePath.string());

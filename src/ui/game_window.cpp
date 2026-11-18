@@ -12,7 +12,6 @@
 #include <shellscalingapi.h>
 #endif
 
-#include <res/images/game_icon.bmp.h>
 
 bool m_isFullscreenKeyReleased = true;
 bool m_isResizing = false;
@@ -145,10 +144,6 @@ int Window_OnSDLEvent(void*, SDL_Event* event)
             break;
         }
 
-        case SDL_USER_PLAYER_CHAR:
-            GameWindow::s_playerCharacter = static_cast<EPlayerCharacter>(event->user.code);
-            GameWindow::SetIcon(GameWindow::s_playerCharacter);
-            break;
     }
 
     return 0;
@@ -157,7 +152,7 @@ int Window_OnSDLEvent(void*, SDL_Event* event)
 void GameWindow::Init(const char* sdlVideoDriver)
 {
 #ifdef __linux__
-    SDL_SetHint("SDL_APP_ID", "io.github.ozordi.libertyrecomp");
+    SDL_SetHint("SDL_APP_ID", "reliberty");
 #endif
 
     if (SDL_VideoInit(sdlVideoDriver) != 0 && sdlVideoDriver)
@@ -208,13 +203,12 @@ void GameWindow::Init(const char* sdlVideoDriver)
     if (!IsPositionValid())
         GameWindow::ResetDimensions();
 
-    s_pWindow = SDL_CreateWindow("Liberty Recompiled", s_x, s_y, s_width, s_height, GetWindowFlags());
+    s_pWindow = SDL_CreateWindow(GetTitle(), s_x, s_y, s_width, s_height, GetWindowFlags());
 
     if (IsFullscreen())
         SDL_ShowCursor(SDL_DISABLE);
 
     SetDisplay(Config::Monitor);
-    SetIcon();
     SetTitle();
 
     SDL_SetWindowMinimumSize(s_pWindow, MIN_WIDTH, MIN_HEIGHT);
@@ -267,59 +261,9 @@ void GameWindow::Update()
         s_isChangingDisplay = false;
 }
 
-SDL_Surface* GameWindow::GetIconSurface(void* pIconBmp, size_t iconSize)
-{
-    auto rw = SDL_RWFromMem(pIconBmp, iconSize);
-    auto surface = SDL_LoadBMP_RW(rw, 1);
-
-    if (!surface)
-        LOGF_ERROR("Failed to load icon: {}", SDL_GetError());
-
-    return surface;
-}
-
-void GameWindow::SetIcon(void* pIconBmp, size_t iconSize)
-{
-    if (auto icon = GetIconSurface(pIconBmp, iconSize))
-    {
-        SDL_SetWindowIcon(s_pWindow, icon);
-        SDL_FreeSurface(icon);
-    }
-}
-
-void GameWindow::SetIcon(EPlayerCharacter player)
-{
-    // TODO: Per-character icons
-    switch (player) {
-        case EPlayerCharacter::Sonic:
-            break;
-        case EPlayerCharacter::Shadow:
-            break;
-        case EPlayerCharacter::Silver:
-            break;
-        case EPlayerCharacter::Blaze:
-            break;
-        case EPlayerCharacter::Amy:
-            break;
-        case EPlayerCharacter::Tails:
-            break;
-        case EPlayerCharacter::Rouge:
-            break;
-        case EPlayerCharacter::Knuckles:
-            break;
-    }
-
-    SetIcon(g_game_icon, sizeof(g_game_icon));
-}
-
 const char* GameWindow::GetTitle()
 {
-    if (Config::UseOfficialTitleOnTitleBar)
-    {
-        return "SONIC THE HEDGEHOG";
-    }
-
-    return "Liberty Recompiled";
+    return "reliberty";
 }
 
 void GameWindow::SetTitle(const char* title)
@@ -364,7 +308,6 @@ bool GameWindow::SetFullscreen(bool isEnabled)
         SDL_SetWindowFullscreen(s_pWindow, 0);
         SDL_ShowCursor(SDL_ENABLE);
 
-        SetIcon(GameWindow::s_playerCharacter);
         SetDimensions(Config::WindowWidth, Config::WindowHeight, Config::WindowX, Config::WindowY);
     }
 

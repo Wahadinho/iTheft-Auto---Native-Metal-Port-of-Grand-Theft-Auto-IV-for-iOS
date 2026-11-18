@@ -2,11 +2,8 @@
 #include "command_processor.h"
 
 #include "imgui/imgui_common.h"
-#include "imgui/imgui_snapshot.h"
-#include "imgui/imgui_font_builder.h"
 
 #include <app.h>
-#include <bc_diff.h>
 #include <cpu/guest_thread.h>
 #include <cstdint>
 #include <cstdio>
@@ -17,20 +14,9 @@
 #include <kernel/memory.h>
 #include <kernel/xdbf.h>
 #include <plume_render_interface.h>
-#include <res/bc_diff/button_bc_diff.bin.h>
-#include <res/font/im_font_atlas.dds.h>
 #include <shader/shader_cache.h>
 #include <Liberty.h>
-#include <ui/achievement_menu.h>
-#include <ui/achievement_overlay.h>
-#include <ui/button_window.h>
-#include <ui/fader.h>
-#include <ui/imgui_utils.h>
-#include <ui/installer_wizard.h>
-#include <ui/message_window.h>
-#include <ui/options_menu.h>
 #include <ui/game_window.h>
-#include <ui/black_bar.h>
 #include <patches/aspect_ratio_patches.h>
 #include <user/config.h>
 #include <sdl_listener.h>
@@ -43,7 +29,7 @@
 
 #include "../../tools/XenosRecomp/XenosRecomp/shader_common.h"
 
-#ifdef LIBERTY_RECOMP_D3D12
+#ifdef RELIBERTY_RECOMP_D3D12
 #include "shader/hlsl/blend_color_alpha_ps.hlsl.dxil.h"
 #include "shader/hlsl/xenos_debug_ps.hlsl.dxil.h"
 #include "shader/hlsl/xenos_color_to_depth_ps.hlsl.dxil.h"
@@ -73,7 +59,7 @@
 #include "shader/hlsl/resolve_msaa_depth_8x.hlsl.dxil.h"
 #endif
 
-#ifdef LIBERTY_RECOMP_METAL
+#ifdef RELIBERTY_RECOMP_METAL
 #include "shader/msl/blend_color_alpha_ps.metal.metallib.h"
 #include "shader/msl/copy_vs.metal.metallib.h"
 #include "shader/msl/copy_color_ps.metal.metallib.h"
@@ -136,10 +122,10 @@ extern "C"
 
 namespace plume
 {
-#ifdef LIBERTY_RECOMP_D3D12
+#ifdef RELIBERTY_RECOMP_D3D12
     extern std::unique_ptr<RenderInterface> CreateD3D12Interface();
 #endif
-#ifdef LIBERTY_RECOMP_METAL
+#ifdef RELIBERTY_RECOMP_METAL
 extern std::unique_ptr<RenderInterface> CreateMetalInterface();
 #endif
 #ifdef SDL_VULKAN_ENABLED
@@ -259,7 +245,7 @@ static GuestSurface* g_extraRenderTargets[3];
 static GuestSurface* g_depthStencil;
 static RenderFramebuffer* g_framebuffer;
 static uint32_t g_renderFrameIndex = 0; // render thread frame count (debug logging)
-// LIBERTY_GPU_PROFILE_FRAME=<n>: GPU timestamps at every framebuffer change of render frame n,
+// RELIBERTY_GPU_PROFILE_FRAME=<n>: GPU timestamps at every framebuffer change of render frame n,
 // logged per pass once the frame finished on the GPU.
 static constexpr uint32_t kProfileQueries = 1024;
 static std::unique_ptr<RenderQueryPool> g_profilePool;
@@ -268,7 +254,7 @@ static int32_t g_profileSlot = -1;               // frame slot holding the profi
 static std::atomic<bool> g_profileRecorded{ false };
 static uint32_t ProfileFrame()
 {
-    static const uint32_t s_frame = [] { const char* v = getenv("LIBERTY_GPU_PROFILE_FRAME"); return v ? uint32_t(strtoul(v, nullptr, 10)) : ~0u; }();
+    static const uint32_t s_frame = [] { const char* v = getenv("RELIBERTY_GPU_PROFILE_FRAME"); return v ? uint32_t(strtoul(v, nullptr, 10)) : ~0u; }();
     return s_frame;
 }
 
@@ -391,7 +377,7 @@ static Profiler g_swapChainAcquireProfiler;
 static bool g_profilerVisible;
 static bool g_profilerWasToggled;
 
-#if !defined(LIBERTY_RECOMP_D3D12) && !defined(LIBERTY_RECOMP_METAL)
+#if !defined(RELIBERTY_RECOMP_D3D12) && !defined(RELIBERTY_RECOMP_METAL)
 static constexpr Backend g_backend = Backend::VULKAN;
 #else
 static Backend g_backend;
@@ -891,7 +877,6 @@ static void FlushBarriers()
 }
 
 static std::unique_ptr<uint8_t[]> g_shaderCache;
-static std::unique_ptr<uint8_t[]> g_buttonBcDiff;
 
 static void LoadEmbeddedResources()
 {
@@ -901,12 +886,12 @@ static void LoadEmbeddedResources()
         g_shaderCache = std::make_unique<uint8_t[]>(g_spirvCacheDecompressedSize);
         ZSTD_decompress(g_shaderCache.get(), g_spirvCacheDecompressedSize, g_compressedSpirvCache, g_spirvCacheCompressedSize);
         break;
-#if defined(LIBERTY_RECOMP_D3D12)
+#if defined(RELIBERTY_RECOMP_D3D12)
     case Backend::D3D12:
         g_shaderCache = std::make_unique<uint8_t[]>(g_dxilCacheDecompressedSize);
         ZSTD_decompress(g_shaderCache.get(), g_dxilCacheDecompressedSize, g_compressedDxilCache, g_dxilCacheCompressedSize);
         break;
-#elif defined(LIBERTY_RECOMP_METAL)
+#elif defined(RELIBERTY_RECOMP_METAL)
     case Backend::METAL:
         g_shaderCache = std::make_unique<uint8_t[]>(g_airCacheDecompressedSize);
         ZSTD_decompress(g_shaderCache.get(), g_airCacheDecompressedSize, g_compressedAirCache, g_airCacheCompressedSize);
@@ -915,8 +900,6 @@ static void LoadEmbeddedResources()
     default:
         assert(false);
     }
-
-    g_buttonBcDiff = decompressZstd(g_button_bc_diff, g_button_bc_diff_uncompressed_size);
 }
 
 enum class CsdFilterState
@@ -1578,7 +1561,7 @@ static GuestShader* g_csdShader;
 static std::unique_ptr<GuestShader> g_enhancedBurnoutBlurVSShader;
 static std::unique_ptr<GuestShader> g_enhancedBurnoutBlurPSShader;
 
-#if defined(LIBERTY_RECOMP_D3D12)
+#if defined(RELIBERTY_RECOMP_D3D12)
 
 #define CREATE_SHADER(NAME) \
     g_device->createShader( \
@@ -1587,7 +1570,7 @@ static std::unique_ptr<GuestShader> g_enhancedBurnoutBlurPSShader;
         "shaderMain", \
         (g_backend == Backend::VULKAN) ? RenderShaderFormat::SPIRV : RenderShaderFormat::DXIL)
 
-#elif defined(LIBERTY_RECOMP_METAL)
+#elif defined(RELIBERTY_RECOMP_METAL)
 
 #define CREATE_SHADER(NAME) \
     g_device->createShader( \
@@ -1652,8 +1635,6 @@ struct ImGuiPushConstants
     float outline{};
 };
 
-extern ImFontBuilderIO g_fontBuilderIO;
-
 static void CreateImGuiBackend()
 {
     ImGuiIO& io = ImGui::GetIO();
@@ -1661,27 +1642,11 @@ static void CreateImGuiBackend()
     io.BackendFlags |= ImGuiBackendFlags_RendererHasVtxOffset;
     io.ConfigFlags |= ImGuiConfigFlags_NoMouseCursorChange;
 
-#ifdef ENABLE_IM_FONT_ATLAS_SNAPSHOT
-    IM_DELETE(io.Fonts);
-    io.Fonts = ImFontAtlasSnapshot::Load();
-#else
+    // Debug overlays (FPS counter, F1 profiler) only: imgui's built-in font.
     io.Fonts->AddFontDefault();
-    ImFontAtlasSnapshot::GenerateGlyphRanges();
-#endif
-
-    InitImGuiUtils();
-    AchievementMenu::Init();
-    AchievementOverlay::Init();
-    OptionsMenu::Init();
-    InstallerWizard::Init();
 
     ImGui_ImplSDL2_InitForOther(GameWindow::s_pWindow);
 
-#ifdef ENABLE_IM_FONT_ATLAS_SNAPSHOT
-    g_imFontTexture = LoadTexture(
-        decompressZstd(g_im_font_atlas_texture, g_im_font_atlas_texture_uncompressed_size).get(), g_im_font_atlas_texture_uncompressed_size);
-#else
-    io.Fonts->FontBuilderIO = &g_fontBuilderIO;
     io.Fonts->Build();
 
     g_imFontTexture = std::make_unique<GuestTexture>(ResourceType::Texture);
@@ -1742,7 +1707,6 @@ static void CreateImGuiBackend()
 
     g_imFontTexture->descriptorIndex = g_textureDescriptorAllocator.allocate();
     g_textureDescriptorSet->setTexture(g_imFontTexture->descriptorIndex, g_imFontTexture->texture, RenderTextureLayout::SHADER_READ, g_imFontTexture->textureView.get());
-#endif
 
     io.Fonts->SetTexID(g_imFontTexture.get());
 
@@ -1791,31 +1755,6 @@ static void CreateImGuiBackend()
     pipelineDesc.renderTargetBlend[0].dstBlend = RenderBlend::ONE;
     g_imAdditivePipeline = g_device->createGraphicsPipeline(pipelineDesc);
 
-#ifndef ENABLE_IM_FONT_ATLAS_SNAPSHOT
-    ImFontAtlasSnapshot snapshot;
-    snapshot.Snap();
-
-    FILE* file = fopen("im_font_atlas.bin", "wb");
-    if (file)
-    {
-        fwrite(snapshot.data.data(), 1, snapshot.data.size(), file);
-        fclose(file);
-    }
-
-    ddspp::Header header;
-    ddspp::HeaderDXT10 headerDX10;
-    ddspp::encode_header(ddspp::R8G8B8A8_UNORM, width, height, 1, ddspp::Texture2D, 1, 1, header, headerDX10);
-
-    file = fopen("im_font_atlas.dds", "wb");
-    if (file)
-    {
-        fwrite(&ddspp::DDS_MAGIC, 4, 1, file);
-        fwrite(&header, sizeof(header), 1, file);
-        fwrite(&headerDX10, sizeof(headerDX10), 1, file);
-        fwrite(pixels, 4, width * height, file);
-        fclose(file);
-    }
-#endif
 }
 
 static void CheckSwapChain()
@@ -1960,9 +1899,9 @@ bool Video::CreateHostDevice(const char *sdlVideoDriver, bool graphicsApiRetry)
 
     GameWindow::Init(sdlVideoDriver);
 
-#if defined(LIBERTY_RECOMP_D3D12)
+#if defined(RELIBERTY_RECOMP_D3D12)
     g_backend = (DetectWine() || Config::GraphicsAPI == EGraphicsAPI::Vulkan) ? Backend::VULKAN : Backend::D3D12;
-#elif defined(LIBERTY_RECOMP_METAL)
+#elif defined(RELIBERTY_RECOMP_METAL)
     g_backend = Config::GraphicsAPI == EGraphicsAPI::Vulkan ? Backend::VULKAN : Backend::METAL;
 #endif
 
@@ -1970,7 +1909,7 @@ bool Video::CreateHostDevice(const char *sdlVideoDriver, bool graphicsApiRetry)
     using RenderInterfaceFunction = std::unique_ptr<RenderInterface>(void);
     std::vector<RenderInterfaceFunction *> interfaceFunctions;
 
-#ifdef LIBERTY_RECOMP_D3D12
+#ifdef RELIBERTY_RECOMP_D3D12
     bool allowVulkanRedirection = true;
 
     if (graphicsApiRetry)
@@ -1985,7 +1924,7 @@ bool Video::CreateHostDevice(const char *sdlVideoDriver, bool graphicsApiRetry)
 
     interfaceFunctions.push_back((g_backend == Backend::VULKAN) ? CreateVulkanInterfaceWrapper : CreateD3D12Interface);
     interfaceFunctions.push_back((g_backend == Backend::VULKAN) ? CreateD3D12Interface : CreateVulkanInterfaceWrapper);
-#elif defined(LIBERTY_RECOMP_METAL)
+#elif defined(RELIBERTY_RECOMP_METAL)
     interfaceFunctions.push_back((g_backend == Backend::VULKAN) ? CreateVulkanInterfaceWrapper : CreateMetalInterface);
     interfaceFunctions.push_back((g_backend == Backend::VULKAN) ? CreateMetalInterface : CreateVulkanInterfaceWrapper);
 #else
@@ -1996,7 +1935,7 @@ bool Video::CreateHostDevice(const char *sdlVideoDriver, bool graphicsApiRetry)
     {
         RenderInterfaceFunction* interfaceFunction = interfaceFunctions[i];
 
-#ifdef LIBERTY_RECOMP_D3D12
+#ifdef RELIBERTY_RECOMP_D3D12
         // Wrap the device creation in __try/__except to survive from driver crashes.
         __try
 #endif
@@ -2012,7 +1951,7 @@ bool Video::CreateHostDevice(const char *sdlVideoDriver, bool graphicsApiRetry)
             {
                 const RenderDeviceDescription &deviceDescription = g_device->getDescription();
                 
-#if defined(LIBERTY_RECOMP_D3D12)
+#if defined(RELIBERTY_RECOMP_D3D12)
                 if (interfaceFunction == CreateD3D12Interface)
                 {
                     if (allowVulkanRedirection)
@@ -2055,7 +1994,7 @@ bool Video::CreateHostDevice(const char *sdlVideoDriver, bool graphicsApiRetry)
                 }
 
                 g_backend = (interfaceFunction == CreateVulkanInterfaceWrapper) ? Backend::VULKAN : Backend::D3D12;
-#elif defined(LIBERTY_RECOMP_METAL)
+#elif defined(RELIBERTY_RECOMP_METAL)
                 g_backend = (interfaceFunction == CreateVulkanInterfaceWrapper) ? Backend::VULKAN : Backend::METAL;
 #endif
                 // Enable triangle strip workaround if we are on AMD, as there is a bug where
@@ -2065,7 +2004,7 @@ bool Video::CreateHostDevice(const char *sdlVideoDriver, bool graphicsApiRetry)
                 break;
             }
         }
-#ifdef LIBERTY_RECOMP_D3D12
+#ifdef RELIBERTY_RECOMP_D3D12
         __except (EXCEPTION_EXECUTE_HANDLER)
         {
             if (graphicsApiRetry)
@@ -2088,7 +2027,7 @@ bool Video::CreateHostDevice(const char *sdlVideoDriver, bool graphicsApiRetry)
         return false;
     }
 
-#ifdef LIBERTY_RECOMP_D3D12
+#ifdef RELIBERTY_RECOMP_D3D12
     if (graphicsApiRetry)
     {
         // If we managed to create a device after retrying it in a reboot, remember the one we picked.
@@ -2723,10 +2662,6 @@ static void DrawProfiler()
     if (!g_profilerVisible)
         return;
 
-    ImFont* font = ImFontAtlasSnapshot::GetFont("FOT-RodinPro-DB.otf");
-    float defaultScale = font->Scale;
-    font->Scale = ImGui::GetDefaultFont()->FontSize / font->FontSize;
-    ImGui::PushFont(font);
 
 #define IMGUI_GENERIC_ROW(name, value, ...) \
     ImGui::TableNextColumn(); \
@@ -2924,9 +2859,6 @@ static void DrawProfiler()
 #undef IMGUI_GENERIC_ROW
 
     ImGui::End();
-    ImGui::PopFont();
-
-    font->Scale = defaultScale;
 }
 
 static void DrawFPS()
@@ -2954,13 +2886,15 @@ static void DrawFPS()
     auto drawList = ImGui::GetBackgroundDrawList();
 
     auto fmt = fmt::format("FPS: {:.2f}", fps);
-    auto font = ImFontAtlasSnapshot::GetFont("FOT-RodinPro-DB.otf");
+    // 720p-relative sizes, like the rest of the UI.
+    auto Scale = [](float size) { return size * float(Video::s_viewportHeight) / 720.0f; };
+    auto font = ImGui::GetFont();
     auto fontSize = Scale(10);
     auto textSize = font->CalcTextSizeA(fontSize, FLT_MAX, 0, fmt.c_str());
 
     ImVec2 min = { Scale(40), Scale(30) };
     ImVec2 max = { min.x + std::max(Scale(75), textSize.x + Scale(10)), min.y + Scale(15) };
-    ImVec2 textPos = { min.x + Scale(2), CENTRE_TEXT_VERT(min, max, textSize) + Scale(0.2f) };
+    ImVec2 textPos = { min.x + Scale(2), min.y + ((max.y - min.y) - textSize.y) / 2 + Scale(0.2f) };
 
     drawList->AddRectFilled(min, max, IM_COL32(0, 0, 0, 200));
     drawList->AddText(font, fontSize, textPos, IM_COL32_WHITE, fmt.c_str());
@@ -3020,15 +2954,6 @@ static void DrawImGui()
     }
     ImGui::End();
 #endif
-
-    AchievementMenu::Draw();
-    OptionsMenu::Draw();
-    AchievementOverlay::Draw();
-    InstallerWizard::Draw();
-    ButtonWindow::Draw();
-    MessageWindow::Draw();
-    Fader::Draw();
-    BlackBar::Draw();
 
     assert(ImGui::GetBackgroundDrawList()->_ClipRectStack.Size == 1 && "Some clip rects were not removed from the stack!");
 
@@ -3166,9 +3091,6 @@ static void ProcDrawImGui(const RenderCommand& cmd)
                     }
 
                     descriptorIndex = texture->descriptorIndex;
-
-                    if (texture == g_imFontTexture.get())
-                        descriptorIndex |= 0x80000000;
 
                     setPushConstants(&pushConstants.texture2DDescriptorIndex, &descriptorIndex, sizeof(descriptorIndex));
                 }
@@ -3422,9 +3344,9 @@ static void ProcExecuteCommandList(const RenderCommand& cmd)
             } constants;
 
             // The game's display gamma ramp (what the 360 applies on scanout) replaces the default
-            // curve when the game programmed one (LIBERTY_NO_GAMMA_RAMP=1: old curve). The
+            // curve when the game programmed one (RELIBERTY_NO_GAMMA_RAMP=1: old curve). The
             // Brightness setting still bends it.
-            static const bool s_noGammaRamp = getenv("LIBERTY_NO_GAMMA_RAMP") != nullptr;
+            static const bool s_noGammaRamp = getenv("RELIBERTY_NO_GAMMA_RAMP") != nullptr;
             constants.useGammaRamp = !s_noGammaRamp && GpuCP::GetGammaRamp(constants.gammaRamp) ? 1 : 0;
             constants.gamma = constants.useGammaRamp ? 1.0f : 0.85f;
 
@@ -4196,8 +4118,8 @@ static void SetFramebuffer(GuestSurface* renderTarget, GuestSurface* depthStenci
                 depthStencil ? depthStencil->width : 0, depthStencil ? depthStencil->height : 0, g_extraRenderTargets[0] != nullptr,
                 settingForClear, g_renderCounters.flushes));
         }
-        // LIBERTY_LOG_FB_FRAME=<n>: log every framebuffer change of render frame n.
-        static const uint32_t s_logFrame = [] { const char* v = getenv("LIBERTY_LOG_FB_FRAME"); return v ? uint32_t(strtoul(v, nullptr, 10)) : ~0u; }();
+        // RELIBERTY_LOG_FB_FRAME=<n>: log every framebuffer change of render frame n.
+        static const uint32_t s_logFrame = [] { const char* v = getenv("RELIBERTY_LOG_FB_FRAME"); return v ? uint32_t(strtoul(v, nullptr, 10)) : ~0u; }();
         if (g_renderFrameIndex == s_logFrame)
             LOGF_IMPL(Utility, "Video", "fb change {}: color {}x{} fmt {} depth {}x{} extra {} {} {} clear {} draws so far {}", g_renderCounters.framebufferChanges,
                 renderTarget ? renderTarget->width : 0, renderTarget ? renderTarget->height : 0, renderTarget ? uint32_t(renderTarget->format) : 0,
@@ -4414,9 +4336,6 @@ static void SetTexture(GuestDevice* device, uint32_t index, GuestTexture* textur
 {
     // printf("SetTexture: %x %d %x\n", device, index, texture);
 
-    if (Config::IsControllerIconsPS3() && texture != nullptr && texture->patchedTexture != nullptr)
-        texture = texture->patchedTexture.get();
-
     RenderCommand cmd;
     cmd.type = RenderCommandType::SetTexture;
     cmd.setTexture.index = index;
@@ -4552,7 +4471,7 @@ static RenderShader* GetOrLinkShader(GuestShader* guestShader, uint32_t specCons
         shader = guestShader->linkedShaders[specConstants].get();
     }
 
-#ifdef LIBERTY_RECOMP_D3D12
+#ifdef RELIBERTY_RECOMP_D3D12
     if (shader == nullptr)
     {
         static Mutex g_compiledSpecConstantLibraryBlobMutex;
@@ -5560,9 +5479,9 @@ static RenderFormat ConvertDeclType(uint32_t type)
     {
         // Xenos k_2_10_10_10 has the A2B10G10R10 bit layout, so after the upload's 32-bit byte swap
         // it is fetched natively at full precision (character texture coordinates use it, and
-        // 8-bit components smeared their textures). LIBERTY_XENOS_DEC3N_BYTE4N restores the old
+        // 8-bit components smeared their textures). RELIBERTY_XENOS_DEC3N_BYTE4N restores the old
         // per-draw conversion to R8G8B8A8_SNORM.
-        static const bool s_byte4n = getenv("LIBERTY_XENOS_DEC3N_BYTE4N") != nullptr;
+        static const bool s_byte4n = getenv("RELIBERTY_XENOS_DEC3N_BYTE4N") != nullptr;
         return s_byte4n ? RenderFormat::R8G8B8A8_SNORM : RenderFormat::R10G10B10A2_SNORM;
     }
     case D3DDECLTYPE_FLOAT16_2:
@@ -5891,7 +5810,7 @@ static GuestShader* CreateShader(const be<uint32_t>* function, ResourceType reso
     if (g_shaderCacheEntryCount == 0)
     {
         LOG_ERROR("Shader cache is empty (g_shaderCacheEntryCount == 0). GTA IV shader extraction/recompilation has not been implemented yet.");
-        LOG_ERROR("Expected: extract shaders from GTA IV .rpf archives and generate LibertyRecompLib/shader/shader_cache.cpp.");
+        LOG_ERROR("Expected: build with tools/build/build.sh, which recompiles the shaders from your common.rpf into build/generated/shader_cache.cpp.");
         std::_Exit(1);
     }
 
@@ -6637,37 +6556,6 @@ std::unique_ptr<GuestTexture> LoadTexture(const uint8_t* data, size_t dataSize, 
     return nullptr;
 }
 
-static void DiffPatchTexture(GuestTexture& texture, uint8_t* data, uint32_t dataSize)
-{
-    auto header = reinterpret_cast<BlockCompressionDiffPatchHeader*>(g_buttonBcDiff.get());
-    auto entries = reinterpret_cast<BlockCompressionDiffPatchEntry*>(g_buttonBcDiff.get() + header->entriesOffset);
-    auto end = entries + header->entryCount;
-    
-    auto hash = XXH3_64bits(data, dataSize);
-
-    auto findResult = std::lower_bound(entries, end, hash, [](BlockCompressionDiffPatchEntry& lhs, XXH64_hash_t rhs)
-    {
-        return lhs.hash < rhs;
-    });
-
-    if (findResult != end && findResult->hash == hash)
-    {
-        auto patch = reinterpret_cast<BlockCompressionDiffPatch*>(g_buttonBcDiff.get() + findResult->patchesOffset);
-
-        for (size_t i = 0; i < findResult->patchCount; i++)
-        {
-            assert(patch->destinationOffset + patch->patchBytesSize <= dataSize);
-            memcpy(data + patch->destinationOffset, g_buttonBcDiff.get() + patch->patchBytesOffset, patch->patchBytesSize);
-            ++patch;
-        }
-
-        GuestTexture patchedTexture(ResourceType::Texture);
-
-        if (LoadTexture(patchedTexture, data, dataSize, {}))
-            texture.patchedTexture = std::make_unique<GuestTexture>(std::move(patchedTexture));
-    }
-}
-
 static void MakePictureData(GuestMyTexture* pictureData, uint8_t* data, uint32_t dataSize)
 {
     if (data != nullptr)
@@ -6680,8 +6568,6 @@ static void MakePictureData(GuestMyTexture* pictureData, uint8_t* data, uint32_t
             if (pictureData->str1.size.get() > 0)
                 texture.texture->setName(fmt::format("Texture {}", pictureData->str1.c_str()));
 #endif
-            DiffPatchTexture(texture, data, dataSize);
-
             pictureData->texture = g_memory.MapVirtual(g_userHeap.AllocPhysical<GuestTexture>(std::move(texture)));
             pictureData->width = texture.width;
             pictureData->height = texture.height;
@@ -8185,7 +8071,7 @@ static void ConvertToDegenerateTriangles(uint16_t* indices, uint32_t indexCount,
 
 struct MeshResource
 {
-    LIBERTY_INSERT_PADDING(0x4);
+    RELIBERTY_INSERT_PADDING(0x4);
     be<uint32_t> indexCount;
     be<uint32_t> indices;
 };
@@ -8250,7 +8136,7 @@ static std::vector<uint16_t*> g_newIndicesToFree;
 
 struct LightAndIndexBufferResourceV1
 {
-    LIBERTY_INSERT_PADDING(0x4);
+    RELIBERTY_INSERT_PADDING(0x4);
     be<uint32_t> indexCount;
     be<uint32_t> indices;
 };
@@ -8289,7 +8175,7 @@ struct LightAndIndexBufferResourceV1
 
 struct LightAndIndexBufferResourceV5
 {
-    LIBERTY_INSERT_PADDING(0x8);
+    RELIBERTY_INSERT_PADDING(0x8);
     be<uint32_t> indexCount;
     be<uint32_t> indices;
 };
@@ -8691,110 +8577,9 @@ PPC_FUNC(sub_829D1868)
 // VdSwap in kernel/imports.cpp, which is the correct point to drive the host present.
 
 // =============================================================================
-// Sonic 06 D3D hooks - DISABLED for GTA IV
-// These addresses are from Sonic 06 and don't exist in GTA IV's address space.
 // Keeping them here for reference but they should not be active.
 // =============================================================================
-#if 0 // Disabled Sonic 06 hooks
-GUEST_FUNCTION_HOOK(sub_8253AE98, DestructResource);
 
-GUEST_FUNCTION_HOOK(sub_8253A740, LockTextureRect);
-GUEST_FUNCTION_HOOK(sub_82538D30, UnlockTextureRect);
-
-GUEST_FUNCTION_HOOK(sub_8253B5D0, LockVertexBuffer);
-GUEST_FUNCTION_HOOK(sub_8253B630, UnlockVertexBuffer);
-// GUEST_FUNCTION_HOOK(sub_82BE61D0, GetVertexBufferDesc);
-
-GUEST_FUNCTION_HOOK(sub_8253B6F0, LockIndexBuffer);
-GUEST_FUNCTION_HOOK(sub_8253B750, UnlockIndexBuffer);
-// GUEST_FUNCTION_HOOK(sub_82BE6200, GetIndexBufferDesc);
-
-GUEST_FUNCTION_HOOK(sub_8253AB20, GetSurfaceDesc);
-
-GUEST_FUNCTION_HOOK(sub_825471F8, GetVertexDeclaration);
-// GUEST_FUNCTION_HOOK(sub_82BE0530, HashVertexDeclaration);
-
-// Sonic 06 Present - keeping for reference but doesn't apply to GTA IV
-GUEST_FUNCTION_HOOK(sub_825586B0, Video::Present);
-
-GUEST_FUNCTION_HOOK(sub_82543B58, GetBackBuffer);
-GUEST_FUNCTION_HOOK(sub_82543BA0, GetDepthStencil);
-
-GUEST_FUNCTION_HOOK(sub_8253A8D8, CreateTexture);
-GUEST_FUNCTION_HOOK(sub_8253B508, CreateVertexBuffer);
-GUEST_FUNCTION_HOOK(sub_8253B640, CreateIndexBuffer);
-GUEST_FUNCTION_HOOK(sub_8253A9F8, CreateSurface);
-
-GUEST_FUNCTION_HOOK(sub_825575B8, StretchRect);
-
-GUEST_FUNCTION_HOOK(sub_82543EE0, SetRenderTarget);
-GUEST_FUNCTION_HOOK(sub_825444F0, SetRenderTarget);
-GUEST_FUNCTION_HOOK(sub_82544210, SetDepthStencilSurface);
-
-GUEST_FUNCTION_HOOK(sub_82555B30, Clear);
-
-GUEST_FUNCTION_HOOK(sub_825436F0, SetViewport);
-
-GUEST_FUNCTION_HOOK(sub_8253AC40, SetTexture);
-GUEST_FUNCTION_HOOK(sub_82543628, SetScissorRect);
-
-GUEST_FUNCTION_HOOK(sub_826FEC28, DrawPrimitive);
-GUEST_FUNCTION_HOOK(sub_826FF030, DrawIndexedPrimitive);
-GUEST_FUNCTION_HOOK(sub_826FE5C0, DrawPrimitiveUP);
-
-GUEST_FUNCTION_HOOK(sub_82547118, CreateVertexDeclaration);
-GUEST_FUNCTION_HOOK(sub_825470F8, SetVertexDeclaration);
-
-GUEST_FUNCTION_HOOK(sub_82548700, CreateVertexShader);
-GUEST_FUNCTION_HOOK(sub_82546EE0, SetVertexShader);
-
-GUEST_FUNCTION_HOOK(sub_82543918, SetStreamSource);
-GUEST_FUNCTION_HOOK(sub_82543AC8, SetIndices);
-
-GUEST_FUNCTION_HOOK(sub_82548608, CreatePixelShader);
-GUEST_FUNCTION_HOOK(sub_82546BD8, SetPixelShader);
-
-GUEST_FUNCTION_HOOK(sub_82636BF8, BeginConditionalSurvey);
-GUEST_FUNCTION_HOOK(sub_82636C08, EndConditionalSurvey);
-GUEST_FUNCTION_HOOK(sub_82636C10, BeginConditionalRendering);
-GUEST_FUNCTION_HOOK(sub_82636C18, EndConditionalRendering);
-
-GUEST_FUNCTION_HOOK(sub_8253B760, IsSet);
-
-GUEST_FUNCTION_HOOK(sub_82543CF0, SetClipPlane);
-
-GUEST_FUNCTION_HOOK(sub_82541A78, SetRenderState<D3DRS_ZENABLE>);
-GUEST_FUNCTION_HOOK(sub_82541AC0, SetRenderState<D3DRS_ZWRITEENABLE>);
-GUEST_FUNCTION_HOOK(sub_82541460, SetRenderState<D3DRS_ALPHATESTENABLE>);
-GUEST_FUNCTION_HOOK(sub_825415C0, SetRenderState<D3DRS_SRCBLEND>);
-GUEST_FUNCTION_HOOK(sub_82541650, SetRenderState<D3DRS_DESTBLEND>);
-GUEST_FUNCTION_HOOK(sub_82541400, SetRenderState<D3DRS_CULLMODE>);
-GUEST_FUNCTION_HOOK(sub_82541AF0, SetRenderState<D3DRS_ZFUNC>);
-GUEST_FUNCTION_HOOK(sub_825418C8, SetRenderState<D3DRS_ALPHAREF>);
-GUEST_FUNCTION_HOOK(sub_825414A0, SetRenderState<D3DRS_ALPHABLENDENABLE>);
-GUEST_FUNCTION_HOOK(sub_82541530, SetRenderState<D3DRS_BLENDOP>);
-GUEST_FUNCTION_HOOK(sub_82543ED0, SetRenderState<D3DRS_SCISSORTESTENABLE>);
-GUEST_FUNCTION_HOOK(sub_82541E90, SetRenderState<D3DRS_SLOPESCALEDEPTHBIAS>);
-GUEST_FUNCTION_HOOK(sub_82541F58, SetRenderState<D3DRS_DEPTHBIAS>);
-GUEST_FUNCTION_HOOK(sub_82541750, SetRenderState<D3DRS_SRCBLENDALPHA>);
-GUEST_FUNCTION_HOOK(sub_825417C0, SetRenderState<D3DRS_DESTBLENDALPHA>);
-GUEST_FUNCTION_HOOK(sub_825416E0, SetRenderState<D3DRS_BLENDOPALPHA>);
-GUEST_FUNCTION_HOOK(sub_82542050, SetRenderState<D3DRS_COLORWRITEENABLE>);
-GUEST_FUNCTION_HOOK(sub_82541B30, SetRenderState<D3DRS_STENCILENABLE>);
-GUEST_FUNCTION_HOOK(sub_82541B78, SetRenderState<D3DRS_TWOSIDEDSTENCILMODE>);
-GUEST_FUNCTION_HOOK(sub_82541BE8, SetRenderState<D3DRS_STENCILFAIL>);
-GUEST_FUNCTION_HOOK(sub_82541C28, SetRenderState<D3DRS_STENCILZFAIL>);
-GUEST_FUNCTION_HOOK(sub_82541C68, SetRenderState<D3DRS_STENCILPASS>);
-GUEST_FUNCTION_HOOK(sub_82541BB8, SetRenderState<D3DRS_STENCILFUNC>);
-GUEST_FUNCTION_HOOK(sub_82541D78, SetRenderState<D3DRS_STENCILREF>);
-GUEST_FUNCTION_HOOK(sub_82541D98, SetRenderState<D3DRS_STENCILMASK>);
-GUEST_FUNCTION_HOOK(sub_82541DB8, SetRenderState<D3DRS_STENCILWRITEMASK>);
-GUEST_FUNCTION_HOOK(sub_82541CC8, SetRenderState<D3DRS_CCW_STENCILFAIL>);
-GUEST_FUNCTION_HOOK(sub_82541D08, SetRenderState<D3DRS_CCW_STENCILZFAIL>);
-GUEST_FUNCTION_HOOK(sub_82541D48, SetRenderState<D3DRS_CCW_STENCILPASS>);
-GUEST_FUNCTION_HOOK(sub_82541C98, SetRenderState<D3DRS_CCW_STENCILFUNC>);
-GUEST_FUNCTION_HOOK(sub_82541E38, SetRenderState<D3DRS_CLIPPLANEENABLE>);
-#endif // End disabled Sonic 06 hooks
 
 int GetType(GuestResource* resource)
 {
@@ -8807,7 +8592,6 @@ int GetType(GuestResource* resource)
     return 0;
 }
 
-// GUEST_FUNCTION_HOOK(sub_8253AE08, GetType); // Disabled - Sonic 06 address
 
 // Game asks about the size of surface to check if it needs to be tiled.
 // Because EDRAM has only 10MB, if size is more than 1024, then it enables tiling.
@@ -8817,33 +8601,7 @@ int SurfaceSize(uint32_t width, uint32_t height, uint32_t format, uint32_t multi
     return 0;
 }
 
-// Disabled Sonic 06 hooks
-#if 0
-GUEST_FUNCTION_HOOK(sub_82538D60, SurfaceSize);
-GUEST_FUNCTION_HOOK(sub_82656B68, MakePictureData);
-GUEST_FUNCTION_HOOK(sub_82656DB8, MakePictureData);
 
-// GUEST_FUNCTION_HOOK(sub_82E9EE38, SetResolution);
-
-GUEST_FUNCTION_HOOK(sub_82736178, ScreenShaderInit);
-
-GUEST_FUNCTION_STUB(sub_8253EB38);
-GUEST_FUNCTION_STUB(sub_8253EB78);
-GUEST_FUNCTION_STUB(sub_82543BE0); // SetGammaRamp
-GUEST_FUNCTION_STUB(sub_82543C68); // SetGammaRamp
-GUEST_FUNCTION_STUB(sub_82547278); // Set shader allocation
-GUEST_FUNCTION_STUB(sub_8272FAD0);
-GUEST_FUNCTION_STUB(sub_82558E00);
-GUEST_FUNCTION_STUB(sub_82559928);
-GUEST_FUNCTION_STUB(sub_82559C18);
-GUEST_FUNCTION_STUB(sub_82700C18); // D3DXFilterTexture
-GUEST_FUNCTION_STUB(sub_8253EAE0);
-GUEST_FUNCTION_STUB(sub_8254D598); // BeginConditional
-GUEST_FUNCTION_STUB(sub_8254D7B0); // BeginConditional
-GUEST_FUNCTION_STUB(sub_8254D9D0); // BeginConditional
-GUEST_FUNCTION_STUB(sub_8254DB90); // BeginConditional
-GUEST_FUNCTION_STUB(sub_8254DD40); // SetScreenExtentQueryMode
-#endif // More disabled Sonic 06 hooks
 
 struct Rect
 {
@@ -8867,7 +8625,6 @@ int D3DDevice_BeginTiling(GuestDevice* device, uint32_t flags, uint32_t count, R
     return 0;
 }
 
-// GUEST_FUNCTION_HOOK(sub_82558F88, D3DDevice_BeginTiling); // Disabled - Sonic 06 address
 
 int D3DDevice_EndTiling(GuestDevice* device, uint32_t flags, Rect* pResolveRects, GuestTexture* pDestTexture, be<float>* pClearColor, float clearZ, uint32_t clearStencil, RESOLVE_PARAMS* resolveParams)
 {
@@ -8879,7 +8636,6 @@ int D3DDevice_EndTiling(GuestDevice* device, uint32_t flags, Rect* pResolveRects
     return 0;
 }
 
-// GUEST_FUNCTION_HOOK(sub_82559480, D3DDevice_EndTiling); // Disabled - Sonic 06 address
 
 int D3DDevice_BeginShaderConstantF4(GuestDevice* device, uint32_t isPixelShader, uint32_t startRegister, be<uint32_t>* cachedConstantData, be<uint32_t>* writeCombinedConstantData, uint32_t vectorCount)
 {
@@ -8909,6 +8665,5 @@ int D3DDevice_BeginShaderConstantF4(GuestDevice* device, uint32_t isPixelShader,
     return 0;
 }
 
-// GUEST_FUNCTION_HOOK(sub_825466E8, D3DDevice_BeginShaderConstantF4); // Disabled - Sonic 06 address
 
 #include "xenos_bridge.inl"

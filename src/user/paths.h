@@ -1,43 +1,34 @@
 #pragma once
 
-#include <mod/mod_loader.h>
-
-#define USER_DIRECTORY "LibertyRecomp"
-
-#ifndef GAME_INSTALL_DIRECTORY
-#define GAME_INSTALL_DIRECTORY "."
-#endif
+#define USER_DIRECTORY "reliberty"
 
 extern std::filesystem::path g_executableRoot;
 inline std::unordered_map<std::string, std::filesystem::path> g_pathCache;
 
+// portable.txt next to the executable: configuration and saves are kept next to it as well.
 bool CheckPortable();
-std::filesystem::path BuildUserPath();
+
+// Configuration: $XDG_CONFIG_HOME/reliberty (~/.config/reliberty).
+const std::filesystem::path& GetConfigPath();
+
+// Saves and other user data: $XDG_DATA_HOME/reliberty (~/.local/share/reliberty).
 const std::filesystem::path& GetUserPath();
 
-inline std::filesystem::path GetGamePath()
+// The player's game copy (the Xbox 360 disc contents: default.xex, *.rpf, common/, xbox360/).
+// First directory containing default.xex among: --gamefiles <dir>, $RELIBERTY_GAMEFILES,
+// <executable dir>/gamefiles, $XDG_DATA_HOME/reliberty/gamefiles. Empty if none is found.
+void SetGameFilesOverride(const std::filesystem::path& path);
+const std::filesystem::path& GetGameFilesPath();
+std::vector<std::filesystem::path> GetGameFilesSearchPaths();
+
+inline std::filesystem::path GetSavePath(bool = false)
 {
-    // Install root; the game files live in its "game" subdirectory. The working directory is
-    // set to the executable's folder at startup, so the default "." is next to the executable.
-    return GAME_INSTALL_DIRECTORY;
+    return GetUserPath() / "save";
 }
 
-inline std::filesystem::path GetSavePath(bool checkForMods)
+inline std::filesystem::path GetSaveFilePath(bool = false)
 {
-    if (checkForMods && !ModLoader::s_saveFilePath.empty())
-        return ModLoader::s_saveFilePath.parent_path();
-    else
-        return GetUserPath() / "save";
-}
-
-// Returned file name may not necessarily be
-// equal to SYS-DATA as mods can assign anything.
-inline std::filesystem::path GetSaveFilePath(bool checkForMods)
-{
-    if (checkForMods && !ModLoader::s_saveFilePath.empty())
-        return ModLoader::s_saveFilePath;
-    else
-        return GetSavePath(false) / "GTA4SaveData.bin";
+    return GetSavePath() / "GTA4SaveData.bin";
 }
 
 static std::string toLower(std::string str) {

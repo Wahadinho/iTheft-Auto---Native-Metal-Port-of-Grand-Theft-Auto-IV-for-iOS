@@ -11,5 +11,5 @@ namespace hk330
         be<uint32_t> m_id;
     };
 
-    LIBERTY_ASSERT_OFFSETOF(hkpBroadPhaseHandle, m_id, 0x00);
+    RELIBERTY_ASSERT_OFFSETOF(hkpBroadPhaseHandle, m_id, 0x00);
 }

@@ -15,8 +15,8 @@ namespace hk330
     {
     public:
         be<uint32_t> m_FilterType;
-        LIBERTY_INSERT_PADDING(0x0C);
+        RELIBERTY_INSERT_PADDING(0x0C);
     };
 
-    LIBERTY_ASSERT_OFFSETOF(hkpCollisionFilter, m_FilterType, 0x18);
+    RELIBERTY_ASSERT_OFFSETOF(hkpCollisionFilter, m_FilterType, 0x18);
 }

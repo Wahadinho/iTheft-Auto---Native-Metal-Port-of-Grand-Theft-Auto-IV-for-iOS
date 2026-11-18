@@ -2,7 +2,6 @@
 #include <hid/hid.h>
 #include <os/logger.h>
 #include <ui/game_window.h>
-#include <ui/options_menu.h>
 #include <user/paths.h>
 #include <app.h>
 
@@ -19,30 +18,6 @@ CONFIG_DEFINE_ENUM_TEMPLATE(ELanguage)
     { "French",   ELanguage::French },
     { "Spanish",  ELanguage::Spanish },
     { "Italian",  ELanguage::Italian }
-};
-
-CONFIG_DEFINE_ENUM_TEMPLATE(ECameraRotationMode)
-{
-    { "Normal",  ECameraRotationMode::Normal },
-    { "Reverse", ECameraRotationMode::Reverse }
-};
-
-CONFIG_DEFINE_ENUM_TEMPLATE(EControllerIcons)
-{
-    { "Auto",        EControllerIcons::Auto },
-    { "Xbox",        EControllerIcons::Xbox },
-    { "PlayStation", EControllerIcons::PlayStation }
-};
-CONFIG_DEFINE_ENUM_TEMPLATE(ELightDash)
-{
-    { "X", ELightDash::X },
-    { "Y", ELightDash::Y }
-};
-
-CONFIG_DEFINE_ENUM_TEMPLATE(ESlidingAttack)
-{
-    { "B", ESlidingAttack::B },
-    { "X", ESlidingAttack::X }
 };
 
 CONFIG_DEFINE_ENUM_TEMPLATE(SDL_Scancode)
@@ -302,19 +277,13 @@ CONFIG_DEFINE_ENUM_TEMPLATE(EChannelConfiguration)
     { "Surround", EChannelConfiguration::Surround }
 };
 
-CONFIG_DEFINE_ENUM_TEMPLATE(EVoiceLanguage)
-{
-    { "English",  EVoiceLanguage::English },
-    { "Japanese", EVoiceLanguage::Japanese }
-};
-
 CONFIG_DEFINE_ENUM_TEMPLATE(EGraphicsAPI)
 {
     { "Auto", EGraphicsAPI::Auto },
-#ifdef LIBERTY_RECOMP_D3D12
+#ifdef RELIBERTY_RECOMP_D3D12
     { "D3D12",  EGraphicsAPI::D3D12 },
 #endif
-#ifdef LIBERTY_RECOMP_METAL
+#ifdef RELIBERTY_RECOMP_METAL
     { "Metal",  EGraphicsAPI::Metal },
 #endif
     { "Vulkan", EGraphicsAPI::Vulkan }
@@ -370,19 +339,6 @@ CONFIG_DEFINE_ENUM_TEMPLATE(ERadialBlur)
     { "Off",      ERadialBlur::Off },
     { "Original", ERadialBlur::Original },
     { "Enhanced", ERadialBlur::Enhanced }
-};
-
-CONFIG_DEFINE_ENUM_TEMPLATE(ECutsceneAspectRatio)
-{
-    { "Original", ECutsceneAspectRatio::Original },
-    { "Unlocked", ECutsceneAspectRatio::Unlocked }
-};
-
-CONFIG_DEFINE_ENUM_TEMPLATE(EUIAlignmentMode)
-{
-    { "Edge",    EUIAlignmentMode::Edge },
-    { "Centre",  EUIAlignmentMode::Centre },
-    { "Center",  EUIAlignmentMode::Centre }
 };
 
 #undef  CONFIG_DEFINE
@@ -771,20 +727,11 @@ bool ConfigDef<T, isHidden>::IsValueChanged()
 
 std::filesystem::path Config::GetConfigPath()
 {
-    return GetUserPath() / "config.toml";
+    return ::GetConfigPath() / "config.toml";
 }
 
 void Config::CreateCallbacks()
 {
-    Config::Language.Callback = [](ConfigDef<ELanguage>* def)
-    {
-        if (!App::s_isInit)
-            return;
-
-        OptionsMenu::s_commonMenu.SetTitle(Localise("Options_Header_Name"), false);
-        OptionsMenu::s_commonMenu.SetDescription(def->GetDescription(def->Value));
-    };
-
     Config::WindowSize.LockCallback = [](ConfigDef<int32_t>* def)
     {
         // Try matching the current window size with a known configuration.
@@ -866,10 +813,8 @@ void Config::Save()
 {
     LOGN("Saving configuration...");
 
-    auto userPath = GetUserPath();
-
-    if (!std::filesystem::exists(userPath))
-        std::filesystem::create_directory(userPath);
+    std::error_code ec;
+    std::filesystem::create_directories(::GetConfigPath(), ec);
 
     std::string result;
     std::string section;
@@ -904,14 +849,3 @@ void Config::Save()
         LOGN_ERROR("Failed to write configuration.");
     }
 }
-
-bool Config::IsControllerIconsPS3()
-{
-    auto result = Config::ControllerIcons == EControllerIcons::PlayStation;
-
-    if (Config::ControllerIcons == EControllerIcons::Auto)
-        result = hid::g_inputDeviceController == hid::EInputDevice::PlayStation;
-
-    return result;
-}
-

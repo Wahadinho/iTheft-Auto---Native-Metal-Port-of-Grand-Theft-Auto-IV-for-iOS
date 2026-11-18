@@ -46,7 +46,7 @@ void XAudioInitializeSystem()
 #endif
 
     SDL_SetHint(SDL_HINT_AUDIO_CATEGORY, "playback");
-    SDL_SetHint(SDL_HINT_AUDIO_DEVICE_APP_NAME, "Liberty Recompiled");
+    SDL_SetHint(SDL_HINT_AUDIO_DEVICE_APP_NAME, "reliberty");
 
     if (SDL_InitSubSystem(SDL_INIT_AUDIO) < 0)
     {
@@ -88,7 +88,7 @@ static void AudioThread()
         // can never make up for a late tick (the mixer costs ~2.5 ms of a 5.3 ms tick here), so the
         // queue drained to a frame or two and ran dry: audible gaps. Top it up to a target depth.
         static const size_t s_targetFrames = [] {
-            const char* value = getenv("LIBERTY_AUDIO_TARGET_FRAMES");
+            const char* value = getenv("RELIBERTY_AUDIO_TARGET_FRAMES");
             return value ? std::clamp<size_t>(strtoul(value, nullptr, 10), 1, 10) : size_t(8);
         }();
         size_t queuedFrames = queuedAudioSize / callbackAudioSize;
@@ -183,8 +183,8 @@ void XAudioSubmitFrame(void* samples)
             audioFrames[i * 2 + 1] = isnan(samp1) ? 0.0f : samp1;
         }
 
-        // LIBERTY_AUDIO_DUMP=<file>: raw interleaved stereo float32 of the final mix (debugging).
-        static FILE* s_dump = [] { const char* path = getenv("LIBERTY_AUDIO_DUMP"); return path ? fopen(path, "wb") : nullptr; }();
+        // RELIBERTY_AUDIO_DUMP=<file>: raw interleaved stereo float32 of the final mix (debugging).
+        static FILE* s_dump = [] { const char* path = getenv("RELIBERTY_AUDIO_DUMP"); return path ? fopen(path, "wb") : nullptr; }();
         if (s_dump != nullptr)
             fwrite(audioFrames.data(), sizeof(audioFrames), 1, s_dump);
 

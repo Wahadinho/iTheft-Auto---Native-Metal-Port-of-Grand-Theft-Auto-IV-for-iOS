@@ -12,7 +12,7 @@ namespace hk330
         be<uint16_t> m_referenceCount;
     };
 
-    LIBERTY_ASSERT_OFFSETOF(hkReferencedObject, m_pVftable, 0x00);
-    LIBERTY_ASSERT_OFFSETOF(hkReferencedObject, m_memSizeAndFlags, 0x04);
-    LIBERTY_ASSERT_OFFSETOF(hkReferencedObject, m_referenceCount, 0x06);
+    RELIBERTY_ASSERT_OFFSETOF(hkReferencedObject, m_pVftable, 0x00);
+    RELIBERTY_ASSERT_OFFSETOF(hkReferencedObject, m_memSizeAndFlags, 0x04);
+    RELIBERTY_ASSERT_OFFSETOF(hkReferencedObject, m_referenceCount, 0x06);
 }

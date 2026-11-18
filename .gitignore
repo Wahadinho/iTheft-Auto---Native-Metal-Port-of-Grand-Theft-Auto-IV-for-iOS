@@ -18,3 +18,7 @@ shader_cache.cpp
 .vscode/
 .idea/
 *.swp
+
+# Test save profile (local only, see test/README.md)
+/test/profile/*
+!/test/profile/README.md

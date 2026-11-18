@@ -55,7 +55,7 @@ struct XmaPlayback {
     // Split frame at the end of the input buffer with the next buffer not queued yet: when the
     // wait started (steady clock ns, 0 = not waiting).
     int64_t splitWaitStartNs = 0;
-    FILE* frameTrace = nullptr; // per-frame decode trace (LIBERTY_XMA_DUMP contexts)
+    FILE* frameTrace = nullptr; // per-frame decode trace (RELIBERTY_XMA_DUMP contexts)
     uint32_t inputBufferReadOffset = 32;
 
     uint32_t numSubframesToSkip = 0;

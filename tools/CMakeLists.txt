@@ -1,5 +1,5 @@
-option(LIBERTY_RECOMP_OPTIMIZE_TOOLS "Apply compiler optimizations to build tools." ON)
-if (LIBERTY_RECOMP_OPTIMIZE_TOOLS)
+option(RELIBERTY_OPTIMIZE_TOOLS "Apply compiler optimizations to build tools." ON)
+if (RELIBERTY_OPTIMIZE_TOOLS)
     if (WIN32)
         add_compile_options(/O2)
     else()
@@ -8,10 +8,8 @@ if (LIBERTY_RECOMP_OPTIMIZE_TOOLS)
     set(CMAKE_INTERPROCEDURAL_OPTIMIZATION ON)
 endif()
 
-add_subdirectory(${LIBERTY_RECOMP_TOOLS_ROOT}/bc_diff)
-add_subdirectory(${LIBERTY_RECOMP_TOOLS_ROOT}/file_to_c)
-add_subdirectory(${LIBERTY_RECOMP_TOOLS_ROOT}/fshasher)
-add_subdirectory(${LIBERTY_RECOMP_TOOLS_ROOT}/u8extract)
-add_subdirectory(${LIBERTY_RECOMP_TOOLS_ROOT}/x_decompress)
-add_subdirectory(${LIBERTY_RECOMP_TOOLS_ROOT}/XenonRecomp)
-add_subdirectory(${LIBERTY_RECOMP_TOOLS_ROOT}/XenosRecomp)
+# The game links XenonUtils and the libraries these tools bring along (fmt, xxHash, zstd,
+# tomlplusplus, smol-v); the executables themselves run in tools/hosttools.
+add_subdirectory(${RELIBERTY_TOOLS_ROOT}/file_to_c)
+add_subdirectory(${RELIBERTY_TOOLS_ROOT}/XenonRecomp)
+add_subdirectory(${RELIBERTY_TOOLS_ROOT}/XenosRecomp)
