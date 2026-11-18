@@ -74,6 +74,7 @@ too.
 | `skip_casters` (`b<n>[-<m>]`, `c<a>-<b>`, `s`) | skip shadow caster batches / casters / skinned casters |
 | `no_constant_fetches`, `clamp_blend`, `upload_barrier`, `barrier_split`, `barrier_rebind` (exist) | A/B switches |
 | `dump_mem` (`<gpu address hex> <size hex>` lines) | write guest memory to `mem_<address>.bin` |
+| `ps_const` (`<ps name substring> c<reg>.<xyzw>=<value>` lines) | override pixel shader constants of matching draws (A/B tests) |
 
 The test scripts in `test/` drive these over ssh on a device, so captures never need button
 presses (which change the game's camera).

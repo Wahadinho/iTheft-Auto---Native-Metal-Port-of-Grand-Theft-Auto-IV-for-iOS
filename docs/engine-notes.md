@@ -589,3 +589,19 @@ Captures from the laptop (all glitches reproduce there; Turnip set aside).
 - **Tools.** `xex_tool image <default.xex> <out>` dumps the loaded image (base 0x82000000) for
   string and table searches. `RELIBERTY_FUNC_TRACE=0x1000` with a replay found the menu code
   (basic-block hits after A presses).
+
+## Glossy ground while moving (2026-11-18)
+
+- **Reproduces headless:** `walk-spin` (full-stick camera spin): the sidewalk turns icy/glossy
+  during the spin and is matte again once the camera stops.
+- **Not the motion-blur tone map:**
+  - While moving the final pass is `rage_postfx/13` (12 when still). Its c212 is
+    `gDirectionalMotionBlurLength` (the exposure override uses c217 there, correctly).
+  - With `ps_const` "rage_postfx/13 c212.x=0" (no blur) the gloss stays, so it is already in the
+    lit HDR scene.
+  - Variant 13 blurs only non-player pixels: StencilCopySampler (the depth/stencil resolve fetched
+    as 8888, `.z` = stencil byte) >= PLAYER_MASK, with a 32x32 wrapped JitterSampler.
+- **Not deferred_lighting/25 or /49:** skipping them (used more in the user's moving capture)
+  keeps the gloss.
+- **Next:** skip the remaining lighting and reflection passes during the spin (`skip_shader`), and
+  compare an HDR dump (`.f32`) moving vs. still.

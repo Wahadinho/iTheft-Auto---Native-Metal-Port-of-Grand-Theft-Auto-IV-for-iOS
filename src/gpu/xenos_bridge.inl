@@ -3777,6 +3777,14 @@ namespace XenosBridge
                 }
             }
         }
+        // Blocks changed by the debug ps_const overrides below for the previous draw.
+        static std::vector<uint32_t> g_psConstRestoreBlocks;
+        for (uint32_t block : g_psConstRestoreBlocks)
+        {
+            memcpy(&g_device->pixelShaderFloatConstants[block * 16], aluConstants + 0x400 + block * 16, 64);
+            dirtyConstants.pixel |= 1ull << block;
+        }
+        g_psConstRestoreBlocks.clear();
         // Experiment: RELIBERTY_XENOS_EXPOSURE_SCALE=<k> (or a number in <debug dir>/exposure_scale, read
         // live) darkens the tone map as if the adapted luminance were k times higher: the final pass
         // (rage_postfx/12) divides ToneMapParams.y (c212.y) by k.
@@ -3812,6 +3820,47 @@ namespace XenosBridge
                     dirtyConstants.pixel |= 1ull << s_lastOverriddenBlock;
                     s_toneMapOverridden = true;
                     break;
+                }
+            }
+        }
+        // Debug A/B: <debug dir>/ps_const, lines "<ps name substring> c<register>.<xyzw>=<value>" (e.g.
+        // "rage_postfx/13 c212.x=0"), re-read every 30 frames: overrides pixel shader constants of
+        // matching draws (restored for the next draw).
+        if constexpr (Debug::kEnabled)
+        {
+            struct ConstOverride { std::string shader; uint32_t reg, component; float value; };
+            static std::vector<ConstOverride> s_overrides;
+            static uint32_t s_lastRead = ~0u;
+            auto& s_restoreBlocks = g_psConstRestoreBlocks;
+            if (g_frameIndex / 30 != s_lastRead)
+            {
+                s_lastRead = g_frameIndex / 30;
+                s_overrides.clear();
+                if (FILE* f = fopen(Debug::Live("ps_const").c_str(), "r"))
+                {
+                    char name[128], comp;
+                    unsigned reg;
+                    float value;
+                    while (fscanf(f, "%127s c%u.%c=%f", name, &reg, &comp, &value) == 4)
+                    {
+                        const char* comps = "xyzw";
+                        if (const char* c = strchr(comps, comp); c != nullptr && reg < 256)
+                            s_overrides.push_back({ name, reg, uint32_t(c - comps), value });
+                    }
+                    fclose(f);
+                }
+            }
+            if (!s_overrides.empty() && ps != nullptr && ps->shaderCacheEntry != nullptr)
+            {
+                for (const auto& o : s_overrides)
+                {
+                    if (strstr(ps->shaderCacheEntry->filename, o.shader.c_str()) == nullptr)
+                        continue;
+                    uint32_t bits;
+                    memcpy(&bits, &o.value, 4);
+                    g_device->pixelShaderFloatConstants[o.reg * 4 + o.component] = ByteSwap(bits);
+                    dirtyConstants.pixel |= 1ull << (o.reg / 4);
+                    s_restoreBlocks.push_back(o.reg / 4);
                 }
             }
         }
