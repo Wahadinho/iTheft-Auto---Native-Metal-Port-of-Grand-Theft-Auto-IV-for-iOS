@@ -182,7 +182,7 @@ index e54c999..802802c 100644
  {
      Texture2D<float4> texture = g_Texture2DDescriptorHeap[resourceDescriptorIndex];
 diff --git a/XenosRecomp/shader_recompiler.cpp b/XenosRecomp/shader_recompiler.cpp
-index 777050a..691e131 100644
+index 777050a..5c53ba2 100644
 --- a/XenosRecomp/shader_recompiler.cpp
 +++ b/XenosRecomp/shader_recompiler.cpp
 @@ -17,7 +17,7 @@ static constexpr const char* USAGE_TYPES[] =
@@ -442,7 +442,76 @@ index 777050a..691e131 100644
      if (isPixelShader)
      {
  #ifdef UNLEASHED_RECOMP
-@@ -2224,6 +2311,23 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+@@ -2044,7 +2131,7 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+                 address = cfInstr.condExec.address;
+                 count = cfInstr.condExec.count;
+                 sequence = cfInstr.condExec.sequence;
+-                shouldReturn = (cfInstr.opcode == ControlFlowOpcode::CondExecEnd || cfInstr.opcode == ControlFlowOpcode::CondExecEnd);
++                shouldReturn = (cfInstr.opcode == ControlFlowOpcode::CondExecEnd || cfInstr.opcode == ControlFlowOpcode::CondExecPredCleanEnd);
+                 break;
+ 
+             case ControlFlowOpcode::CondExecPred:
+@@ -2134,6 +2221,45 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+             }
+             }
+ 
++            // Conditional clauses run only when their bool constant (cexec bN / !bN) or the
++            // predicate (cexec p0 / !p0) matches; the "end" still ends the shader either way.
++            std::string clauseCondition;
++            switch (cfInstr.opcode)
++            {
++            case ControlFlowOpcode::CondExec:
++            case ControlFlowOpcode::CondExecEnd:
++            case ControlFlowOpcode::CondExecPredClean:
++            case ControlFlowOpcode::CondExecPredCleanEnd:
++            {
++                const uint32_t boolAddress = cfInstr.condExec.boolAddress;
++                std::string boolMask;
++                auto findResult = boolConstants.find(boolAddress);
++                if (findResult != boolConstants.end())
++                    boolMask = findResult->second;
++                else if (boolAddress < 16)
++                    boolMask = fmt::format("(1 << {})", boolAddress + (isPixelShader ? 16 : 0));
++                if (boolMask.empty())
++                    clauseCondition = cfInstr.condExec.condition ? "false" : "true"; // unreadable bool: assume false
++                else
++                    clauseCondition = fmt::format("(g_Booleans & {}) {}= 0", boolMask, cfInstr.condExec.condition ? "!" : "=");
++                break;
++            }
++            case ControlFlowOpcode::CondExecPred:
++            case ControlFlowOpcode::CondExecPredEnd:
++                clauseCondition = cfInstr.condExecPred.condition ? "p0" : "!p0";
++                break;
++            default:
++                break;
++            }
++            if (!clauseCondition.empty() && count != 0)
++            {
++                indent();
++                println("if ({})", clauseCondition);
++                indent();
++                out += "{\n";
++                ++indentation;
++            }
++
+             auto instructionCode = code + address * 3;
+             
+             for (uint32_t i = 0; i < count; i++)
+@@ -2207,6 +2333,13 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+                 instructionCode += 3;
+             }
+ 
++            if (!clauseCondition.empty() && count != 0)
++            {
++                --indentation;
++                indent();
++                out += "}\n";
++            }
++
+             if (shouldReturn)
+             {
+                 if (isPixelShader)
+@@ -2224,6 +2357,23 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
                      indent();
                      out += "}\n";
  

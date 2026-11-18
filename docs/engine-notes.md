@@ -572,25 +572,23 @@ Captures from the laptop (all glitches reproduce there; Turnip set aside).
     side of the screen) therefore fades the whole decal, whatever its screen position. Normals
     are fetched natively as R10G10B10A2_SNORM (same bit layout as the console). The draw that is
     not issued at all is probably the CPU-side equivalent (decals skipped below some facing).
-  - **But the console does not fade it:** Xbox 360 footage of the safehouse stairwell wall
-    (`test/game-footage/graffiti-wall-*.png`, not committed) shows the graffiti and marker writing
-    fully opaque with the wall almost parallel to the view axis, where ours is faded and soft.
-    Checked and matching the console, so the difference is not there:
-    - normals: `XENOS_TRACE_VERTICES` dump, decoded 2_10_10_10 normals agree with the triangle
-      geometry (mean |cos| 0.96; the reversed component order gives 0.39); fetch word 1 0x40071E42
-      is signed, normalized, exp_adjust 0, swizzle .zxy as translated;
-    - matrix: gWorldView (c4-c7) is the current camera (gWorldViewProj's w column is -its z
-      column);
-    - linkage: VS COLOR0 -> PS r2 (interpolator entries are in register order in every shader);
-    - output: RB_COLORCONTROL 0x87000005 (no alpha test, no alpha-to-mask), SRC_ALPHA blend;
-    - filtering: the host forces 16x anisotropy on trilinear samplers (texture word 3 asks for
-      none).
-    - XenosRecomp writes a vector result before evaluating the same instruction's scalar op (the
-      hardware reads both sources first); 68 such overlaps in all shaders, nearly all the
-      `-|x| > 0` zero idiom, none here.
-  - Left: the game may pick another `gta_decal_dirt` technique on the console (VS 0 is a forward
-    variant and VS 2 an unlit one, neither fades); that choice is CPU code. Or the footage comes
-    from another game version.
+  - **Fixed (2026-11-18): XenosRecomp ignored conditional exec clauses.** Xenia's disassembly of
+    the same shader shows the fade under `cexec !b1`, and b1 is `globalDeferredAlphaEnable`, which
+    the game sets (bools 00000002), so on the console the fade never runs and the graffiti stays
+    opaque (confirmed against Xenia and console footage). XenosRecomp translated CondExec,
+    CondExecPred and CondExecPredClean (and their End forms) as plain Exec, without the bool or
+    predicate test; CondExecPredCleanEnd also did not end the shader. Clauses are now wrapped in
+    `if ((g_Booleans & <bool>) ==/!= 0)` or `if ([!]p0)`. Up to 482 of 1370 shaders contain such
+    clauses (deferred lighting, vehicles, peds, particles, post-processing), so any glitch tied to
+    game boolean switches may have changed with it. More graffiti and road markings now show.
+  - Checked on the way (matched the console): 2_10_10_10 normals against triangle geometry
+    (`XENOS_TRACE_VERTICES`), gWorldView, VS/PS interpolator linkage, RB_COLORCONTROL, texture
+    anisotropy. XenosRecomp also writes a vector result before the same instruction's scalar op
+    reads its sources (68 overlaps, all harmless `-|x| > 0` zero idioms).
+  - Xenia as a reference: Xenia Canary runs the original code; its `dump_shaders` output
+    (disassembly with co-issued ops) and one-frame GPU traces (`trace_gpu_prefix`, GPU > Trace
+    Frame) are set up in `~/.local/share/Xenia/xenia-canary.config.toml` to write to
+    `~/.local/share/reliberty/debug/xenia/`.
 
 - **Camera-movement "mode switch" at night (SGTA401, `pan-out` replay):** traced frames still,
   slow, medium and fast turning have the same pass structure (41 resolves, the same final pass
