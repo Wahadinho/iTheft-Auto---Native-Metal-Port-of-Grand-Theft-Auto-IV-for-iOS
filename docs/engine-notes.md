@@ -572,6 +572,25 @@ Captures from the laptop (all glitches reproduce there; Turnip set aside).
     side of the screen) therefore fades the whole decal, whatever its screen position. Normals
     are fetched natively as R10G10B10A2_SNORM (same bit layout as the console). The draw that is
     not issued at all is probably the CPU-side equivalent (decals skipped below some facing).
+  - **But the console does not fade it:** Xbox 360 footage of the safehouse stairwell wall
+    (`test/game-footage/graffiti-wall-*.png`, not committed) shows the graffiti and marker writing
+    fully opaque with the wall almost parallel to the view axis, where ours is faded and soft.
+    Checked and matching the console, so the difference is not there:
+    - normals: `XENOS_TRACE_VERTICES` dump, decoded 2_10_10_10 normals agree with the triangle
+      geometry (mean |cos| 0.96; the reversed component order gives 0.39); fetch word 1 0x40071E42
+      is signed, normalized, exp_adjust 0, swizzle .zxy as translated;
+    - matrix: gWorldView (c4-c7) is the current camera (gWorldViewProj's w column is -its z
+      column);
+    - linkage: VS COLOR0 -> PS r2 (interpolator entries are in register order in every shader);
+    - output: RB_COLORCONTROL 0x87000005 (no alpha test, no alpha-to-mask), SRC_ALPHA blend;
+    - filtering: the host forces 16x anisotropy on trilinear samplers (texture word 3 asks for
+      none).
+    - XenosRecomp writes a vector result before evaluating the same instruction's scalar op (the
+      hardware reads both sources first); 68 such overlaps in all shaders, nearly all the
+      `-|x| > 0` zero idiom, none here.
+  - Left: the game may pick another `gta_decal_dirt` technique on the console (VS 0 is a forward
+    variant and VS 2 an unlit one, neither fades); that choice is CPU code. Or the footage comes
+    from another game version.
 
 - **Camera-movement "mode switch" at night (SGTA401, `pan-out` replay):** traced frames still,
   slow, medium and fast turning have the same pass structure (41 resolves, the same final pass

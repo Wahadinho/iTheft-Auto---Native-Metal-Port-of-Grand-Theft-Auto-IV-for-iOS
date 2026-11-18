@@ -17,6 +17,7 @@ XENOS_FRAME_SUMMARY = true
 | `XENOS_FRAME_SUMMARY` | one summary line per frame (sun draws, exposure, adaptation) |
 | `XENOS_TRACE_FRAMES=<n,...>` | full draw trace of these frame numbers |
 | `XENOS_TRACE_CONSTANTS=<name,...>` | traced frames (and captures) always log VS/PS float constants, by default for every draw as changes since the previous draw (`tools/trace_constants.py <log> <draw>` rebuilds a draw's full set); with names, only for draws whose shader file name contains one of these, each with all non-zero constants |
+| `XENOS_TRACE_VERTICES=<name>` | in traced frames, log every vertex (stream 0, guest words) and the indices of draws whose vertex shader name contains this |
 | `XENOS_DEBUG` | verbose Xenos bridge log |
 | `INPUT_RECORD=<file>` / `INPUT_REPLAY=<file>` | record / replay the gamepad, timed from gameplay start (see `test/replays`) |
 | `AUTOPRESS=<frames>`, `AUTOSTICK` | press A through the start screens / hold a stick |

@@ -1704,10 +1704,11 @@ namespace XenosBridge
                 for (uint32_t i = 0; i < 6; i++)
                     f[i] = Reg(SHADER_CONSTANT_FETCH + slot * 6 + i);
                 if ((f[0] & 3) == 2)
-                    LOGF_IMPL(Utility, "Xenos", "trace f{} draw {} tex {} 0x{:08X} {}x{} fmt {} dim {} mipmin {} mipmax {} mipaddr 0x{:08X} packed {} lodbias {} filter 0x{:X} expadj {} raw {:08X} {:08X} {:08X} {:08X} {:08X} {:08X}",
+                    LOGF_IMPL(Utility, "Xenos", "trace f{} draw {} tex {} 0x{:08X} {}x{} fmt {} dim {} mipmin {} mipmax {} mipaddr 0x{:08X} packed {} lodbias {} filter 0x{:X} expadj {} raw {:08X} {:08X} {:08X} {:08X} {:08X} {:08X} device sampler {:08X} {:08X}",
                         g_frameIndex, g_draws.load(), slot, f[1] & 0x1FFFF000, (f[2] & 0x1FFF) + 1, ((f[2] >> 13) & 0x1FFF) + 1, f[1] & 0x3F,
                         (f[5] >> 9) & 3, (f[4] >> 2) & 0xF, (f[4] >> 6) & 0xF, f[5] & 0x1FFFF000, (f[5] >> 11) & 1,
-                        int32_t(f[4] << 10) >> 22, (f[3] >> 19) & 0x3F, int32_t(f[3] << 13) >> 26, f[0], f[1], f[2], f[3], f[4], f[5]);
+                        int32_t(f[4] << 10) >> 22, (f[3] >> 19) & 0x3F, int32_t(f[3] << 13) >> 26, f[0], f[1], f[2], f[3], f[4], f[5],
+                        slot < 16 ? uint32_t(g_device->samplerStates[slot].data[0].get()) : 0u, slot < 16 ? uint32_t(g_device->samplerStates[slot].data[3].get()) : 0u);
             }
             GuestTexture* texture = GetTexture(slot);
             if (texture != s_bound[slot])
@@ -3694,6 +3695,31 @@ namespace XenosBridge
                     fmt::format(" (c{} stride {} addr 0x{:08X})", layout->streams[i].fetchConstant, layout->streams[i].stride,
                     Reg(SHADER_CONSTANT_FETCH + layout->streams[i].fetchConstant * 2) & 0x1FFFFFFC);
             LOGF_IMPL(Utility, "Xenos", "trace f{} draw {} layout{} streams{}", g_frameIndex, g_draws.load(), elements, streams);
+            // The first vertices of each stream as guest (big endian) 32-bit words, e.g. to check
+            // packed normals against the shader math offline.
+            for (uint32_t i = 0; i < layout->streamCount; i++)
+            {
+                if (layout->streams[i].fetchConstant == kConstantFetch)
+                    continue;
+                const uint32_t fetch0 = Reg(SHADER_CONSTANT_FETCH + layout->streams[i].fetchConstant * 2);
+                const uint32_t fetch1 = Reg(SHADER_CONSTANT_FETCH + layout->streams[i].fetchConstant * 2 + 1);
+                const uint32_t stride = layout->streams[i].stride, size = fetch1 & 0x03FFFFFC;
+                if (stride == 0 || stride > 256)
+                    continue;
+                const uint8_t* data = g_memory.base + GpuCP::GpuToGuest(fetch0 & 0x1FFFFFFC);
+                std::string text;
+                for (uint32_t v = 0; v < 3 && size_t(v + 1) * stride <= size; v++)
+                {
+                    text += fmt::format(" v{}:", v);
+                    for (uint32_t w = 0; w + 4 <= stride; w += 4)
+                    {
+                        uint32_t word;
+                        memcpy(&word, data + size_t(v) * stride + w, 4);
+                        text += fmt::format(" {:08X}", ByteSwap(word));
+                    }
+                }
+                LOGF_IMPL(Utility, "Xenos", "trace f{} draw {} stream {} vertices{}", g_frameIndex, g_draws.load(), i, text);
+            }
             // Skinned shadow casters: the vertex shader constants (bones from c64).
             if (vs != nullptr && vs->shaderCacheEntry != nullptr && strcmp(vs->shaderCacheEntry->filename, "shaders/shadowzdir/1.xsh") == 0)
             {
@@ -4401,13 +4427,57 @@ namespace XenosBridge
             }
             LOGF_IMPL(Utility, "Xenos", "trace f{} draw {} prim {} index {} verts{}", g_frameIndex, g_draws.load(), info.primitiveType,
                 info.indexAddress != 0 ? "yes" : "no", verts);
+
+            // RELIBERTY_XENOS_TRACE_VERTICES=<shader name part>: all vertices of stream 0 (guest
+            // big endian words) and the indices of matching traced draws, for offline geometry checks.
+            static const char* s_traceVertices = Debug::Get("XENOS_TRACE_VERTICES");
+            GuestShader* vertexTraceVs = s_traceVertices != nullptr ? GetShader(vsContainer, ResourceType::VertexShader) : nullptr;
+            if (vertexTraceVs != nullptr && vertexTraceVs->shaderCacheEntry != nullptr && strstr(vertexTraceVs->shaderCacheEntry->filename, s_traceVertices) &&
+                layout->streamCount > 0 && layout->streams[0].fetchConstant != kConstantFetch)
+            {
+                const uint32_t fetch0 = Reg(SHADER_CONSTANT_FETCH + layout->streams[0].fetchConstant * 2);
+                const uint32_t fetch1 = Reg(SHADER_CONSTANT_FETCH + layout->streams[0].fetchConstant * 2 + 1);
+                const uint32_t stride = layout->streams[0].stride, size = fetch1 & 0x03FFFFFC;
+                const uint8_t* data = g_memory.base + GpuCP::GpuToGuest(fetch0 & 0x1FFFFFFC);
+                for (uint32_t v = 0; stride != 0 && stride <= 256 && size_t(v + 1) * stride <= size && v < 65536; v++)
+                {
+                    std::string text;
+                    for (uint32_t w = 0; w + 4 <= stride; w += 4)
+                    {
+                        uint32_t word;
+                        memcpy(&word, data + size_t(v) * stride + w, 4);
+                        text += fmt::format(" {:08X}", ByteSwap(word));
+                    }
+                    LOGF_IMPL(Utility, "Xenos", "trace f{} draw {} vertex {}:{}", g_frameIndex, g_draws.load(), v, text);
+                }
+                if (info.indexAddress != 0 && info.count <= 0x40000)
+                {
+                    std::vector<uint32_t> indices(info.count);
+                    if (info.index32)
+                        CopyIndices(indices.data(), g_memory.base + GpuCP::GpuToGuest(info.indexAddress), info.count, info.indexEndian, true);
+                    else
+                    {
+                        std::vector<uint16_t> shorts(info.count);
+                        CopyIndices(shorts.data(), g_memory.base + GpuCP::GpuToGuest(info.indexAddress), info.count, info.indexEndian, false);
+                        for (uint32_t i = 0; i < info.count; i++)
+                            indices[i] = shorts[i];
+                    }
+                    for (uint32_t i = 0; i < info.count; i += 48)
+                    {
+                        std::string text;
+                        for (uint32_t k = i; k < std::min(info.count, i + 48); k++)
+                            text += fmt::format(" {}", indices[k]);
+                        LOGF_IMPL(Utility, "Xenos", "trace f{} draw {} indices {}:{}", g_frameIndex, g_draws.load(), i, text);
+                    }
+                }
+            }
         }
         if (TraceFrame())
             LOGF_IMPL(Utility, "Xenos", "trace f{} draw {} modecontrol 0x{:X} depthctl 0x{:08X} stencilrefmask 0x{:08X} back 0x{:08X} clip cntl 0x{:08X} vte 0x{:X} mode cntl 0x{:X} screen scissor {:08X} {:08X} vport {} {} {} {}", g_frameIndex, g_draws.load(), Reg(0x2208), Reg(RB_DEPTHCONTROL), Reg(RB_STENCILREFMASK), Reg(RB_STENCILREFMASK_BF), Reg(0x2204), Reg(PA_CL_VTE_CNTL), Reg(PA_SU_SC_MODE_CNTL),
                 Reg(0x200E), Reg(0x200F), RegF(PA_CL_VPORT_XSCALE), RegF(PA_CL_VPORT_XOFFSET), RegF(PA_CL_VPORT_YSCALE), RegF(PA_CL_VPORT_YOFFSET));
         if (TraceFrame())
-            LOGF_IMPL(Utility, "Xenos", "trace f{} draw {} vtxcntl 0x{:X} colormask 0x{:08X} blend 0x{:08X} 0x{:08X} 0x{:08X} 0x{:08X} rt1 0x{:08X} rt2 0x{:08X} rt3 0x{:08X}", g_frameIndex, g_draws.load(), Reg(PA_SU_VTX_CNTL),
-                Reg(RB_COLOR_MASK), Reg(RB_BLENDCONTROL0), Reg(0x2209), Reg(0x220A), Reg(0x220B), Reg(0x2003), Reg(0x2004), Reg(0x2005));
+            LOGF_IMPL(Utility, "Xenos", "trace f{} draw {} vtxcntl 0x{:X} colormask 0x{:08X} blend 0x{:08X} 0x{:08X} 0x{:08X} 0x{:08X} rt1 0x{:08X} rt2 0x{:08X} rt3 0x{:08X} colorcontrol 0x{:08X} alpharef {}", g_frameIndex, g_draws.load(), Reg(PA_SU_VTX_CNTL),
+                Reg(RB_COLOR_MASK), Reg(RB_BLENDCONTROL0), Reg(0x2209), Reg(0x220A), Reg(0x220B), Reg(0x2003), Reg(0x2004), Reg(0x2005), Reg(RB_COLORCONTROL), RegF(RB_ALPHA_REF));
         if (TraceFrame() && args.colorWriteEnable != 0 && (Reg(RB_COLOR_INFO) & 0xFFF) == (Reg(RB_DEPTH_INFO) & 0xFFF))
             LOGF_IMPL(Utility, "Xenos", "trace f{} draw writes color at the depth base 0x{:X} format {} pitch {} vs 0x{:08X} ps 0x{:08X}", g_frameIndex,
                 Reg(RB_COLOR_INFO) & 0xFFF, (Reg(RB_COLOR_INFO) >> 16) & 0xF, Reg(RB_SURFACE_INFO) & 0x3FFF, info.vertexShaderAddress, info.pixelShaderAddress);
