@@ -6,8 +6,10 @@
 #   BIN=<binary>       default: build/x64-dev/dist/reliberty
 #   REPLAY=<name|file> input recording from test/replays (e.g. walk-out2)
 #   PRESHOT="cmd"      run before the final screenshot (e.g. test/desktop/shot.sh extra shots)
+#   PROFILE=<dir>      profile to copy (save/ and profile_settings.bin), default test/profile;
+#                      e.g. PROFILE=~/.local/share/reliberty to start from your own latest save
 #
-# The game runs in build/run-x64/ (portable mode) with a copy of test/profile, so your own
+# The game runs in build/run-x64/ (portable mode) with a copy of the profile, so your own
 # configuration and saves are never touched. The log goes to build/run-x64/reliberty.log, debug
 # triggers and outputs to build/run-x64/live (RELIBERTY_LIVE_DIR).
 set -u
@@ -25,7 +27,8 @@ pkill -9 -x reliberty 2>/dev/null; pkill -f 'kwin_wayland --virtual.*reliberty-t
 mkdir -p "$RUN"
 cp "$BIN" "$RUN/reliberty"
 touch "$RUN/portable.txt"
-rm -rf "$RUN/save" && cp -r "$ROOT/test/profile/." "$RUN/"
+PROFILE="${PROFILE:-$ROOT/test/profile}"
+rm -rf "$RUN/save" && cp -r "$PROFILE/save" "$RUN/save" && cp "$PROFILE/profile_settings.bin" "$RUN/"
 export RELIBERTY_LIVE_DIR="$RUN/live"
 rm -rf "$RELIBERTY_LIVE_DIR" && mkdir -p "$RELIBERTY_LIVE_DIR"
 
