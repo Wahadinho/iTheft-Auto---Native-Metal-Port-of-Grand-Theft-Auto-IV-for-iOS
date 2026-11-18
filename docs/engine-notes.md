@@ -536,3 +536,26 @@ frames" glitch here is most likely the same thing.
 `test/device/mesa/` builds Mesa main for the device with `TU_FLUSH_MASK=<hex>` (ORed into every
 flush) for this bisection. The kernel's GPU crash dumps (`/sys/class/devcoredump`) would show the
 faulting command stream with `crashdec`, but reading them needs root on the device.
+
+## User capture review (2026-11-18)
+
+Captures from the laptop (all glitches reproduce there; Turnip set aside).
+
+- **Shadow shapes that change with the camera** (utility pole on the Firefly boardwalk, the
+  crossarm part of the shadow looks different from each angle and "repaints" while turning):
+  - The caster side is stable: in the four captures the pole and crossarm look the same in the
+    shadow map, and the sector stencil is clean (only the last sector 0x7F).
+  - Ruled out: constants read from memory changing before the frame ends (0 in every traced
+    frame); the shadow map resolve order (depth resolve -> shadowsmartblit/10 -> colour resolve to
+    the same address -> deferred_lighting/21 samples the latest); `rage_billboard_nobump/1`
+    shadow imposters (CPU-built quads face the sun: quad normal == shadow view axis c14, the 8
+    imposterDir constants are fixed).
+  - In the shadow pass the game sets the view constants (c12-15) to the sun camera.
+  - The receiver (deferred_lighting/21) takes 4 binary taps with a screen-space rotated kernel,
+    so edges dither with screen position.
+  - `walk-rot4` bursts (lattice shadows of the el-train) show no jumps. Still needs a repro at
+    the user's spot.
+- **Wall graffiti disappearing at a slightly different angle:** the graffiti is its own
+  `gta_decal_dirt` draw (512x512 texture 0x10398000); in the "invisible" capture the game does not
+  issue it at all. No occlusion queries are used, so it is the game's CPU-side visibility culling;
+  a recompiled VMX/FPU difference in that math is the main suspect.

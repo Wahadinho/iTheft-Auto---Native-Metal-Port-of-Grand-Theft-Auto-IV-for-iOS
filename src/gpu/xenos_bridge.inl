@@ -3460,6 +3460,54 @@ namespace XenosBridge
             LOGF_IMPL(Utility, "Xenos", "trace f{} draw {} shaders vs {} ps {} bools {:08X} {:08X}", g_frameIndex, g_draws.load(),
                 vs && vs->shaderCacheEntry ? vs->shaderCacheEntry->filename : "?",
                 tracePs && tracePs->shaderCacheEntry ? tracePs->shaderCacheEntry->filename : "?", Reg(SHADER_CONSTANT_BOOL), Reg(SHADER_CONSTANT_BOOL + 4));
+
+            // RELIBERTY_XENOS_TRACE_CONSTANTS=<substring>[,...]: also print the non-zero float constants
+            // (VS c0-255, PS c0-255) of traced draws whose vs or ps file name contains one of them.
+            static const std::vector<std::string> s_constantPatterns = []
+            {
+                std::vector<std::string> patterns;
+                if (const char* v = Debug::Get("XENOS_TRACE_CONSTANTS"))
+                {
+                    std::string text(v);
+                    for (size_t start = 0; start <= text.size();)
+                    {
+                        const size_t end = std::min(text.find(',', start), text.size());
+                        if (end > start)
+                            patterns.push_back(text.substr(start, end - start));
+                        start = end + 1;
+                    }
+                }
+                return patterns;
+            }();
+            auto matches = [&](GuestShader* shader)
+            {
+                if (shader == nullptr || shader->shaderCacheEntry == nullptr)
+                    return false;
+                const std::string_view name = shader->shaderCacheEntry->filename;
+                for (const auto& pattern : s_constantPatterns)
+                    if (name.find(pattern) != std::string_view::npos)
+                        return true;
+                return false;
+            };
+            if (!s_constantPatterns.empty() && (matches(vs) || matches(tracePs)))
+            {
+                const auto* aluRaw = reinterpret_cast<const uint32_t*>(g_memory.base + 0x7FC80000 + SHADER_CONSTANT_ALU * 4);
+                float alu[0x800];
+                for (uint32_t i = 0; i < 0x800; i++)
+                    alu[i] = std::bit_cast<float>(ByteSwap(aluRaw[i]));
+                for (uint32_t stage = 0; stage < 2; stage++)
+                {
+                    std::string line;
+                    for (uint32_t c = 0; c < 256; c++)
+                    {
+                        const float* v = alu + stage * 0x400 + c * 4;
+                        if (v[0] == 0.0f && v[1] == 0.0f && v[2] == 0.0f && v[3] == 0.0f)
+                            continue;
+                        line += fmt::format(" c{}=({:.5g} {:.5g} {:.5g} {:.5g})", c, v[0], v[1], v[2], v[3]);
+                    }
+                    LOGF_IMPL(Utility, "Xenos", "trace f{} draw {} {} constants:{}", g_frameIndex, g_draws.load(), stage == 0 ? "vs" : "ps", line);
+                }
+            }
         }
         if (depthOnly)
         {

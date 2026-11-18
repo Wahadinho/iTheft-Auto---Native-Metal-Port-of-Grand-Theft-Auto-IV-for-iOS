@@ -16,6 +16,7 @@ XENOS_FRAME_SUMMARY = true
 |---|---|
 | `XENOS_FRAME_SUMMARY` | one summary line per frame (sun draws, exposure, adaptation) |
 | `XENOS_TRACE_FRAMES=<n,...>` | full draw trace of these frame numbers |
+| `XENOS_TRACE_CONSTANTS=<name,...>` | in traced frames, also print the non-zero VS/PS float constants of draws whose shader file name contains one of these |
 | `XENOS_DEBUG` | verbose Xenos bridge log |
 | `INPUT_RECORD=<file>` / `INPUT_REPLAY=<file>` | record / replay the gamepad, timed from gameplay start (see `test/replays`) |
 | `AUTOPRESS=<frames>`, `AUTOSTICK` | press A through the start screens / hold a stick |
