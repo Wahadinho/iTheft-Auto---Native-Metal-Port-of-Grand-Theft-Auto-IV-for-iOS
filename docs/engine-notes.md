@@ -566,12 +566,23 @@ Captures from the laptop (all glitches reproduce there; Turnip set aside).
     fctiwz saturation. Differences left: vmaxfp/vminfp return the second operand for NaN and may
     give -0 for (+0, -0); vmaddfp is not fused (one extra rounding). vcmpgtub. has no CR6 update,
     but the game never uses the record form.
-  - The user also noticed the graffiti fades with view angle (almost gone at 90 degrees); a decal
-    culled at grazing angles may be the game's intent. Needs a console reference.
+  - **The fade is the game's own:** `gta_decal_dirt/4` (VS) replaces the vertex alpha with
+    `|N . camera forward|` (the normal's view-space z, `gWorldView` column z), and `/11` (PS)
+    multiplies it into the alpha. A wall running along the view direction (close, filling one
+    side of the screen) therefore fades the whole decal, whatever its screen position. Normals
+    are fetched natively as R10G10B10A2_SNORM (same bit layout as the console). The draw that is
+    not issued at all is probably the CPU-side equivalent (decals skipped below some facing).
+
 - **Camera-movement "mode switch" at night (SGTA401, `pan-out` replay):** traced frames still,
   slow, medium and fast turning have the same pass structure (41 resolves, the same final pass
   rage_postfx/12, motion blur /13 only at the highest speed); only scene content differs. Nothing
   switches in the GPU work, so this waits for the user's retest after the ExposureScale fix.
+  - The user's retest (moving, still, moving, still: 20261118-202401..202434): moving frames use
+    rage_postfx/13, still ones /12. Every tone map input (Exposure c208, ToneMapParams c212 vs
+    c217, deSatContrastGamma, ColorCorrect, ColorShift) is identical, and both shaders apply the
+    same tone map (bloom scaled by Exposure, thresholded, x0.25). Mean brightness matches; only
+    the highlights drop (p99 166-197 vs 193-212) from the blur. The remaining switch is the game's
+    directional motion blur turning on and off (gDirectionalMotionBlurLength, c212 in /13).
 
 ## Pause menu exit and archive overlay (2026-11-18)
 
