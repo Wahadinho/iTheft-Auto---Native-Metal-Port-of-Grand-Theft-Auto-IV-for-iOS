@@ -17,6 +17,10 @@ BIN="${BIN:-$ROOT/build/x64-dev/dist/reliberty}"
 RUN="$ROOT/build/run-x64"
 LOG="$RUN/reliberty.log"
 
+if pgrep -x reliberty >/dev/null && [ "${FORCE:-0}" != 1 ]; then
+    echo "reliberty is already running (yours?); not touching it. FORCE=1 stops it." >&2
+    exit 1
+fi
 pkill -9 -x reliberty 2>/dev/null; pkill -f 'kwin_wayland --virtual.*reliberty-test' 2>/dev/null; sleep 0.5
 mkdir -p "$RUN"
 cp "$BIN" "$RUN/reliberty"
