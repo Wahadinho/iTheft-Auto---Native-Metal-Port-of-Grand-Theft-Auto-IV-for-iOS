@@ -716,3 +716,26 @@ guest resolution, like Xenia's draw resolution scale.
   of its 2x2 texels, the tone map divided by 0 and the scene went black.
 - Checked at 2x (headless): night street (luminance chain equal to 1x: adapted 17.23), interiors,
   HUD; signs and wires are sharp. Memory: square 1280x1280 surfaces become 2560x2560.
+
+## Reflections missing until the camera moves (open, 2026-11-19)
+
+User report (SGTA401 and daytime too): car paint and road reflections are flat in reliberty and
+appear only while the camera moves (or flicker on small motions, ~1.2 s period in
+`test/game-footage/2026-11-19 03-21-31.mp4`); in Xenia cars and roads are always reflective
+(`car-reflections-still-xenia.png`). Checked so far, all equal between moving and still frames
+(user captures 20261118-2024xx/2207xx/2209xx):
+- the reflection paraboloid (0x19471000) and its 3 mips are resolved every frame in both, and the
+  dumped maps match (means 235/239, 208/208);
+- the reflection pass `deferred_lighting/0`+`/23` (stencil ref 1 mask 1) and `/27`, their state and
+  slot 6 binding (the paraboloid, mips 0-3) are identical; boolean constants are identical except
+  the final pass (`rage_postfx/12` still, `/13` moving);
+- `/12`'s depth of field is not it: zeroing dofBlur (c211.y/.z via `ps_const`, one override per
+  line) changed 1.6% of pixels vs 1.3% screenshot noise;
+- `/23` translates like Xenia's disassembly (dumped by Xenia, matched by microcode): predicated
+  clauses, both paraboloid halves, register-LOD fetch; no vector/scalar ordering hazard.
+- Car paint (`gta_vehicle_paint*/11`, G-buffer pass) samples only slots 0-2; the depth-as-8888
+  texture seen in its slot 6 in moving frames is a leftover binding it does not use.
+Next: the same moment in both (a Xenia trace and a reliberty capture at a reflective car, still)
+and compare the G-buffer channels the reflection pass reads (gb1/gb2 at the car) and the pass
+output. Headless repro is blocked by replay timing: walk-out replays desync with load time
+(Niko stops inside); a replay timed from "gameplay started" plus a position check would fix it.
