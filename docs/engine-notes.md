@@ -693,3 +693,26 @@ fetch constant's filters (no instruction overrides: mag/min/mip "use fetch const
   HDR scene is within ~7% of Xenia's (R 1.03/B 1.17 vs 1.10/1.26) and the measured luminance
   4.14 vs 4.66 (slightly different camera). `RELIBERTY_XENOS_NO_COLOR_EXP_BIAS` restores the old
   behaviour.
+
+## Internal resolution scale (2026-11-19)
+
+`[Video] ResolutionScale` (1-4, read at startup) renders the emulated EDRAM at k times the
+guest resolution, like Xenia's draw resolution scale.
+
+- **Host images:** every surface, resolve texture and texture derived from resolves (cropped,
+  atlas, mipped, depth-as-color) is k times larger; `GuestBaseTexture::width/height` stay in guest
+  pixels for all guest-side logic, `scale` says how much larger the host image is. Textures from
+  guest memory are not scaled.
+- **Render thread:** draw viewports and scissors, resolve/clear rectangles, copy boxes and offsets,
+  the depth restore and color-to-depth passes, the present's content region and the screenshot and
+  luminance-probe readbacks all work in host pixels. The resolve shader needs no change: its 1:1
+  copy keeps positions and its 2x2 downsample still averages the right host texels.
+- **Pixel position:** shaders see `iPos * (1/k)` (`g_PixelPositionScale`, shared constants offset
+  400), so screen-space lookups (deferred lights reading the G-buffer at their own pixel) land on
+  the host texel of the same pixel. The first host row/column at k >= 2 folds through the face
+  sign's `abs()` (1-pixel edge).
+- **Half-pixel offset:** half a host pixel. Half a guest pixel shifted full-viewport passes by a
+  whole host pixel at 2x and left the first column/row uncovered: the 1x1 luminance pass filled one
+  of its 2x2 texels, the tone map divided by 0 and the scene went black.
+- Checked at 2x (headless): night street (luminance chain equal to 1x: adapted 17.23), interiors,
+  HUD; signs and wires are sharp. Memory: square 1280x1280 surfaces become 2560x2560.

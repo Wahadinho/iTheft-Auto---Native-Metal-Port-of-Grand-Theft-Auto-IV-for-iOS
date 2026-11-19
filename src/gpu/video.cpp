@@ -235,9 +235,12 @@ struct SharedConstants
     uint32_t vertexSamplerIndices[4]{};
     // RB_COLOR_INFO exponent bias per render target as a scale (g_ColorExpBias, offset 384).
     float colorExpBias[4]{ 1.0f, 1.0f, 1.0f, 1.0f };
+    // 1 / internal resolution scale (g_PixelPositionScale, offset 400).
+    float pixelPositionScale = 1.0f;
 };
 static_assert(offsetof(SharedConstants, vertexTexture2DIndices) == 320);
 static_assert(offsetof(SharedConstants, colorExpBias) == 384);
+static_assert(offsetof(SharedConstants, pixelPositionScale) == 400);
 
 // Depth bias values here are only used when the render device has 
 // dynamic depth bias capability enabled. Otherwise, they get unused
@@ -3363,8 +3366,9 @@ static void ProcExecuteCommandList(const RenderCommand& cmd)
             constants.viewportOffsetY = (int32_t(g_swapChain->getHeight()) - int32_t(Video::s_viewportHeight)) / 2;
             constants.viewportWidth = Video::s_viewportWidth;
             constants.viewportHeight = Video::s_viewportHeight;
-            constants.contentWidth = XenosBridge::g_presentSurface != nullptr ? int32_t(XenosBridge::g_presentWidth) : 0;
-            constants.contentHeight = XenosBridge::g_presentSurface != nullptr ? int32_t(XenosBridge::g_presentHeight) : 0;
+            // The frontbuffer region in host texels (EDRAM surfaces are rendered at the internal scale).
+            constants.contentWidth = XenosBridge::g_presentSurface != nullptr ? int32_t(XenosBridge::g_presentWidth * XenosBridge::g_presentSurface->scale) : 0;
+            constants.contentHeight = XenosBridge::g_presentSurface != nullptr ? int32_t(XenosBridge::g_presentHeight * XenosBridge::g_presentSurface->scale) : 0;
 
             auto &framebuffer = g_backBuffer->framebuffers[swapChainTexture];
             if (!framebuffer)

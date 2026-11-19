@@ -59,7 +59,8 @@ Settings worth knowing (`config.toml`):
 | `[Graphics] DisplayGammaRamp` | `true` | apply the gamma ramp the game programs for the TV, as on the console |
 | `[Graphics] DisplayGammaType` | `2` | the TV the game is told about: 1 sRGB, 2 BT.709 (HDTV), 3 power 2.22 |
 | `[Graphics] AdrenoGmemRendering` | `false` | let Turnip use tiled (GMEM) rendering; direct rendering is faster here |
-| `[Video] Fullscreen`, `VSync`, `FPS`, `ResolutionScale`, `Brightness` | | |
+| `[Video] ResolutionScale` | `1` | internal resolution: 1 = the 360's 1280x720, 2 = 2560x1440, up to 4 |
+| `[Video] Fullscreen`, `VSync`, `FPS`, `Brightness` | | |
 | `[Audio] MasterVolume`, `MusicVolume`, `EffectsVolume` | | |
 
 ## Testing
