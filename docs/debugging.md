@@ -78,6 +78,7 @@ too.
 | `framedump.request` (lines) | read back several things from one frame (see Frame dumps); `framedump.busy` exists until `framedump/` is written |
 | `capture` (touch) | dump the next frame's PM4 command stream to `frame.bin` |
 | `exposure_scale` (number) | live exposure override |
+| `resolution_scale` (number) | switch the internal resolution scale (1, 1.5, 2, 3) at the next frame, as Pause > Game > Graphics does |
 | `skip_shader` (patterns) | skip draws whose `vs\|ps` shader names contain one of the comma separated patterns |
 | `barrier_shader` (patterns, `*` = all) | global memory barrier before matching draws |
 | `pass_barrier` (bit mask) | global memory barrier after internal passes |
@@ -88,6 +89,15 @@ too.
 
 The test scripts in `test/` drive these over ssh on a device, so captures never need button
 presses (which change the game's camera).
+
+`screenshot` reads the game's frontbuffer, before presentation: black bars (`AspectRatio = Fit`)
+and the scaling to the window don't show in it.
+
+The pause menu can be driven by an input replay too (`test/replays/menu-graphics.txt` opens Pause >
+Game > Graphics and changes every row). Dev builds log `menu screen <a> -> <b>` on each screen
+change (Map 3, Display 8, Game 0, Graphics 1, outside the menu 9) and warn when the game itself
+writes one of the setting slots the Graphics rows borrow. Every screenshot stalls the game for a
+moment, so short replay presses can be missed while screenshots are taken.
 
 ## Frame dumps
 

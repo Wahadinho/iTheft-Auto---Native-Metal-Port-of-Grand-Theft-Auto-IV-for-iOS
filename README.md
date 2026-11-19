@@ -51,6 +51,10 @@ the binary keeps both beside it instead).
 To quit, use **Pause > Game > Exit to Linux** (reliberty adds it to the game's menu), close the window
 or send SIGTERM. Each exits cleanly: a save being written is allowed to finish first.
 
+**Pause > Game > Graphics** (also added to the game's menu) changes the display settings during
+play: display mode, render resolution, aspect ratio, VSync, frame limit and anisotropic filtering.
+Changes apply at once and are saved to `config.toml`.
+
 Settings worth knowing (`config.toml`):
 
 | Setting | Default | |
@@ -59,8 +63,11 @@ Settings worth knowing (`config.toml`):
 | `[Graphics] DisplayGammaRamp` | `true` | apply the gamma ramp the game programs for the TV, as on the console |
 | `[Graphics] DisplayGammaType` | `2` | the TV the game is told about: 1 sRGB, 2 BT.709 (HDTV), 3 power 2.22 |
 | `[Graphics] AdrenoGmemRendering` | `false` | let Turnip use tiled (GMEM) rendering; direct rendering is faster here |
-| `[Video] ResolutionScale` | `1` | internal resolution: 1 = the 360's 1280x720, 2 = 2560x1440, up to 4 |
-| `[Video] Fullscreen`, `VSync`, `FPS`, `Brightness` | | |
+| `[Video] ResolutionScale` | `1` | internal resolution: 1 = the 360's 1280x720, 1.5 = 1920x1080, 2 = 2560x1440, 3 = 3840x2160 |
+| `[Video] AspectRatio` | `Fit` | `Fit` keeps the game's 16:9 with black bars on other screen shapes, `Stretch` fills the window |
+| `[Video] SmoothScaling` | `true` | bilinear scaling of the image to the window (nearest when `false`; 1:1 is always exact) |
+| `[Video] AnisotropicFiltering` | `16` | 0 = the filtering the game asks for, else 2-16 |
+| `[Video] Fullscreen`, `VSync`, `FPS`, `Brightness` | | `FPS` 241 = no limit |
 | `[Audio] MasterVolume`, `MusicVolume`, `EffectsVolume` | | |
 
 ## Testing

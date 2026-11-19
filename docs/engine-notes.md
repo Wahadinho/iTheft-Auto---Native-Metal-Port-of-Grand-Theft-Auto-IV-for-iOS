@@ -617,12 +617,13 @@ Captures from the laptop (all glitches reproduce there; Turnip set aside).
   - The table of contents is re-encrypted (AES-256-ECB x16), and the reported file size includes
     the appended data. Appending all five .gxt files (+15 MB) made the game fail at startup.
 - **Why a menu jump and not a quit action.**
-  - The action table (`0x820A8B2C`, name/value pairs) has `MENUOPT_QUIT` = 21, but the console
-    build ignores it.
-  - So the option is `MENUOPT_JUMP_NEXT_MENU` to `SCR_NETWORK_GAME`, a screen single player
-    never shows. `XamInputGetState` watches the current screen index (`0x82BEC844`, the order of
-    `<menu>`/`<menu360>` in the XML: Game 0, network Game 1, Brief 2, Map 3, ...) and exits on a
-    0 -> 1 switch. In multiplayer the network Game tab is reached from Display, not from Game.
+  - The action table (`0x820A8B28`, {name, value} pairs) has `MENUOPT_QUIT` = 20, but the
+    console build ignores it.
+  - So the option is `MENUOPT_JUMP_NEXT_MENU` to a screen single player never shows (first
+    `SCR_NETWORK_GAME`, since 2026-11-19 `SCR_PLAYERSETTINGS_MALE_ZOMBIE`, see below).
+    `XamInputGetState` watches the current screen (`0x82BEC844`, the SCR_* enum value, which is
+    also the order of `<menu>`/`<menu360>` in the XML: Game 0, network Game 1, Brief 2, Map 3, ...;
+    the screen name table is at `0x820A84A8`) and exits on the switch from Game to that screen.
   - Menu internals seen on the way: screens at `0x82142B00` (24 bytes, +16 options, +20 count);
     options are 22 bytes with the action as the first byte.
 - **Clean exits.** `XamLoaderTerminateTitle`, `XamLoaderLaunchTitle` and `HalReturnToFirmware`
@@ -630,6 +631,44 @@ Captures from the laptop (all glitches reproduce there; Turnip set aside).
 - **Tools.** `xex_tool image <default.xex> <out>` dumps the loaded image (base 0x82000000) for
   string and table searches. `RELIBERTY_FUNC_TRACE=0x1000` with a replay found the menu code
   (basic-block hits after A presses).
+
+## Pause > Game > Graphics and live resolution scale (2026-11-19)
+
+- **The rows.** `user/game_menu_settings.cpp`: display mode, render resolution (1280x720,
+  1920x1080, 2560x1440, 3840x2160), aspect ratio (Keep 16:9 / Stretch), VSync, frame limit
+  (30/60/120/off) and anisotropic filtering (off, 2x-16x). Applied at once, saved to config.toml.
+- **How a row works.** `MENUOPT_ADJUST label=<GXT> value=PREF_<name> scaler=<count>
+  displayValue=<value list>`: left/right steps `prefs[id]` (int32 BE `prefs[125]` at
+  `0x82BEC638`) through 0..count-1. The setting name must exist in the game's table
+  (`0x820A8740`); value lists in `<sMenuDisplayValue>`, our own under the spare names
+  `MENU_DISPLAY_EXTRA_0..`. Each row borrows a slot single player never uses: outside the screen
+  the host keeps the slot at the current setting, on the screen a changed slot is the player's
+  choice.
+  - Not every unreferenced slot is free. `PREF_MUSIC_VOLUME_IN_MP` (24) is written all the time
+    (computed index), `PREF_HDR` (62) after loading; every slot is reset once when the profile
+    loads. Used: 22, 26, 28, 39, 40, 65. Dev builds warn when the game writes one.
+- **Why under Game and not Display.**
+  - The Display list does not scroll: 14 rows fit and it has 12, so six more rows hid the last
+    ones (and "Defaults") below the panel.
+  - Display ignores jump options: A on any row of it opens the "reset Display Settings" dialog.
+  - Jumps from Game work. `SCR_BASIC` (empty, 9) is also the value of the current screen outside
+    the menu, and the game won't jump to it. The multiplayer player settings screens draw
+    nothing in single player (black, B does nothing). The multiplayer Game screen
+    (`SCR_NETWORK_GAME`, 1) draws like the Game tab, so it holds the rows (its rows and title
+    replaced) and Exit moved to `SCR_PLAYERSETTINGS_MALE_ZOMBIE`, which is never drawn.
+  - A jump keeps the cursor's row, so "Graphics" is the first Game row (the screen opens on its
+    first row). B from the screen returns to the tab bar on Map, not Game (the game finds no
+    single player tab for screen 1).
+- **Live resolution scale.** `Video::RequestResolutionScale` (also `<debug dir>/resolution_scale`):
+  after Present the command processor takes every scale-dependent object (EDRAM surfaces, resolve
+  textures, cropped/atlas/mipped/depth-as-color copies) out of its caches and switches the scale;
+  the render thread drops its references and the pointer-keyed framebuffer caches and hands the
+  objects to the frame's temporary resources, released after the frame's fence.
+  - `Video::WaitForGPU` must not be used there: it begins and ends command list 0, which may be
+    the one being recorded (its commands lost, the pipeline layout reset: crash in
+    `setGraphicsPushConstants` on about half of the switches).
+- **Anisotropic filtering** applies when a sampler state is set; a change replays the last
+  sampler state of every slot at the next command list.
 
 ## Glossy ground while moving (2026-11-18)
 
