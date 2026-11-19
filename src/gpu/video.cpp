@@ -1784,7 +1784,10 @@ static void CheckSwapChain()
     }
 
     if (g_needsResize)
+    {
         Video::ComputeViewportDimensions();
+        g_needsResize = false; // was never cleared: the viewport was recomputed every frame
+    }
 
     g_backBuffer->width = Video::s_viewportWidth;
     g_backBuffer->height = Video::s_viewportHeight;
@@ -3467,7 +3470,7 @@ void Video::ComputeViewportDimensions()
 
     switch (Config::AspectRatio)
     {
-        case EAspectRatio::Original:
+        case EAspectRatio::Fit:
         {
             if (aspectRatio > WIDE_ASPECT_RATIO)
             {

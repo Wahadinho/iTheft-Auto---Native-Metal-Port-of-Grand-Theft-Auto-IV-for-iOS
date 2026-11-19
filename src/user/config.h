@@ -62,10 +62,12 @@ enum class EWindowState : uint32_t
     Maximised
 };
 
+// Presentation of the game's 16:9 image. Fit keeps its proportions (black bars when the window's
+// shape differs); Stretch fills the window. Old configs' "Auto"/"Original" read as the default.
 enum class EAspectRatio : uint32_t
 {
-    Auto,
-    Original
+    Fit,
+    Stretch
 };
 
 enum class ETripleBuffering : uint32_t

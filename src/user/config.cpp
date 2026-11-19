@@ -298,8 +298,8 @@ CONFIG_DEFINE_ENUM_TEMPLATE(EWindowState)
 
 CONFIG_DEFINE_ENUM_TEMPLATE(EAspectRatio)
 {
-    { "Auto",     EAspectRatio::Auto },
-    { "Original", EAspectRatio::Original }
+    { "Fit",     EAspectRatio::Fit },
+    { "Stretch", EAspectRatio::Stretch }
 };
 
 CONFIG_DEFINE_ENUM_TEMPLATE(ETripleBuffering)
