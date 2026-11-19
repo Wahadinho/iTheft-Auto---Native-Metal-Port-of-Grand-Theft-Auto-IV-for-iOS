@@ -250,6 +250,9 @@ static GuestSurface* g_renderTarget;
 static GuestSurface* g_extraRenderTargets[3];
 static GuestSurface* g_depthStencil;
 static RenderFramebuffer* g_framebuffer;
+// MRT framebuffers keyed by their attachments' texture pointers (cleared when render targets are
+// recreated for a new resolution scale, see XenosBridge::ProcRescale).
+static std::unordered_map<uint64_t, std::unique_ptr<RenderFramebuffer>> g_mrtFramebuffers;
 static uint32_t g_renderFrameIndex = 0; // render thread frame count (debug logging)
 // RELIBERTY_GPU_PROFILE_FRAME=<n>: GPU timestamps at every framebuffer change of render frame n,
 // logged per pass once the frame finished on the GPU.
@@ -964,6 +967,7 @@ enum class RenderCommandType
     XenosCopyRegion,
     XenosUploadBuffer,
     XenosReleaseBuffer,
+    XenosRescale,
 };
 
 struct RenderCommand
@@ -1162,6 +1166,7 @@ namespace XenosBridge
     static void ProcCopyRegion(const RenderCommand& cmd);
     static void ProcUploadBuffer(const RenderCommand& cmd);
     static void ProcReleaseBuffer(const RenderCommand& cmd);
+    static void ProcRescale(const RenderCommand& cmd);
     static void PassBarrier(uint32_t bit);
     static GuestSurface* g_presentSurface;
     static uint32_t g_presentWidth, g_presentHeight;
@@ -4170,8 +4175,7 @@ static void SetFramebufferImpl(GuestSurface* renderTarget, GuestSurface* depthSt
 
         if (renderTarget != nullptr && g_extraRenderTargets[0] != nullptr)
         {
-            // Multiple render targets: framebuffers cached by their attachments.
-            static std::unordered_map<uint64_t, std::unique_ptr<RenderFramebuffer>> s_mrtFramebuffers;
+            // Multiple render targets: framebuffers cached by their attachments (g_mrtFramebuffers).
             const RenderTexture* attachments[4] = { renderTarget->texture };
             uint32_t count = 1;
             while (count < 4 && g_extraRenderTargets[count - 1] != nullptr)
@@ -4181,7 +4185,7 @@ static void SetFramebufferImpl(GuestSurface* renderTarget, GuestSurface* depthSt
             }
             const RenderTexture* keyData[5] = { attachments[0], attachments[1], attachments[2], attachments[3],
                 depthStencil != nullptr ? depthStencil->texture : nullptr };
-            auto& framebuffer = s_mrtFramebuffers[XXH3_64bits(keyData, sizeof(keyData))];
+            auto& framebuffer = g_mrtFramebuffers[XXH3_64bits(keyData, sizeof(keyData))];
             if (framebuffer == nullptr)
             {
                 RenderFramebufferDesc desc;
@@ -6158,6 +6162,7 @@ static std::thread g_renderThread([]
                 case RenderCommandType::XenosCopyRegion:                   XenosBridge::ProcCopyRegion(cmd); XenosBridge::PassBarrier(64); break;
                 case RenderCommandType::XenosUploadBuffer:                 XenosBridge::ProcUploadBuffer(cmd); break;
                 case RenderCommandType::XenosReleaseBuffer:                XenosBridge::ProcReleaseBuffer(cmd); break;
+                case RenderCommandType::XenosRescale:                      XenosBridge::ProcRescale(cmd); break;
                 case RenderCommandType::SetVertexDeclaration:              ProcSetVertexDeclaration(cmd); break;
                 case RenderCommandType::SetVertexShader:                   ProcSetVertexShader(cmd); break;
                 case RenderCommandType::SetStreamSource:                   ProcSetStreamSource(cmd); break;

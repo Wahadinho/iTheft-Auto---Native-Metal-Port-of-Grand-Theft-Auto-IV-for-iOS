@@ -1189,6 +1189,7 @@ namespace XenosBridge
     };
     static std::unordered_map<uint64_t, DepthAsColor> g_depthAsColor;
     static std::unordered_map<uint32_t, GuestTexture*> g_depthAsColorDebug; // screenshot lookup: address | 1
+    static std::unordered_map<const RenderTexture*, std::unique_ptr<RenderFramebuffer>> g_depthToColorFramebuffers; // render thread
     static std::atomic<uint32_t> g_depthAsColorUpdates{ 0 };
 
     static void ProcDepthToColor(const RenderCommand& cmd)
@@ -1198,7 +1199,7 @@ namespace XenosBridge
 
         static std::unique_ptr<RenderShader> s_shader;
         static std::unique_ptr<RenderPipeline> s_pipeline;
-        static std::unordered_map<const RenderTexture*, std::unique_ptr<RenderFramebuffer>> s_framebuffers;
+        auto& s_framebuffers = g_depthToColorFramebuffers;
         if (s_pipeline == nullptr)
         {
             s_shader = ::g_device->createShader(g_xenos_depth_to_color_ps_spirv, sizeof(g_xenos_depth_to_color_ps_spirv), "shaderMain", RenderShaderFormat::SPIRV);
@@ -4960,6 +4961,147 @@ namespace XenosBridge
 
         ++g_draws;
     }
+
+    // ---------------------------------------------------------------------------------------
+    // Live resolution scale change. Requested from the settings (any thread), applied by the
+    // command processor at a frame boundary (after Present): every scale-dependent object (EDRAM
+    // surfaces, resolve textures and everything derived from them) leaves the caches and is
+    // recreated lazily at the new scale; the render thread waits for the GPU, drops its references
+    // and framebuffer caches, and destroys the old objects through the deferred resource path.
+    // Content that lives across frames (exposure adaptation, motion blur history) restarts once.
+    // ---------------------------------------------------------------------------------------
+    static std::atomic<float> g_requestedResolutionScale{ 0.0f };
+
+    static void RequestResolutionScale(float scale)
+    {
+        g_requestedResolutionScale = SnapResolutionScale(scale);
+    }
+
+    struct RescaleArgs
+    {
+        std::vector<GuestResource*>* resources;
+        std::vector<uint32_t>* descriptors; // extra descriptors (depth-as-color stencil views)
+    };
+
+    static void ApplyResolutionScaleChange()
+    {
+        if constexpr (Debug::kEnabled)
+        {
+            // <debug dir>/resolution_scale (number): request a scale (tests).
+            std::error_code ec;
+            if (std::filesystem::exists(Debug::Live("resolution_scale"), ec))
+            {
+                float value = 0.0f;
+                if (FILE* f = fopen(Debug::Live("resolution_scale").c_str(), "r"))
+                {
+                    if (fscanf(f, "%f", &value) != 1)
+                        value = 0.0f;
+                    fclose(f);
+                }
+                std::filesystem::remove(Debug::Live("resolution_scale"), ec);
+                if (value > 0.0f)
+                    RequestResolutionScale(value);
+            }
+        }
+        const float requested = g_requestedResolutionScale.exchange(0.0f);
+        if (requested == 0.0f || requested == ResolutionScale())
+            return;
+
+        auto* resources = new std::vector<GuestResource*>();
+        auto* descriptors = new std::vector<uint32_t>();
+        for (auto& [key, surface] : g_surfaces)
+            if (surface != nullptr)
+                resources->push_back(surface);
+        for (auto& [key, texture] : g_resolveTextures)
+            if (texture != nullptr)
+                resources->push_back(texture);
+        for (auto& [key, cropped] : g_croppedResolves)
+            if (cropped.texture != nullptr)
+                resources->push_back(cropped.texture);
+        for (auto& [key, atlas] : g_atlases)
+            if (atlas.texture != nullptr)
+                resources->push_back(atlas.texture);
+        for (auto& [key, entry] : g_depthAsColor)
+        {
+            if (entry.texture != nullptr)
+                resources->push_back(entry.texture);
+            if (entry.stencilDescriptorIndex != 0)
+                descriptors->push_back(entry.stencilDescriptorIndex);
+        }
+        for (auto& [key, mipped] : g_mippedResolves)
+            if (mipped.texture != nullptr)
+                resources->push_back(mipped.texture);
+
+        g_surfaces.clear();
+        g_surfaceWrites.clear();
+        g_pendingDepthRestores.clear();
+        g_resolveTextures.clear();
+        g_resolveSources.clear();
+        g_resolveByAddress.clear();
+        g_resolveGenerations.clear();
+        g_resolveRegions.clear();
+        g_croppedResolves.clear();
+        g_atlases.clear();
+        g_depthAsColor.clear();
+        g_mippedResolves.clear();
+        g_pendingTwinClears.clear();
+        {
+            std::lock_guard lock(g_debugSurfacesMutex);
+            g_debugSurfaces.clear();
+            g_debugTextures.clear();
+            g_depthAsColorDebug.clear();
+        }
+        {
+            std::lock_guard lock(g_debugMippedMutex);
+            g_debugMipped.clear();
+        }
+        g_boundColor = reinterpret_cast<GuestSurface*>(uintptr_t(1));
+        g_boundDepth = reinterpret_cast<GuestSurface*>(uintptr_t(1));
+        std::fill(std::begin(g_boundTextures), std::end(g_boundTextures), reinterpret_cast<GuestTexture*>(uintptr_t(1)));
+
+        LOGF_IMPL(Utility, "Xenos", "resolution scale {} -> {}: {} render targets and resolve textures recreated", ResolutionScale(), requested, resources->size());
+        g_resolutionScale = requested;
+
+        RescaleArgs args{ resources, descriptors };
+        RenderCommand cmd;
+        cmd.type = RenderCommandType::XenosRescale;
+        cmd.xenos.args = g_intermediaryUploadAllocator.allocate(&args, sizeof(args));
+        g_renderQueue.enqueue(cmd);
+    }
+
+    // Render thread: see ApplyResolutionScaleChange.
+    static void ProcRescale(const RenderCommand& cmd)
+    {
+        const auto& args = *reinterpret_cast<const RescaleArgs*>(cmd.xenos.args);
+        FlushBarriers();
+        Video::WaitForGPU();
+        g_mrtFramebuffers.clear();
+        g_depthToColorFramebuffers.clear();
+        g_renderTarget = nullptr;
+        g_depthStencil = nullptr;
+        std::fill(std::begin(g_extraRenderTargets), std::end(g_extraRenderTargets), nullptr);
+        std::fill(std::begin(g_textures), std::end(g_textures), nullptr);
+        g_framebuffer = nullptr;
+        g_pendingResolves.clear();
+        g_pendingSurfaceCopies.clear();
+        g_presentSurface = nullptr;
+        g_dirtyStates.renderTargetAndDepthStencil = true;
+        for (uint32_t descriptor : *args.descriptors)
+        {
+            g_textureDescriptorSet->setTexture(descriptor, nullptr, {});
+            g_textureDescriptorAllocator.free(descriptor);
+        }
+        for (GuestResource* resource : *args.resources)
+            g_tempResources[g_frame].push_back(resource);
+        delete args.resources;
+        delete args.descriptors;
+    }
+
+}
+
+void Video::RequestResolutionScale(float scale)
+{
+    XenosBridge::RequestResolutionScale(scale);
 }
 
 void Video::XenosDraw(const GpuCP::DrawInfo& info)
@@ -5283,4 +5425,5 @@ void Video::XenosSwap()
     }
 
     Video::Present();
+    XenosBridge::ApplyResolutionScaleChange();
 }

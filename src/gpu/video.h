@@ -38,6 +38,8 @@ struct Video
     static void XenosSwap();
     static void StartPipelinePrecompilation();
     static void WaitForGPU();
+    // Switch the internal resolution scale (1, 1.5, 2, 3) at the next frame boundary.
+    static void RequestResolutionScale(float scale);
     static void ComputeViewportDimensions();
 };
 
