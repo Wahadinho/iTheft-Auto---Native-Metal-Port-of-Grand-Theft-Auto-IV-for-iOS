@@ -80,38 +80,6 @@ enum class ETripleBuffering : uint32_t
 static constexpr int32_t FPS_MIN = 15;
 static constexpr int32_t FPS_MAX = 241;
 
-enum class EAntiAliasing : uint32_t
-{
-    Off = 0,
-    MSAA2x = 2,
-    MSAA4x = 4,
-    MSAA8x = 8
-};
-
-enum class EShadowResolution : int32_t
-{
-    x512 = 512,
-    x1024 = 1024,
-    x2048 = 2048,
-    x4096 = 4096,
-    x8192 = 8192
-};
-
-enum class EReflectionResolution : int32_t
-{
-    Eighth,
-    Quarter,
-    Half,
-    Full
-};
-
-enum class ERadialBlur : uint32_t
-{
-    Off,
-    Original,
-    Enhanced
-};
-
 template<typename T, bool isHidden = false>
 class ConfigDef final : public IConfigDef
 {

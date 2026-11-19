@@ -309,38 +309,6 @@ CONFIG_DEFINE_ENUM_TEMPLATE(ETripleBuffering)
     { "Off",  ETripleBuffering::Off }
 };
 
-CONFIG_DEFINE_ENUM_TEMPLATE(EAntiAliasing)
-{
-    { "Off",    EAntiAliasing::Off },
-    { "2x MSAA", EAntiAliasing::MSAA2x },
-    { "4x MSAA", EAntiAliasing::MSAA4x },
-    { "8x MSAA", EAntiAliasing::MSAA8x }
-};
-
-CONFIG_DEFINE_ENUM_TEMPLATE(EShadowResolution)
-{
-    { "512",      EShadowResolution::x512 },
-    { "1024",     EShadowResolution::x1024 },
-    { "2048",     EShadowResolution::x2048 },
-    { "4096",     EShadowResolution::x4096 },
-    { "8192",     EShadowResolution::x8192 },
-};
-
-CONFIG_DEFINE_ENUM_TEMPLATE(EReflectionResolution)
-{
-    { "Full",    EReflectionResolution::Full },
-    { "Half",    EReflectionResolution::Half },
-    { "Quarter", EReflectionResolution::Quarter },
-    { "Eighth",  EReflectionResolution::Eighth },
-};
-
-CONFIG_DEFINE_ENUM_TEMPLATE(ERadialBlur)
-{
-    { "Off",      ERadialBlur::Off },
-    { "Original", ERadialBlur::Original },
-    { "Enhanced", ERadialBlur::Enhanced }
-};
-
 #undef  CONFIG_DEFINE
 #define CONFIG_DEFINE(section, type, name, defaultValue, requiresRestart) \
     ConfigDef<type> Config::name{section, #name, defaultValue, requiresRestart};

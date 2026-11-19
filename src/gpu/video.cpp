@@ -42,8 +42,6 @@
 #include "shader/hlsl/csd_filter_ps.hlsl.dxil.h"
 #include "shader/hlsl/csd_no_tex_vs.hlsl.dxil.h"
 #include "shader/hlsl/csd_vs.hlsl.dxil.h"
-#include "shader/hlsl/enhanced_burnout_blur_vs.hlsl.dxil.h"
-#include "shader/hlsl/enhanced_burnout_blur_ps.hlsl.dxil.h"
 #include "shader/hlsl/gamma_correction_ps.hlsl.dxil.h"
 #include "shader/hlsl/gaussian_blur_3x3.hlsl.dxil.h"
 #include "shader/hlsl/gaussian_blur_5x5.hlsl.dxil.h"
@@ -67,8 +65,6 @@
 #include "shader/msl/csd_filter_ps.metal.metallib.h"
 #include "shader/msl/csd_no_tex_vs.metal.metallib.h"
 #include "shader/msl/csd_vs.metal.metallib.h"
-#include "shader/msl/enhanced_burnout_blur_vs.metal.metallib.h"
-#include "shader/msl/enhanced_burnout_blur_ps.metal.metallib.h"
 #include "shader/msl/gamma_correction_ps.metal.metallib.h"
 #include "shader/msl/gaussian_blur_3x3.metal.metallib.h"
 #include "shader/msl/gaussian_blur_5x5.metal.metallib.h"
@@ -96,8 +92,6 @@
 #include "shader/hlsl/csd_filter_ps.hlsl.spirv.h"
 #include "shader/hlsl/csd_no_tex_vs.hlsl.spirv.h"
 #include "shader/hlsl/csd_vs.hlsl.spirv.h"
-#include "shader/hlsl/enhanced_burnout_blur_vs.hlsl.spirv.h"
-#include "shader/hlsl/enhanced_burnout_blur_ps.hlsl.spirv.h"
 #include "shader/hlsl/gamma_correction_ps.hlsl.spirv.h"
 #include "shader/hlsl/gaussian_blur_3x3.hlsl.spirv.h"
 #include "shader/hlsl/gaussian_blur_5x5.hlsl.spirv.h"
@@ -1206,7 +1200,7 @@ static void SetAlphaTestMode(bool enable)
 
     if (enable)
     {
-        enableAlphaToCoverage = Config::TransparencyAntiAliasing && g_renderTarget != nullptr && g_renderTarget->sampleCount != RenderSampleCount::COUNT_1;
+        enableAlphaToCoverage = g_renderTarget != nullptr && g_renderTarget->sampleCount != RenderSampleCount::COUNT_1;
 
         if (enableAlphaToCoverage)
             specConstants = SPEC_CONSTANT_ALPHA_TO_COVERAGE;
@@ -1580,8 +1574,6 @@ static std::unique_ptr<GuestShader> g_gaussianBlurShaders[GAUSSIAN_BLUR_COUNT];
 static std::unique_ptr<GuestShader> g_csdFilterShader;
 static GuestShader* g_csdShader;
 
-static std::unique_ptr<GuestShader> g_enhancedBurnoutBlurVSShader;
-static std::unique_ptr<GuestShader> g_enhancedBurnoutBlurPSShader;
 
 #if defined(RELIBERTY_RECOMP_D3D12)
 
@@ -1889,33 +1881,6 @@ static void BeginCommandList()
     g_readyForCommands.notify_one();
 }
 
-template<typename T>
-static void ApplyLowEndDefault(ConfigDef<T> &configDef, T newDefault, bool &changed)
-{
-    if (configDef.IsDefaultValue() && !configDef.IsLoadedFromConfig)
-    {
-        configDef = newDefault;
-        changed = true;
-    }
-    
-    configDef.DefaultValue = newDefault;
-}
-
-static void ApplyLowEndDefaults()
-{
-    bool changed = false;
-
-    ApplyLowEndDefault(Config::AntiAliasing, EAntiAliasing::MSAA2x, changed);
-    ApplyLowEndDefault(Config::ShadowResolution, EShadowResolution::x1024, changed);
-    ApplyLowEndDefault(Config::ReflectionResolution, EReflectionResolution::Quarter, changed);
-    ApplyLowEndDefault(Config::TransparencyAntiAliasing, false, changed);
-
-    if (changed) 
-    {
-        Config::Save();
-    }
-}
-
 bool Video::CreateHostDevice(const char *sdlVideoDriver, bool graphicsApiRetry)
 {
     for (uint32_t i = 0; i < 16; i++)
@@ -2066,33 +2031,6 @@ bool Video::CreateHostDevice(const char *sdlVideoDriver, bool graphicsApiRetry)
     g_capabilities = g_device->getCapabilities();
 
     LoadEmbeddedResources();
-
-    constexpr uint64_t LowEndMemoryLimit = 2048ULL * 1024ULL * 1024ULL;
-    RenderDeviceDescription deviceDescription = g_device->getDescription();
-    bool lowEndType = deviceDescription.type != RenderDeviceType::UNKNOWN && deviceDescription.type != RenderDeviceType::DISCRETE;
-    bool lowEndMemory = deviceDescription.dedicatedVideoMemory < LowEndMemoryLimit;
-    bool lowEndUMA = deviceDescription.type == RenderDeviceType::UNKNOWN && g_capabilities.uma;
-    if (lowEndType || lowEndMemory || lowEndUMA)
-    {
-        // Switch to low end defaults if a non-discrete GPU was detected or a low amount of VRAM was detected.
-        // Checking for UMA on D3D12 seems to be a reliable way to detect integrated GPUs.
-        ApplyLowEndDefaults();
-    }
-
-    const RenderSampleCounts colourSampleCount = g_device->getSampleCountsSupported(RenderFormat::R16G16B16A16_FLOAT);
-    const RenderSampleCounts depthSampleCount  = g_device->getSampleCountsSupported(RenderFormat::D32_FLOAT);
-    const RenderSampleCounts commonSampleCount = colourSampleCount & depthSampleCount;
-
-    // Disable specific MSAA levels if they are not supported.
-    if ((commonSampleCount & RenderSampleCount::COUNT_2) == 0)
-        Config::AntiAliasing.InaccessibleValues.emplace(EAntiAliasing::MSAA2x);
-    if ((commonSampleCount & RenderSampleCount::COUNT_4) == 0)
-        Config::AntiAliasing.InaccessibleValues.emplace(EAntiAliasing::MSAA4x);
-    if ((commonSampleCount & RenderSampleCount::COUNT_8) == 0)
-        Config::AntiAliasing.InaccessibleValues.emplace(EAntiAliasing::MSAA8x);
-
-    // Set Anti-Aliasing to nearest supported level.
-    Config::AntiAliasing.SnapToNearestAccessibleValue(false);
 
     g_queue = g_device->createCommandQueue(RenderCommandListType::DIRECT);
 
@@ -2312,11 +2250,7 @@ bool Video::CreateHostDevice(const char *sdlVideoDriver, bool graphicsApiRetry)
     g_csdFilterShader = std::make_unique<GuestShader>(ResourceType::PixelShader);
     g_csdFilterShader->shader = CREATE_SHADER(csd_filter_ps);
 
-    g_enhancedBurnoutBlurVSShader = std::make_unique<GuestShader>(ResourceType::VertexShader);
-    g_enhancedBurnoutBlurVSShader->shader = CREATE_SHADER(enhanced_burnout_blur_vs);
 
-    g_enhancedBurnoutBlurPSShader = std::make_unique<GuestShader>(ResourceType::PixelShader);
-    g_enhancedBurnoutBlurPSShader->shader = CREATE_SHADER(enhanced_burnout_blur_ps);
 
     CreateImGuiBackend();
 
@@ -5965,11 +5899,6 @@ static void ProcSetVertexShader(const RenderCommand& cmd)
     if (shader != nullptr &&
     shader->shaderCacheEntry != nullptr)
     {
-        if (shader->shaderCacheEntry->hash == 0x3687D038CE7D0BEA || shader->shaderCacheEntry->hash == 0xB4DA7A442DBB16CC)
-        {
-            if (Config::RadialBlur == ERadialBlur::Enhanced)
-                shader = g_enhancedBurnoutBlurVSShader.get();
-        }
     }
 
     SetDirtyValue(g_dirtyStates.pipelineState, g_pipelineState.vertexShader, shader);
@@ -6042,11 +5971,6 @@ static void ProcSetPixelShader(const RenderCommand& cmd)
     if (shader != nullptr &&
         shader->shaderCacheEntry != nullptr)
     {
-        if (shader->shaderCacheEntry->hash == 0xDA58F0110A8595D9 || shader->shaderCacheEntry->hash == 0x845A4EF989446C01)
-        {
-            if (Config::RadialBlur == ERadialBlur::Enhanced)
-                shader = g_enhancedBurnoutBlurPSShader.get();
-        }
     }
 
     SetDirtyValue(g_dirtyStates.pipelineState, g_pipelineState.pixelShader, shader);
@@ -6660,14 +6584,6 @@ static void MakePictureData(GuestMyTexture* pictureData, uint8_t* data, uint32_t
 void IndexBufferLengthMidAsmHook(PPCRegister& r3)
 {
     r3.u64 *= 2;
-}
-
-void SetShadowResolutionMidAsmHook(PPCRegister& r11)
-{
-    auto res = (int32_t)Config::ShadowResolution.Value;
-
-    if (res > 0)
-        r11.u64 = res;
 }
 
 static void SetResolution(be<uint32_t>* device)
@@ -8097,20 +8013,10 @@ void VideoConfigValueChangedCallback(IConfigDef* config)
     // Config options that require internal resolution resize
     g_needsResize |=
         config == &Config::AspectRatio ||
-        config == &Config::ResolutionScale ||
-        config == &Config::AntiAliasing ||
-        config == &Config::ShadowResolution;
+        config == &Config::ResolutionScale;
 
     if (g_needsResize)
         Video::ComputeViewportDimensions();
-        
-    // Config options that require pipeline recompilation
-    bool shouldRecompile =
-        config == &Config::AntiAliasing ||
-        config == &Config::TransparencyAntiAliasing;
-
-//    if (shouldRecompile)
-//        EnqueuePipelineTask(PipelineTaskType::RecompilePipelines, {});
 }
 
 // There is a bug on AMD where restart indices cause incorrect culling and prevent some triangles from being rendered.
