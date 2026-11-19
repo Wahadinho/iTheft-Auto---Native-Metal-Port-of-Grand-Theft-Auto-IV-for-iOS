@@ -717,7 +717,7 @@ guest resolution, like Xenia's draw resolution scale.
 - Checked at 2x (headless): night street (luminance chain equal to 1x: adapted 17.23), interiors,
   HUD; signs and wires are sharp. Memory: square 1280x1280 surfaces become 2560x2560.
 
-## Reflections missing until the camera moves (open, 2026-11-19)
+## Reflections missing until the camera moves (fixed, 2026-11-19)
 
 User report (SGTA401 and daytime too): car paint and road reflections are flat in reliberty and
 appear only while the camera moves (or flicker on small motions, ~1.2 s period in
@@ -759,6 +759,23 @@ pixel is an edge; Xenia has a few edge codes). `XENOS_CONTIGUOUS_MRT` restores t
 The visible effect on car reflections is small (HDR on the previously flagged pixels moved by
 ~2%); the flat paint is still open.
 
-Next: the reflection term per pixel from the float data (`screenshot.f32`, the 8-bit HDR
-screenshots clip at 1): emulate `/23` for car pixels from our G-buffer + reflection map and compare
-with our `/23` on/off difference, then with Xenia's pass output at the same pixels.
+### Root cause: texture slots kept across frames were null
+
+Emulating `/23` on numpy from a one-frame dump of all its inputs (`tools/shaderemu`) matched the
+GPU's ambient to 0.04% but the GPU's reflection term was exactly 0. Instrumented copies of the
+shader (shader override + `after deferred_lighting/23` dumps) showed depth, view ray, distance
+fade, sat(5 R.z) and gb2.x all correct on the GPU, the paraboloid sample 0 at any UV and LOD, and
+the slot 6 descriptor index read by the shader 0 (the null texture) while the bridge had bound the
+assembled mip chain (descriptor 448). video.cpp's `BeginCommandList` resets every texture slot to
+the null texture at the start of each frame (Unleashed's D3D model, where the game binds again);
+the Xenos bridge skipped `SetTexture` for a slot already holding the same texture, with a cache
+kept across frames. So every texture bound unchanged since an earlier frame read as black. The
+paraboloid is the same texture every frame; it was only bound again (and reflections showed) in
+frames where another pass used slot 6 before `/23`: the motion blur pass binds its depth texture
+there, i.e. while the camera moved. The bridge now resets its binding cache at present, like it
+already did for render targets (`XENOS_KEEP_BOUND_TEXTURES` restores the old behaviour). After the
+fix the GPU's `/23` matches the emulation (reflection GPU/emulated median 1.009, p99 pixel error
+1.2%, was 99%).
+
+Any other pass sampling a texture that stays bound across frames was affected the same way.
+Left: a dark doorway patch (stencil 128) that `/23` doesn't draw keeps older light buffer content.

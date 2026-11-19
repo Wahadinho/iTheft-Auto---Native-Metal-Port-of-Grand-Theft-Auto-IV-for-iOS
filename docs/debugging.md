@@ -20,6 +20,8 @@ XENOS_FRAME_SUMMARY = true
 | `XENOS_TRACE_VERTICES=<name>` | in traced frames, log every vertex (stream 0, guest words) and the indices of draws whose vertex shader name contains this |
 | `XENOS_NO_COLOR_EXP_BIAS` | ignore the RB_COLOR_INFO exponent bias (old behaviour, A/B) |
 | `XENOS_CONTIGUOUS_MRT` | old MRT rule: stop binding extra targets at the first one with a zero write mask (A/B) |
+| `XENOS_KEEP_BOUND_TEXTURES` | old texture binding cache: slots unchanged since an earlier frame stay null (reflections black while still), A/B |
+| `XENOS_SHADER_OVERRIDE_DIR=<dir>` | replace game shaders that have `<dir>/<pass>_<n>.spv` (see Shader probes) |
 | `XENOS_DEBUG_PS_SHADER=<name>` | draw magenta (alpha 1, every target) instead of pixel shaders whose file name contains this, to see where and whether a pass writes |
 | `XENOS_DEBUG` | verbose Xenos bridge log |
 | `INPUT_RECORD=<file>` / `INPUT_REPLAY=<file>` | record / replay the gamepad, timed from gameplay start (see `test/replays`) |
@@ -68,8 +70,9 @@ too.
 
 | File | Action |
 |---|---|
-| `screenshot` (touch) | write the next frame to `screenshot.ppm` (and `.f32` for HDR targets); `screenshot.txt` names the frame number and the final tone mapping pass (`rage_postfx/12` still, `/13` motion blur); 8-bit RGBA resolves (G-buffers) also write their alpha to `screenshot-alpha.pgm` |
+| `screenshot` (touch) | write the next frame to `screenshot.ppm` (`screenshot.f32` for R32F, `screenshot-rgba.f32` for half-float RGBA targets: header width, height, then float32 RGBA); `screenshot.txt` names the frame number and the final tone mapping pass (`rage_postfx/12` still, `/13` motion blur); 8-bit RGBA resolves (G-buffers) also write their alpha to `screenshot-alpha.pgm` |
 | `trace` (touch) | trace the next frame into the log |
+| `framedump.request` (lines) | read back several things from one frame (see Frame dumps); `framedump.busy` exists until `framedump/` is written |
 | `capture` (touch) | dump the next frame's PM4 command stream to `frame.bin` |
 | `exposure_scale` (number) | live exposure override |
 | `skip_shader` (patterns) | skip draws whose `vs\|ps` shader names contain one of the comma separated patterns |
@@ -82,6 +85,37 @@ too.
 
 The test scripts in `test/` drive these over ssh on a device, so captures never need button
 presses (which change the game's camera).
+
+## Frame dumps
+
+A moving scene can't be compared across frames, so `framedump.request` arms the next frame and
+everything is read back from that one frame into `<debug dir>/framedump/<label>.raw` (host texels,
+rows packed) plus `<label>.txt` (`<width> <height> <format> <bytes per texel> frame <n>`).
+One request per line:
+
+| Request | Item |
+|---|---|
+| `<hex address>` | the resolve texture at that address at the end of the frame (`<address>1`: the depth-as-color copy of a depth resolve, raw RGBA = stencil, depth bits 8-15, 16-23, 24-31) |
+| `after <name>` | the render target right after the first draw whose pixel shader file name contains `<name>`, i.e. a pass's own output before later passes add to it |
+| `mips <hex address>` | every level of a mip chain assembled from resolves (e.g. the reflection paraboloid 19471000), as shaders sample it |
+
+Touch `trace` in the same moment to get that frame's draw trace and constants (the trace is
+numbered one lower). `tools/shaderemu/fdload.py` reads the items.
+
+## Shader probes and emulation
+
+To check a pass against its own code:
+
+- `tools/shaderemu/hlslemu.py` runs a recompiled pixel shader (HLSL from XenosRecomp) on numpy,
+  one lane per pixel (`if (p0)` as masks, `set_gpu_nan()` for GPU NaN rules).
+  `tools/shaderemu/emu_reflection.py` feeds `deferred_lighting/23` from a frame dump and the
+  trace and compares with the GPU's output (`after deferred_lighting/23`); it matched to 0.04%
+  median once the slot binding bug was fixed.
+- `tools/shaderemu/probe.py <in.hlsl> <out.hlsl> 'x@<statement text>=><expr>' ...` writes a copy
+  that outputs intermediate values (`dbg.xyz`) instead of its colour; `tools/shader_override.sh
+  <out.hlsl> <dir>/<pass>_<n>.spv` compiles it, and `RELIBERTY_XENOS_SHADER_OVERRIDE_DIR=<dir>`
+  makes the game use it. With `after <pass>` in a frame dump the GPU's values come back per pixel
+  (half floats, signed, unclamped).
 
 ## Crashes
 

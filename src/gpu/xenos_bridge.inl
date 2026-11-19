@@ -1292,6 +1292,8 @@ namespace XenosBridge
         uint32_t checkedFrame = ~0u;
     };
     static std::unordered_map<uint64_t, MippedResolve> g_mippedResolves;
+    static std::mutex g_debugMippedMutex;
+    static std::unordered_map<uint32_t, std::pair<GuestTexture*, uint32_t>> g_debugMipped; // base address -> texture, levels (framedump "mips")
 
     static GuestTexture* GetMippedResolve(uint32_t address, uint32_t mipAddress, uint32_t mipMax, uint32_t width, uint32_t height, const TextureFormatInfo& info)
     {
@@ -1343,8 +1345,12 @@ namespace XenosBridge
             texture->AddRef();
             mipped.texture = texture; // (a replaced one is leaked: level counts settle once)
             mipped.levels = levels;
+            {
+                std::lock_guard lock(g_debugMippedMutex);
+                g_debugMipped[address] = { texture, levels };
+            }
             std::fill(std::begin(mipped.generations), std::end(mipped.generations), ~0u);
-            LOGF_IMPL(Utility, "Xenos", "mipped resolve 0x{:08X} {}x{} with {} levels (mips at 0x{:08X})", address, width, height, levels, mipAddress);
+            LOGF_IMPL(Utility, "Xenos", "mipped resolve 0x{:08X} {}x{} with {} levels (mips at 0x{:08X}), descriptor {}", address, width, height, levels, mipAddress, texture->descriptorIndex);
         }
 
         for (uint32_t level = 0; level < levels; level++)
@@ -1698,11 +1704,17 @@ namespace XenosBridge
         return cached.texture;
     }
 
+    // Texture bound to each slot as far as the renderer knows. video.cpp's BeginCommandList resets
+    // every slot to the null texture at the start of a frame, so the present path resets this too
+    // (to a sentinel): a texture kept across frames, e.g. the reflection paraboloid in slot 6 while
+    // the camera stands still, was otherwise "already bound" and sampled as black.
+    static GuestTexture* g_boundTextures[20]{};
+
     static void BindTextures()
     {
         // Fetch constants 0-15 (pixel shaders) and 16-19 (vertex shader samplers 0-3, e.g. the
         // vehicle damage texture; XenosRecomp gives them their own descriptor slots).
-        static GuestTexture* s_bound[20]{};
+        auto& s_bound = g_boundTextures;
         static uint32_t s_vertexSamplerWords[4][3]{};
         for (uint32_t slot = 16; slot < 20; slot++)
         {
@@ -1737,6 +1749,10 @@ namespace XenosBridge
                         slot < 16 ? uint32_t(g_device->samplerStates[slot].data[0].get()) : 0u, slot < 16 ? uint32_t(g_device->samplerStates[slot].data[3].get()) : 0u);
             }
             GuestTexture* texture = GetTexture(slot);
+            if (TraceFrame() && (Reg(SHADER_CONSTANT_FETCH + slot * 6) & 3) == 2)
+                LOGF_IMPL(Utility, "Xenos", "trace f{} draw {} bind slot {} texture {} descriptor {} view {} {}", g_frameIndex, g_draws.load(), slot,
+                    static_cast<const void*>(texture), texture != nullptr ? int64_t(texture->descriptorIndex) : -1,
+                    texture != nullptr ? int(texture->viewDimension) : -1, texture != s_bound[slot] ? "set" : "cached");
             if (texture != s_bound[slot])
             {
                 SetTexture(g_device, slot, texture);
@@ -2095,6 +2111,102 @@ namespace XenosBridge
         desc.dstBlendAlpha = desc.blendEnabled ? ConvertBlend((blend >> 24) & 0x1F) : RenderBlend::ZERO;
     }
 
+    // ---------------------------------------------------------------------------------------
+    // Frame dumps (dev builds): `<debug dir>/framedump.request` with one request per line arms the
+    // next frame, and everything is read back from that one frame (a moving scene can't be compared
+    // across frames). `framedump.busy` exists until the files are written:
+    //   <hex address>[1]   a resolve texture at the end of the frame (1: depth-as-color copy)
+    //   after <name>       the render target right after the first draw whose pixel shader file
+    //                      name contains <name> (e.g. a pass's output before later passes add to it)
+    //   mips <hex address> every level of the mip chain assembled from resolves at that base
+    //                      (GetMippedResolve), as shaders sample it
+    // Each item is written to <debug dir>/framedump/<label>.raw (host texels, rows packed) with
+    // <label>.txt: "<width> <height> <format name> <bytes per texel> frame <n>".
+    // ---------------------------------------------------------------------------------------
+    struct FrameDumpItem
+    {
+        std::string label;
+        std::unique_ptr<RenderBuffer> buffer;
+        uint32_t width = 0, height = 0;
+        RenderFormat format = RenderFormat::UNKNOWN;
+    };
+    static std::vector<std::string> g_frameDumpRequests; // armed for the frame being recorded
+    static std::vector<std::string> g_frameDumpAfterPending; // "after" names not seen yet this frame
+    static std::vector<FrameDumpItem> g_frameDumpItems;
+    static uint32_t g_frameDumpCountdown = 0;
+    static uint32_t g_frameDumpFrame = 0;
+
+    static const char* FrameDumpFormatName(RenderFormat format)
+    {
+        switch (format)
+        {
+        case RenderFormat::R8G8B8A8_UNORM: return "R8G8B8A8_UNORM";
+        case RenderFormat::B8G8R8A8_UNORM: return "B8G8R8A8_UNORM";
+        case RenderFormat::R16G16B16A16_FLOAT: return "R16G16B16A16_FLOAT";
+        case RenderFormat::R16G16_FLOAT: return "R16G16_FLOAT";
+        case RenderFormat::R32_FLOAT: return "R32_FLOAT";
+        default: return "OTHER";
+        }
+    }
+
+    static void FrameDumpCopy(std::string label, GuestBaseTexture* texture, uint32_t width, uint32_t height, uint32_t level = 0)
+    {
+        if (texture == nullptr || texture->texture == nullptr || RenderFormatIsDepth(texture->format))
+        {
+            LOGF_IMPL(Utility, "Xenos", "framedump {}: nothing to read back", label);
+            return;
+        }
+        FrameDumpItem item;
+        item.label = std::move(label);
+        item.width = width;
+        item.height = height;
+        item.format = texture->format;
+        item.buffer = ::g_device->createBuffer(RenderBufferDesc::ReadbackBuffer(uint64_t(width) * height * RenderFormatSize(texture->format)));
+        const RenderTextureLayout previous = texture->layout;
+        AddBarrier(texture, RenderTextureLayout::COPY_SOURCE);
+        FlushBarriers();
+        g_commandLists[g_frame]->copyTextureRegion(
+            RenderTextureCopyLocation::PlacedFootprint(item.buffer.get(), texture->format, width, height, 1, width, 0),
+            RenderTextureCopyLocation::Subresource(texture->texture, level));
+        // Back to the layout it was used in (a texture not written again is sampled as it is).
+        if (previous != RenderTextureLayout::UNKNOWN && previous != RenderTextureLayout::COPY_SOURCE)
+        {
+            AddBarrier(texture, previous);
+            FlushBarriers();
+        }
+        g_frameDumpItems.push_back(std::move(item));
+    }
+
+    // After a draw (render thread): "after <name>" requests of the armed frame.
+    static void FrameDumpAfterDraw()
+    {
+        if (g_frameDumpAfterPending.empty() || g_renderTarget == nullptr)
+            return;
+        auto* ps = g_pipelineState.pixelShader;
+        const char* name = ps != nullptr && ps->shaderCacheEntry != nullptr ? ps->shaderCacheEntry->filename : nullptr;
+        if (name == nullptr)
+            return;
+        for (auto it = g_frameDumpAfterPending.begin(); it != g_frameDumpAfterPending.end();)
+        {
+            if (strstr(name, it->c_str()) == nullptr)
+            {
+                ++it;
+                continue;
+            }
+            std::string label = "after_" + *it;
+            for (char& c : label)
+                if (c == '/' || c == '.' || c == ' ')
+                    c = '_';
+            FrameDumpCopy(label, g_renderTarget, g_renderTarget->width * g_renderTarget->scale, g_renderTarget->height * g_renderTarget->scale);
+            // The copy ended the render pass and moved the target out of COLOR_WRITE.
+            AddBarrier(g_renderTarget, RenderTextureLayout::COLOR_WRITE);
+            FlushBarriers();
+            g_dirtyStates.renderTargetAndDepthStencil = true;
+            LOGF_IMPL(Utility, "Xenos", "framedump: {} after draw of {}", label, name);
+            it = g_frameDumpAfterPending.erase(it);
+        }
+    }
+
     static void ProcDraw(const RenderCommand& cmd)
     {
         const auto& args = *reinterpret_cast<const DrawArgs*>(cmd.xenos.args);
@@ -2288,6 +2400,9 @@ namespace XenosBridge
             g_commandLists[g_frame]->drawIndexedInstanced(indexCount, 1, 0, args.indexSize != 0 ? args.baseVertex : 0, 0);
         else
             g_commandLists[g_frame]->drawInstanced(args.vertexCount, 1, uint32_t(args.baseVertex), 0);
+
+        if (!g_frameDumpAfterPending.empty())
+            FrameDumpAfterDraw();
     }
 
 
@@ -2388,6 +2503,25 @@ namespace XenosBridge
                 const uint32_t size[2] = { g_readbackWidth, g_readbackHeight };
                 fwrite(size, 4, 2, raw);
                 fwrite(data, 4, size_t(g_readbackWidth) * g_readbackHeight, raw);
+                fclose(raw);
+            }
+        }
+        // Half-float RGBA resolves (HDR scene, light buffer, reflection map): all four channels as
+        // float32, unclamped (the .ppm clips at 1). Header: width, height (uint32).
+        if (data != nullptr && g_readbackFormat == RenderFormat::R16G16B16A16_FLOAT)
+        {
+            if (FILE* raw = fopen(Debug::Live("screenshot-rgba.f32").c_str(), "wb"))
+            {
+                const uint32_t size[2] = { g_readbackWidth, g_readbackHeight };
+                fwrite(size, 4, 2, raw);
+                const uint16_t* halves = reinterpret_cast<const uint16_t*>(data);
+                std::vector<float> row(size_t(g_readbackWidth) * 4);
+                for (uint32_t y = 0; y < g_readbackHeight; y++)
+                {
+                    for (size_t i = 0; i < row.size(); i++)
+                        row[i] = HalfToFloat(halves[size_t(y) * row.size() + i]);
+                    fwrite(row.data(), 4, row.size(), raw);
+                }
                 fclose(raw);
             }
         }
@@ -2548,6 +2682,109 @@ namespace XenosBridge
                 RenderTextureCopyLocation::PlacedFootprint(g_readbackBuffer.get(), surface->format, hostWidth, hostHeight, 1, hostWidth, 0),
                 RenderTextureCopyLocation::Subresource(surface->texture, 0));
             g_readbackCountdown = NUM_FRAMES + 2;
+        }
+
+        // Frame dumps (see FrameDumpCopy): write a finished dump, end an armed frame with its
+        // resolve-texture items, or arm the next frame.
+        if (g_frameDumpCountdown != 0 && --g_frameDumpCountdown == 0)
+        {
+            const std::filesystem::path dir = Debug::Live("framedump");
+            std::filesystem::create_directories(dir, ec);
+            for (auto& item : g_frameDumpItems)
+            {
+                const uint8_t* data = reinterpret_cast<const uint8_t*>(item.buffer->map());
+                const uint32_t bpp = RenderFormatSize(item.format);
+                if (data != nullptr)
+                {
+                    if (FILE* raw = fopen((dir / (item.label + ".raw")).string().c_str(), "wb"))
+                    {
+                        fwrite(data, 1, size_t(item.width) * item.height * bpp, raw);
+                        fclose(raw);
+                    }
+                    if (FILE* info = fopen((dir / (item.label + ".txt")).string().c_str(), "w"))
+                    {
+                        fprintf(info, "%u %u %s %u frame %u\n", item.width, item.height, FrameDumpFormatName(item.format), bpp, g_frameDumpFrame);
+                        fclose(info);
+                    }
+                }
+                item.buffer->unmap();
+            }
+            LOGF_IMPL(Utility, "Xenos", "framedump of frame {}: {} items written", g_frameDumpFrame, g_frameDumpItems.size());
+            g_frameDumpItems.clear();
+            std::filesystem::remove(Debug::Live("framedump.busy"), ec);
+        }
+        if (!g_frameDumpRequests.empty())
+        {
+            for (const std::string& request : g_frameDumpRequests)
+            {
+                if (request.rfind("after ", 0) == 0)
+                    continue;
+                if (request.rfind("mips ", 0) == 0)
+                {
+                    const uint32_t base = uint32_t(strtoul(request.c_str() + 5, nullptr, 16)) & 0x1FFFF000;
+                    std::pair<GuestTexture*, uint32_t> entry{ nullptr, 0 };
+                    {
+                        std::lock_guard lock(g_debugMippedMutex);
+                        if (auto it = g_debugMipped.find(base); it != g_debugMipped.end())
+                            entry = it->second;
+                    }
+                    if (entry.first == nullptr)
+                        LOGF_IMPL(Utility, "Xenos", "framedump {}: no mipped resolve at that address", request);
+                    for (uint32_t level = 0; level < entry.second; level++)
+                    {
+                        GuestTexture* texture = entry.first;
+                        const uint32_t w = std::max(1u, (texture->width * texture->scale) >> level), h = std::max(1u, (texture->height * texture->scale) >> level);
+                        FrameDumpCopy(fmt::format("mips_{:08X}_{}", base, level), texture, w, h, level);
+                    }
+                    continue;
+                }
+                const uint32_t rawAddress = uint32_t(strtoul(request.c_str(), nullptr, 16));
+                const uint32_t address = rawAddress & 0x1FFFF000;
+                GuestTexture* texture = nullptr;
+                {
+                    std::lock_guard lock(g_debugSurfacesMutex);
+                    auto it = g_debugTextures.find(address);
+                    texture = it != g_debugTextures.end() ? it->second : nullptr;
+                    if (auto derived = g_depthAsColorDebug.find(address | 1); (rawAddress & 1) && derived != g_depthAsColorDebug.end())
+                        texture = derived->second;
+                }
+                if (texture == nullptr)
+                {
+                    LOGF_IMPL(Utility, "Xenos", "framedump {}: unknown resolve address", request);
+                    continue;
+                }
+                if (auto* source = texture->sourceSurface; source != nullptr && PopulateBarriersForStretchRect(source, nullptr))
+                {
+                    FlushBarriers();
+                    ExecutePendingStretchRectCommands(source, nullptr);
+                }
+                FrameDumpCopy(fmt::format("{:08X}", rawAddress), texture, texture->width * texture->scale, texture->height * texture->scale);
+            }
+            for (const std::string& name : g_frameDumpAfterPending)
+                LOGF_IMPL(Utility, "Xenos", "framedump: no draw with pixel shader '{}' in frame {}", name, g_frameIndex);
+            g_frameDumpAfterPending.clear();
+            g_frameDumpRequests.clear();
+            g_frameDumpFrame = g_frameIndex;
+            g_frameDumpCountdown = NUM_FRAMES + 2;
+        }
+        else if (Debug::kEnabled && g_frameDumpCountdown == 0 && std::filesystem::exists(Debug::Live("framedump.request"), ec))
+        {
+            std::ifstream in(Debug::Live("framedump.request"));
+            for (std::string line; std::getline(in, line);)
+            {
+                while (!line.empty() && (line.back() == '\r' || line.back() == ' '))
+                    line.pop_back();
+                if (line.empty())
+                    continue;
+                if (line.rfind("after ", 0) == 0)
+                    g_frameDumpAfterPending.push_back(line.substr(6));
+                g_frameDumpRequests.push_back(line);
+            }
+            in.close();
+            std::filesystem::remove(Debug::Live("framedump.request"), ec);
+            if (FILE* busy = fopen(Debug::Live("framedump.busy").c_str(), "w"))
+                fclose(busy);
+            LOGF_IMPL(Utility, "Xenos", "framedump: {} requests armed for the next frame", g_frameDumpRequests.size());
         }
 
         if (g_presentSurface != nullptr)
@@ -4614,6 +4851,10 @@ void Video::XenosSwap()
     // The renderer resets its bound targets at the start of every frame.
     XenosBridge::g_boundColor = reinterpret_cast<GuestSurface*>(uintptr_t(1));
     XenosBridge::g_boundDepth = reinterpret_cast<GuestSurface*>(uintptr_t(1));
+    // ...and every texture slot (BeginCommandList): bind them again in the next frame.
+    static const bool s_keepBoundTextures = Debug::Get("XENOS_KEEP_BOUND_TEXTURES") != nullptr; // old behaviour (A/B)
+    if (!s_keepBoundTextures)
+        std::fill(std::begin(XenosBridge::g_boundTextures), std::end(XenosBridge::g_boundTextures), reinterpret_cast<GuestTexture*>(uintptr_t(1)));
     if (XenosBridge::g_frameSummaryEnabled)
     {
         auto& summary = XenosBridge::g_frameSummary;

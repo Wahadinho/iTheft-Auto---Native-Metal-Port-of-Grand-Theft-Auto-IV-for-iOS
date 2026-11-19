@@ -4445,6 +4445,30 @@ static RenderShader* GetOrLinkShader(GuestShader* guestShader, uint32_t specCons
                 bool result = smolv::Decode(compressedSpirvData, guestShader->shaderCacheEntry->spirvSize, decoded.data(), decoded.size());
                 assert(result);
 
+                // RELIBERTY_XENOS_SHADER_OVERRIDE_DIR=<dir>: a game shader whose <dir>/<name>.spv exists
+                // (shaders/deferred_lighting/23.xsh -> deferred_lighting_23.spv, compiled with
+                // tools/shader_override.sh) is replaced by it, e.g. an instrumented copy that outputs
+                // an intermediate register.
+                static const char* s_overrideDir = Debug::Get("XENOS_SHADER_OVERRIDE_DIR");
+                if (s_overrideDir != nullptr)
+                {
+                    std::string name = guestShader->shaderCacheEntry->filename;
+                    if (name.rfind("shaders/", 0) == 0)
+                        name = name.substr(8);
+                    if (auto dot = name.rfind(".xsh"); dot != std::string::npos)
+                        name.resize(dot);
+                    for (char& c : name)
+                        if (c == '/')
+                            c = '_';
+                    const std::filesystem::path path = std::filesystem::path(s_overrideDir) / (name + ".spv");
+                    std::ifstream in(path, std::ios::binary);
+                    if (in)
+                    {
+                        decoded.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+                        LOGF_IMPL(Utility, "Xenos", "shader override: {} from {} ({} bytes)", guestShader->shaderCacheEntry->filename, path.string(), decoded.size());
+                    }
+                }
+
                 guestShader->shader = g_device->createShader(decoded.data(), decoded.size(), "shaderMain", RenderShaderFormat::SPIRV);
                 break;
             }
