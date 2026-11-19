@@ -98,6 +98,7 @@ One request per line:
 |---|---|
 | `<hex address>` | the resolve texture at that address at the end of the frame (`<address>1`: the depth-as-color copy of a depth resolve, raw RGBA = stencil, depth bits 8-15, 16-23, 24-31) |
 | `after <name>` | the render target right after the first draw whose pixel shader file name contains `<name>`, i.e. a pass's own output before later passes add to it |
+| `light <x> <y> <z>` | the light buffer just before and after the lighting pass of the deferred light at that position (VS c209, see `XENOS_LIGHT_LOG`): `light_before`, `light_after`; the difference is that light's contribution |
 | `mips <hex address>` | every level of a mip chain assembled from resolves (e.g. the reflection paraboloid 19471000), as shaders sample it |
 
 Touch `trace` in the same moment to get that frame's draw trace and constants (the trace is

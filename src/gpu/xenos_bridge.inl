@@ -2120,6 +2120,8 @@ namespace XenosBridge
     //                      name contains <name> (e.g. a pass's output before later passes add to it)
     //   mips <hex address> every level of the mip chain assembled from resolves at that base
     //                      (GetMippedResolve), as shaders sample it
+    //   light <x> <y> <z>  the render target just before and after the lighting pass of the deferred
+    //                      light at that position (VS c209): light_before / light_after
     // Each item is written to <debug dir>/framedump/<label>.raw (host texels, rows packed) with
     // <label>.txt: "<width> <height> <format name> <bytes per texel> frame <n>".
     // ---------------------------------------------------------------------------------------
@@ -2135,6 +2137,23 @@ namespace XenosBridge
     static std::vector<FrameDumpItem> g_frameDumpItems;
     static uint32_t g_frameDumpCountdown = 0;
     static uint32_t g_frameDumpFrame = 0;
+    static bool g_frameDumpLightPending = false; // "light x y z": the light volume to dump around
+    static float g_frameDumpLight[3]{};
+
+    // "light x y z": the deferred light whose VS c209 (gDeferredLightPosition) is within 5 cm, at its
+    // colour (lighting) pass. True when this draw is it.
+    static bool FrameDumpIsLight(uint32_t colorWriteEnable)
+    {
+        if (!g_frameDumpLightPending || colorWriteEnable == 0 || g_renderTarget == nullptr)
+            return false;
+        for (uint32_t i = 0; i < 3; i++)
+        {
+            const float v = std::bit_cast<float>(ByteSwap(g_vertexShaderConstants[209 * 4 + i]));
+            if (std::fabs(v - g_frameDumpLight[i]) > 0.05f)
+                return false;
+        }
+        return true;
+    }
 
     static const char* FrameDumpFormatName(RenderFormat format)
     {
@@ -2213,6 +2232,13 @@ namespace XenosBridge
         // Nothing to render into (no color writes, depth and stencil off): skip.
         if (args.colorWriteEnable == 0 && args.extraTargets[0] == nullptr && !args.zEnable && !args.stencilEnable)
             return;
+        const bool dumpLight = FrameDumpIsLight(args.colorWriteEnable);
+        if (dumpLight)
+        {
+            // Before the state flush, so the copy doesn't break this draw's render pass setup.
+            FrameDumpCopy("light_before", g_renderTarget, g_renderTarget->width * g_renderTarget->scale, g_renderTarget->height * g_renderTarget->scale);
+            g_dirtyStates.renderTargetAndDepthStencil = true;
+        }
         if (args.barrierBefore)
         {
             // <debug dir>/barrier_split exists: only end the render pass (no memory barrier).
@@ -2401,6 +2427,13 @@ namespace XenosBridge
         else
             g_commandLists[g_frame]->drawInstanced(args.vertexCount, 1, uint32_t(args.baseVertex), 0);
 
+        if (dumpLight)
+        {
+            FrameDumpCopy("light_after", g_renderTarget, g_renderTarget->width * g_renderTarget->scale, g_renderTarget->height * g_renderTarget->scale);
+            g_dirtyStates.renderTargetAndDepthStencil = true;
+            g_frameDumpLightPending = false;
+            LOGF_IMPL(Utility, "Xenos", "framedump: light ({} {} {}) lighting pass dumped", g_frameDumpLight[0], g_frameDumpLight[1], g_frameDumpLight[2]);
+        }
         if (!g_frameDumpAfterPending.empty())
             FrameDumpAfterDraw();
     }
@@ -2717,7 +2750,7 @@ namespace XenosBridge
         {
             for (const std::string& request : g_frameDumpRequests)
             {
-                if (request.rfind("after ", 0) == 0)
+                if (request.rfind("after ", 0) == 0 || request.rfind("light ", 0) == 0)
                     continue;
                 if (request.rfind("mips ", 0) == 0)
                 {
@@ -2762,6 +2795,9 @@ namespace XenosBridge
             }
             for (const std::string& name : g_frameDumpAfterPending)
                 LOGF_IMPL(Utility, "Xenos", "framedump: no draw with pixel shader '{}' in frame {}", name, g_frameIndex);
+            if (g_frameDumpLightPending)
+                LOGF_IMPL(Utility, "Xenos", "framedump: no lighting pass of a light at ({} {} {}) in frame {}", g_frameDumpLight[0], g_frameDumpLight[1], g_frameDumpLight[2], g_frameIndex);
+            g_frameDumpLightPending = false;
             g_frameDumpAfterPending.clear();
             g_frameDumpRequests.clear();
             g_frameDumpFrame = g_frameIndex;
@@ -2778,6 +2814,9 @@ namespace XenosBridge
                     continue;
                 if (line.rfind("after ", 0) == 0)
                     g_frameDumpAfterPending.push_back(line.substr(6));
+                if (line.rfind("light ", 0) == 0 &&
+                    sscanf(line.c_str() + 6, "%f %f %f", &g_frameDumpLight[0], &g_frameDumpLight[1], &g_frameDumpLight[2]) == 3)
+                    g_frameDumpLightPending = true;
                 g_frameDumpRequests.push_back(line);
             }
             in.close();
