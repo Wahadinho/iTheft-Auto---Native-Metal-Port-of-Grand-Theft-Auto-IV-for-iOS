@@ -170,7 +170,7 @@ struct GuestBaseTexture : GuestResource
     std::unique_ptr<RenderTextureView> textureView;
     uint32_t width = 0;  // guest size; host images of EDRAM data are scale times larger
     uint32_t height = 0;
-    uint32_t scale = 1;
+    float scale = 1.0f; // internal resolution scale (1, 1.5, 2, 3); host sizes round up (ScaledSize)
     RenderFormat format = RenderFormat::UNKNOWN;
     uint32_t descriptorIndex = 0;
     RenderTextureLayout layout = RenderTextureLayout::UNKNOWN;

@@ -23,14 +23,33 @@ namespace XenosBridge
     // EDRAM data (surfaces, resolve textures and the textures derived from them) is this many
     // times larger than the guest's. Guest logic keeps guest sizes (GuestBaseTexture::width and
     // height); render-thread commands multiply rectangles, boxes and viewports by the image's scale.
-    static uint32_t ResolutionScale()
+    // Internal resolution scale: 1 (1280x720), 1.5 (1920x1080), 2 (2560x1440) or 3 (3840x2160).
+    static float g_resolutionScale = 0.0f;
+    static float SnapResolutionScale(float value)
     {
-        static const uint32_t s_scale = uint32_t(std::clamp<long>(std::lround(Config::ResolutionScale), 1, 4));
-        return s_scale;
+        static constexpr float kScales[] = { 1.0f, 1.5f, 2.0f, 3.0f };
+        float best = 1.0f;
+        for (float candidate : kScales)
+            if (std::fabs(candidate - value) < std::fabs(best - value))
+                best = candidate;
+        return best;
     }
-    static RenderRect ScaleRect(const RenderRect& rect, uint32_t scale)
+    static float ResolutionScale()
     {
-        return RenderRect(rect.left * int32_t(scale), rect.top * int32_t(scale), rect.right * int32_t(scale), rect.bottom * int32_t(scale));
+        if (g_resolutionScale == 0.0f)
+            g_resolutionScale = SnapResolutionScale(Config::ResolutionScale);
+        return g_resolutionScale;
+    }
+    // Host size of a guest size: rounded up, so fractional scales cover the whole guest area.
+    static uint32_t ScaledSize(uint32_t value, float scale)
+    {
+        return uint32_t(std::ceil(float(value) * scale - 0.001f));
+    }
+    // Host rectangle of a guest one: edges rounded outwards.
+    static RenderRect ScaleRect(const RenderRect& rect, float scale)
+    {
+        return RenderRect(int32_t(std::floor(rect.left * scale + 0.001f)), int32_t(std::floor(rect.top * scale + 0.001f)),
+            int32_t(std::ceil(rect.right * scale - 0.001f)), int32_t(std::ceil(rect.bottom * scale - 0.001f)));
     }
 
     static float RegF(uint32_t index)
@@ -162,8 +181,8 @@ namespace XenosBridge
     {
         RenderTextureDesc desc;
         desc.dimension = RenderTextureDimension::TEXTURE_2D;
-        desc.width = width * ResolutionScale();
-        desc.height = height * ResolutionScale();
+        desc.width = ScaledSize(width, ResolutionScale());
+        desc.height = ScaledSize(height, ResolutionScale());
         desc.depth = 1;
         desc.mipLevels = 1;
         desc.arraySize = 1;
@@ -785,8 +804,8 @@ namespace XenosBridge
             return;
         // Host pixels from here on (surfaces and resolve textures share the internal scale).
         rect = ScaleRect(rect, args.surface->scale);
-        const uint32_t textureWidth = args.texture != nullptr ? args.texture->width * args.texture->scale : 0;
-        const uint32_t textureHeight = args.texture != nullptr ? args.texture->height * args.texture->scale : 0;
+        const uint32_t textureWidth = args.texture != nullptr ? ScaledSize(args.texture->width, args.texture->scale) : 0;
+        const uint32_t textureHeight = args.texture != nullptr ? ScaledSize(args.texture->height, args.texture->scale) : 0;
 
         if (args.copy && args.texture != nullptr && !RenderFormatIsDepth(args.surface->format) &&
             (args.downsampleSource != nullptr || args.expBias != 0 || args.clamp7e3))
@@ -1032,16 +1051,23 @@ namespace XenosBridge
         AddBarrier(args.source, RenderTextureLayout::COPY_SOURCE);
         AddBarrier(args.destination, RenderTextureLayout::COPY_DEST);
         FlushBarriers();
-        const uint32_t scale = args.source->scale;
+        const float scale = args.source->scale;
+        const uint32_t destinationX = uint32_t(std::floor(args.destinationX * scale + 0.001f));
+        const uint32_t destinationY = uint32_t(std::floor(args.destinationY * scale + 0.001f));
+        // Fractional scales round sizes up: keep the box inside both images.
+        const uint32_t sourceWidth = ScaledSize(args.source->width, scale), sourceHeight = ScaledSize(args.source->height, scale);
+        const uint32_t destinationWidth = std::max(1u, ScaledSize(args.destination->width, args.destination->scale) >> args.destinationMip);
+        const uint32_t destinationHeight = std::max(1u, ScaledSize(args.destination->height, args.destination->scale) >> args.destinationMip);
         RenderBox box;
         box.left = 0;
         box.top = 0;
-        box.right = args.width * scale;
-        box.bottom = args.height * scale;
+        box.right = std::min({ ScaledSize(args.width, scale), sourceWidth, destinationWidth > destinationX ? destinationWidth - destinationX : 0u });
+        box.bottom = std::min({ ScaledSize(args.height, scale), sourceHeight, destinationHeight > destinationY ? destinationHeight - destinationY : 0u });
         box.front = 0;
         box.back = 1;
-        g_commandLists[g_frame]->copyTextureRegion(RenderTextureCopyLocation::Subresource(args.destination->texture, args.destinationMip),
-            RenderTextureCopyLocation::Subresource(args.source->texture, 0), args.destinationX * scale, args.destinationY * scale, 0, &box);
+        if (box.right > 0 && box.bottom > 0)
+            g_commandLists[g_frame]->copyTextureRegion(RenderTextureCopyLocation::Subresource(args.destination->texture, args.destinationMip),
+                RenderTextureCopyLocation::Subresource(args.source->texture, 0), destinationX, destinationY, 0, &box);
         AddBarrier(args.source, RenderTextureLayout::SHADER_READ);
         AddBarrier(args.destination, RenderTextureLayout::SHADER_READ);
         FlushBarriers();
@@ -1053,7 +1079,7 @@ namespace XenosBridge
         if (cropped.texture == nullptr)
         {
             auto texture = g_userHeap.AllocPhysical<GuestTexture>(ResourceType::Texture);
-            texture->textureHolder = ::g_device->createTexture(RenderTextureDesc::Texture2D(width * full->scale, height * full->scale, 1, full->format));
+            texture->textureHolder = ::g_device->createTexture(RenderTextureDesc::Texture2D(ScaledSize(width, full->scale), ScaledSize(height, full->scale), 1, full->format));
             texture->texture = texture->textureHolder.get();
             texture->width = width;
             texture->height = height;
@@ -1203,7 +1229,7 @@ namespace XenosBridge
             g_framebuffer = framebuffer.get();
         }
         commandList->setPipeline(s_pipeline.get());
-        const uint32_t colorWidth = args.color->width * args.color->scale, colorHeight = args.color->height * args.color->scale;
+        const uint32_t colorWidth = ScaledSize(args.color->width, args.color->scale), colorHeight = ScaledSize(args.color->height, args.color->scale);
         commandList->setViewports(RenderViewport(0.0f, 0.0f, float(colorWidth), float(colorHeight), 0.0f, 1.0f));
         commandList->setScissors(RenderRect(0, 0, colorWidth, colorHeight));
         const uint32_t pushConstants[2] = { args.depth->descriptorIndex, args.stencilDescriptorIndex };
@@ -1242,7 +1268,7 @@ namespace XenosBridge
             if (entry.texture == nullptr || entry.texture->width != depth->width || entry.texture->height != depth->height)
             {
                 auto texture = g_userHeap.AllocPhysical<GuestTexture>(ResourceType::Texture);
-                texture->textureHolder = ::g_device->createTexture(RenderTextureDesc::Texture2D(depth->width * depth->scale, depth->height * depth->scale, 1,
+                texture->textureHolder = ::g_device->createTexture(RenderTextureDesc::Texture2D(ScaledSize(depth->width, depth->scale), ScaledSize(depth->height, depth->scale), 1,
                     RenderFormat::R8G8B8A8_UNORM, RenderTextureFlag::RENDER_TARGET));
                 texture->texture = texture->textureHolder.get();
                 texture->width = depth->width;
@@ -1329,8 +1355,8 @@ namespace XenosBridge
         if (mipped.texture == nullptr || mipped.levels != levels)
         {
             auto texture = g_userHeap.AllocPhysical<GuestTexture>(ResourceType::Texture);
-            const uint32_t scale = regions[0]->texture->scale;
-            texture->textureHolder = ::g_device->createTexture(RenderTextureDesc::Texture2D(width * scale, height * scale, levels, regions[0]->texture->format));
+            const float scale = regions[0]->texture->scale;
+            texture->textureHolder = ::g_device->createTexture(RenderTextureDesc::Texture2D(ScaledSize(width, scale), ScaledSize(height, scale), levels, regions[0]->texture->format));
             texture->texture = texture->textureHolder.get();
             texture->width = width;
             texture->height = height;
@@ -1406,7 +1432,7 @@ namespace XenosBridge
             if (atlas.texture == nullptr)
             {
                 auto texture = g_userHeap.AllocPhysical<GuestTexture>(ResourceType::Texture);
-                texture->textureHolder = ::g_device->createTexture(RenderTextureDesc::Texture2D(width * region.texture->scale, height * region.texture->scale, 1, info.format));
+                texture->textureHolder = ::g_device->createTexture(RenderTextureDesc::Texture2D(ScaledSize(width, region.texture->scale), ScaledSize(height, region.texture->scale), 1, info.format));
                 texture->texture = texture->textureHolder.get();
                 texture->width = width;
                 texture->height = height;
@@ -2252,7 +2278,7 @@ namespace XenosBridge
             for (char& c : label)
                 if (c == '/' || c == '.' || c == ' ')
                     c = '_';
-            FrameDumpCopy(label, g_renderTarget, g_renderTarget->width * g_renderTarget->scale, g_renderTarget->height * g_renderTarget->scale);
+            FrameDumpCopy(label, g_renderTarget, ScaledSize(g_renderTarget->width, g_renderTarget->scale), ScaledSize(g_renderTarget->height, g_renderTarget->scale));
             // The copy ended the render pass and moved the target out of COLOR_WRITE.
             AddBarrier(g_renderTarget, RenderTextureLayout::COLOR_WRITE);
             FlushBarriers();
@@ -2272,7 +2298,7 @@ namespace XenosBridge
         if (dumpLight)
         {
             // Before the state flush, so the copy doesn't break this draw's render pass setup.
-            FrameDumpCopy("light_before", g_renderTarget, g_renderTarget->width * g_renderTarget->scale, g_renderTarget->height * g_renderTarget->scale);
+            FrameDumpCopy("light_before", g_renderTarget, ScaledSize(g_renderTarget->width, g_renderTarget->scale), ScaledSize(g_renderTarget->height, g_renderTarget->scale));
             g_dirtyStates.renderTargetAndDepthStencil = true;
         }
         if (args.barrierBefore)
@@ -2340,7 +2366,7 @@ namespace XenosBridge
             SetDirtyValue(g_dirtyStates.sharedConstants, g_sharedConstants.colorExpBias[i], args.colorExpBias[i]);
 
         // Guest pixels -> host pixels of the scaled EDRAM surfaces.
-        const float scale = float(ResolutionScale());
+        const float scale = ResolutionScale();
         SetDirtyValue(g_dirtyStates.viewport, g_viewport.x, args.viewport.x * scale);
         SetDirtyValue(g_dirtyStates.viewport, g_viewport.y, args.viewport.y * scale);
         SetDirtyValue(g_dirtyStates.viewport, g_viewport.width, args.viewport.width * scale);
@@ -2349,10 +2375,11 @@ namespace XenosBridge
         SetDirtyValue(g_dirtyStates.viewport, g_viewport.minDepth, args.viewport.minDepth);
         SetDirtyValue(g_dirtyStates.viewport, g_viewport.maxDepth, args.viewport.maxDepth);
         SetDirtyValue(g_dirtyStates.scissorRect, g_scissorTestEnable, true);
-        SetDirtyValue(g_dirtyStates.scissorRect, g_scissorRect.left, args.scissor.left * int32_t(scale));
-        SetDirtyValue(g_dirtyStates.scissorRect, g_scissorRect.top, args.scissor.top * int32_t(scale));
-        SetDirtyValue(g_dirtyStates.scissorRect, g_scissorRect.right, args.scissor.right * int32_t(scale));
-        SetDirtyValue(g_dirtyStates.scissorRect, g_scissorRect.bottom, args.scissor.bottom * int32_t(scale));
+        const RenderRect scissor = ScaleRect(args.scissor, scale);
+        SetDirtyValue(g_dirtyStates.scissorRect, g_scissorRect.left, scissor.left);
+        SetDirtyValue(g_dirtyStates.scissorRect, g_scissorRect.top, scissor.top);
+        SetDirtyValue(g_dirtyStates.scissorRect, g_scissorRect.right, scissor.right);
+        SetDirtyValue(g_dirtyStates.scissorRect, g_scissorRect.bottom, scissor.bottom);
 
         for (uint32_t i = 0; i < 3; i++)
         {
@@ -2472,7 +2499,7 @@ namespace XenosBridge
 
         if (dumpLight)
         {
-            FrameDumpCopy("light_after", g_renderTarget, g_renderTarget->width * g_renderTarget->scale, g_renderTarget->height * g_renderTarget->scale);
+            FrameDumpCopy("light_after", g_renderTarget, ScaledSize(g_renderTarget->width, g_renderTarget->scale), ScaledSize(g_renderTarget->height, g_renderTarget->scale));
             g_dirtyStates.renderTargetAndDepthStencil = true;
             g_frameDumpLightPending = false;
             LOGF_IMPL(Utility, "Xenos", "framedump: light ({} {} {}) lighting pass dumped", g_frameDumpLight[0], g_frameDumpLight[1], g_frameDumpLight[2]);
@@ -2626,7 +2653,7 @@ namespace XenosBridge
         {
             static const bool s_lumProbe = Debug::Get("XENOS_LUM_PROBE") != nullptr;
             static constexpr uint32_t probeAddresses[7] = { 0x196C9000, 0x1BBDE000, 0x1BBDF000, 0x1BBE0000, 0x19705000, 0x19714000, 0x19720000 };
-            struct ProbeSlot { std::unique_ptr<RenderBuffer> buffers[7]; uint32_t texels[7]{}; uint32_t widths[7]{}; uint32_t scales[7]{}; uint32_t frame = 0; bool pending = false; };
+            struct ProbeSlot { std::unique_ptr<RenderBuffer> buffers[7]; uint32_t texels[7]{}; uint32_t widths[7]{}; float scales[7]{}; uint32_t frame = 0; bool pending = false; };
             static ProbeSlot s_slots[NUM_FRAMES + 2];
             static uint32_t s_probeFrame = 0;
             if (s_lumProbe)
@@ -2642,7 +2669,7 @@ namespace XenosBridge
                         const float* data = reinterpret_cast<const float*>(slot.buffers[i]->map());
                         if (data != nullptr)
                         {
-                            if (i == 6) { const uint32_t n = 5 * std::max(1u, slot.scales[i]); double sum = 0; for (uint32_t y = 0; y < n; y++) for (uint32_t x = 0; x < n; x++) sum += data[y * slot.widths[i] + x]; values[i] = float(sum / (n * n)); }
+                            if (i == 6) { const uint32_t n = ScaledSize(5, std::max(1.0f, slot.scales[i])); double sum = 0; for (uint32_t y = 0; y < n; y++) for (uint32_t x = 0; x < n; x++) sum += data[y * slot.widths[i] + x]; values[i] = float(sum / (n * n)); }
                             else if (i == 0 || i >= 4) { double sum = 0; for (uint32_t t = 0; t < slot.texels[i]; t++) sum += data[t]; values[i] = float(sum / std::max(1u, slot.texels[i])); }
                             else values[i] = data[0];
                         }
@@ -2664,7 +2691,7 @@ namespace XenosBridge
                         FlushBarriers();
                         ExecutePendingStretchRectCommands(source, nullptr);
                     }
-                    const uint32_t hostWidth = texture->width * texture->scale, hostHeight = texture->height * texture->scale;
+                    const uint32_t hostWidth = ScaledSize(texture->width, texture->scale), hostHeight = ScaledSize(texture->height, texture->scale);
                     slot.texels[i] = hostWidth * hostHeight;
                     slot.widths[i] = hostWidth;
                     slot.scales[i] = texture->scale;
@@ -2728,8 +2755,8 @@ namespace XenosBridge
                 ExecutePendingStretchRectCommands(source, nullptr);
             }
             auto* texture = requestedTexture;
-            g_readbackWidth = texture->width * texture->scale;
-            g_readbackHeight = texture->height * texture->scale;
+            g_readbackWidth = ScaledSize(texture->width, texture->scale);
+            g_readbackHeight = ScaledSize(texture->height, texture->scale);
             g_readbackFormat = texture->format;
             g_readbackIsFrontbuffer = false;
             g_readbackBuffer = ::g_device->createBuffer(RenderBufferDesc::ReadbackBuffer(uint64_t(g_readbackWidth) * g_readbackHeight * RenderFormatSize(texture->format)));
@@ -2743,12 +2770,12 @@ namespace XenosBridge
         else if (requestedScreenshot && requested != nullptr && !RenderFormatIsDepth(requested->format))
         {
             auto* surface = requested;
-            const uint32_t hostWidth = surface->width * surface->scale, hostHeight = surface->height * surface->scale;
+            const uint32_t hostWidth = ScaledSize(surface->width, surface->scale), hostHeight = ScaledSize(surface->height, surface->scale);
             g_readbackWidth = hostWidth;
             g_readbackHeight = hostHeight;
             // The frontbuffer: only its top rows are the picture (rows are read at full width).
             if (surface == g_presentSurface && g_presentHeight != 0 && g_presentWidth == surface->width)
-                g_readbackHeight = std::min(g_readbackHeight, g_presentHeight * surface->scale);
+                g_readbackHeight = std::min(g_readbackHeight, ScaledSize(g_presentHeight, surface->scale));
             g_readbackFormat = surface->format;
             g_readbackIsFrontbuffer = surface == g_presentSurface;
             g_readbackBuffer = ::g_device->createBuffer(RenderBufferDesc::ReadbackBuffer(uint64_t(hostWidth) * hostHeight * RenderFormatSize(surface->format)));
@@ -2809,7 +2836,7 @@ namespace XenosBridge
                     for (uint32_t level = 0; level < entry.second; level++)
                     {
                         GuestTexture* texture = entry.first;
-                        const uint32_t w = std::max(1u, (texture->width * texture->scale) >> level), h = std::max(1u, (texture->height * texture->scale) >> level);
+                        const uint32_t w = std::max(1u, ScaledSize(texture->width, texture->scale) >> level), h = std::max(1u, ScaledSize(texture->height, texture->scale) >> level);
                         FrameDumpCopy(fmt::format("mips_{:08X}_{}", base, level), texture, w, h, level);
                     }
                     continue;
@@ -2834,7 +2861,7 @@ namespace XenosBridge
                     FlushBarriers();
                     ExecutePendingStretchRectCommands(source, nullptr);
                 }
-                FrameDumpCopy(fmt::format("{:08X}", rawAddress), texture, texture->width * texture->scale, texture->height * texture->scale);
+                FrameDumpCopy(fmt::format("{:08X}", rawAddress), texture, ScaledSize(texture->width, texture->scale), ScaledSize(texture->height, texture->scale));
             }
             for (const std::string& name : g_frameDumpAfterPending)
                 LOGF_IMPL(Utility, "Xenos", "framedump: no draw with pixel shader '{}' in frame {}", name, g_frameIndex);
@@ -2898,7 +2925,7 @@ namespace XenosBridge
             texture = g_userHeap.AllocPhysical<GuestTexture>(ResourceType::Texture);
             // Depth resolves are written by video.cpp's depth copy pass (a depth attachment) and
             // sampled through a depth-aspect view, which plume derives from DEPTH_TARGET.
-            RenderTextureDesc desc = RenderTextureDesc::Texture2D(width * surface->scale, height * surface->scale, 1, surface->format,
+            RenderTextureDesc desc = RenderTextureDesc::Texture2D(ScaledSize(width, surface->scale), ScaledSize(height, surface->scale), 1, surface->format,
                 RenderFormatIsDepth(surface->format) ? RenderTextureFlag::DEPTH_TARGET : RenderTextureFlag::RENDER_TARGET);
             texture->textureHolder = ::g_device->createTexture(desc);
             texture->texture = texture->textureHolder.get();
@@ -3333,8 +3360,8 @@ namespace XenosBridge
         RenderBox box;
         box.left = 0;
         box.top = 0;
-        box.right = std::min(args.texture->width * args.texture->scale, args.depth->width * args.depth->scale);
-        box.bottom = std::min(args.texture->height * args.texture->scale, args.depth->height * args.depth->scale);
+        box.right = std::min(ScaledSize(args.texture->width, args.texture->scale), ScaledSize(args.depth->width, args.depth->scale));
+        box.bottom = std::min(ScaledSize(args.texture->height, args.texture->scale), ScaledSize(args.depth->height, args.depth->scale));
         box.front = 0;
         box.back = 1;
         auto& commandList = g_commandLists[g_frame];
@@ -3375,7 +3402,7 @@ namespace XenosBridge
         SetFramebuffer(nullptr, args.depth, true);
         const RenderRect rect(0, 0, box.right, box.bottom);
         commandList->clearDepthStencil(false, true, 0.0f, 0x80, &rect, 1);
-        commandList->setViewports(RenderViewport(0.0f, 0.0f, float(args.depth->width * args.depth->scale), float(args.depth->height * args.depth->scale), 0.0f, 1.0f));
+        commandList->setViewports(RenderViewport(0.0f, 0.0f, float(ScaledSize(args.depth->width, args.depth->scale)), float(ScaledSize(args.depth->height, args.depth->scale)), 0.0f, 1.0f));
         commandList->setScissors(rect);
         commandList->setPipeline(s_stencilPipeline.get());
         commandList->drawInstanced(3, 1, 0, 0);
@@ -3435,9 +3462,9 @@ namespace XenosBridge
         FlushBarriers();
 
         SetFramebuffer(nullptr, args.depth, true);
-        commandList->setViewports(RenderViewport(0.0f, 0.0f, float(args.depth->width * args.depth->scale), float(args.depth->height * args.depth->scale), 0.0f, 1.0f));
-        commandList->setScissors(RenderRect(0, 0, std::min(args.depth->width * args.depth->scale, args.color->width * args.color->scale),
-            std::min(args.depth->height * args.depth->scale, args.color->height * args.color->scale)));
+        commandList->setViewports(RenderViewport(0.0f, 0.0f, float(ScaledSize(args.depth->width, args.depth->scale)), float(ScaledSize(args.depth->height, args.depth->scale)), 0.0f, 1.0f));
+        commandList->setScissors(RenderRect(0, 0, std::min(ScaledSize(args.depth->width, args.depth->scale), ScaledSize(args.color->width, args.color->scale)),
+            std::min(ScaledSize(args.depth->height, args.depth->scale), ScaledSize(args.color->height, args.color->scale))));
 
         uint32_t pushConstant = args.color->descriptorIndex;
         commandList->setPipeline(s_depthPipeline.get());
