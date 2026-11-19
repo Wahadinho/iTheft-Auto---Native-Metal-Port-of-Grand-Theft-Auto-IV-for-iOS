@@ -3753,6 +3753,39 @@ namespace XenosBridge
 
         // Shaders and declaration.
         GuestShader* vs = GetShader(vsContainer, ResourceType::VertexShader);
+        // RELIBERTY_XENOS_LIGHT_LOG: one line per frame with the camera (VS c12-c15 of the deferred
+        // base pass, deferred_lighting/0 + /21 or /23) and every deferred light volume the game drew
+        // (color pass of deferred_lighting/25, /27, /35: VS c208.x type, c209 position, c212.x
+        // radius, c210 direction, c216.x cone angle), to check the game's light culling over time.
+        static const bool s_lightLog = Debug::Get("XENOS_LIGHT_LOG") != nullptr;
+        if (s_lightLog && psContainer != nullptr && (Reg(RB_COLOR_MASK) & 0xF) != 0)
+        {
+            static std::string s_line;
+            static uint32_t s_lineFrame = UINT32_MAX;
+            if (s_lineFrame != g_frameIndex)
+            {
+                if (!s_line.empty())
+                    LOGF_IMPL(Utility, "Xenos", "lights f{}:{}", s_lineFrame, s_line);
+                s_line.clear();
+                s_lineFrame = g_frameIndex;
+            }
+            GuestShader* lightPs = GetShader(psContainer, ResourceType::PixelShader);
+            const char* psName = lightPs != nullptr && lightPs->shaderCacheEntry != nullptr ? lightPs->shaderCacheEntry->filename : "";
+            const auto* aluRaw = reinterpret_cast<const uint32_t*>(g_memory.base + 0x7FC80000 + SHADER_CONSTANT_ALU * 4);
+            auto c = [&](uint32_t reg, uint32_t k) { return std::bit_cast<float>(ByteSwap(aluRaw[reg * 4 + k])); };
+            const std::string_view ps(psName);
+            if (ps == "shaders/deferred_lighting/21.xsh" || ps == "shaders/deferred_lighting/23.xsh")
+            {
+                if (s_line.find(" cam") == std::string::npos)
+                    s_line += fmt::format(" cam {:.4f} {:.4f} {:.4f} {:.4f} {:.4f} {:.4f} {:.4f} {:.4f} {:.4f} {:.3f} {:.3f} {:.3f} |",
+                        c(12, 0), c(12, 1), c(12, 2), c(13, 0), c(13, 1), c(13, 2), c(14, 0), c(14, 1), c(14, 2), c(15, 0), c(15, 1), c(15, 2));
+            }
+            else if (ps == "shaders/deferred_lighting/25.xsh" || ps == "shaders/deferred_lighting/27.xsh" || ps == "shaders/deferred_lighting/35.xsh")
+            {
+                s_line += fmt::format(" {} {:g} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.3f} {:.2f} {:.2f} {:.2f} {:.2f};", ps.substr(26, 2),
+                    c(208, 0), c(209, 0), c(209, 1), c(209, 2), c(212, 0), c(210, 0), c(210, 1), c(210, 2), c(216, 0), c(219, 0), c(219, 1), c(219, 2), c(219, 3));
+            }
+        }
         if (TraceFrame())
         {
             GuestShader* tracePs = psContainer != nullptr ? GetShader(psContainer, ResourceType::PixelShader) : nullptr;
