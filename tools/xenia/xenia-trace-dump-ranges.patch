@@ -1,0 +1,143 @@
+diff --git a/src/xenia/gpu/command_processor.h b/src/xenia/gpu/command_processor.h
+index b437a1c..c163e52 100644
+--- a/src/xenia/gpu/command_processor.h
++++ b/src/xenia/gpu/command_processor.h
+@@ -135,6 +135,8 @@ class CommandProcessor {
+   virtual void Shutdown();
+ 
+   void CallInThread(std::function<void()> fn);
++  // Trace dump: copy GPU-written shared memory (resolves, memexport) into guest memory.
++  virtual void DownloadGpuWrittenToGuest() {}
+ 
+   virtual void ClearCaches();
+ 
+diff --git a/src/xenia/gpu/trace_dump.cc b/src/xenia/gpu/trace_dump.cc
+index b3d4942..1560a12 100644
+--- a/src/xenia/gpu/trace_dump.cc
++++ b/src/xenia/gpu/trace_dump.cc
+@@ -161,6 +161,40 @@ int TraceDump::Run() {
+     result = 1;
+   }
+ 
++  // XENIA_TRACE_DUMP_RANGES="addr:size[,addr:size...]" (hex): save these guest physical
++  // memory ranges after playback (with --readback_resolve=full they hold the resolve results).
++  if (const char* ranges = getenv("XENIA_TRACE_DUMP_RANGES")) {
++    std::atomic<bool> downloaded{false};
++    graphics_system_->command_processor()->CallInThread([&]() {
++      graphics_system_->command_processor()->DownloadGpuWrittenToGuest();
++      downloaded = true;
++    });
++    for (int i = 0; i < 1000 && !downloaded; ++i) {
++      xe::threading::Sleep(std::chrono::milliseconds(10));
++    }
++    if (!downloaded) XELOGE("Trace dump: GPU memory download did not run");
++    std::string list(ranges);
++    size_t start = 0;
++    while (start < list.size()) {
++      size_t end = list.find(',', start);
++      if (end == std::string::npos) end = list.size();
++      std::string item = list.substr(start, end - start);
++      size_t colon = item.find(':');
++      if (colon != std::string::npos) {
++        uint32_t address = uint32_t(std::stoul(item.substr(0, colon), nullptr, 16));
++        uint32_t size = uint32_t(std::stoul(item.substr(colon + 1), nullptr, 16));
++        auto path = base_output_path_;
++        path.replace_extension(fmt::format("{:08X}.bin", address));
++        FILE* file = filesystem::OpenFile(path, "wb");
++        if (file) {
++          fwrite(graphics_system_->memory()->TranslatePhysical<const uint8_t*>(address), 1, size, file);
++          fclose(file);
++        }
++      }
++      start = end + 1;
++    }
++  }
++
+   player_.reset();
+   emulator_.reset();
+   return result;
+diff --git a/src/xenia/gpu/vulkan/vulkan_command_processor.cc b/src/xenia/gpu/vulkan/vulkan_command_processor.cc
+index fd27bcb..b4933bf 100644
+--- a/src/xenia/gpu/vulkan/vulkan_command_processor.cc
++++ b/src/xenia/gpu/vulkan/vulkan_command_processor.cc
+@@ -4265,6 +4265,17 @@ void VulkanCommandProcessor::InitializeTrace() {
+   }
+ }
+ 
++void VulkanCommandProcessor::DownloadGpuWrittenToGuest() {
++  if (!BeginSubmission(true)) {
++    return;
++  }
++  if (!shared_memory_->InitializeTraceSubmitDownloads()) {
++    return;
++  }
++  AwaitAllQueueOperationsCompletion();
++  shared_memory_->CompleteDownloadsToGuest();
++}
++
+ void VulkanCommandProcessor::PollCompletedSubmission() {
+   // Strict ZPD can skip unnecessary work here that can wait for the next full
+   // CheckSubmissionCompletionAndDeviceLoss and it's not needed for retirement.
+diff --git a/src/xenia/gpu/vulkan/vulkan_command_processor.h b/src/xenia/gpu/vulkan/vulkan_command_processor.h
+index 21ead0e..d23bfb1 100644
+--- a/src/xenia/gpu/vulkan/vulkan_command_processor.h
++++ b/src/xenia/gpu/vulkan/vulkan_command_processor.h
+@@ -292,6 +292,11 @@ class VulkanCommandProcessor final : public CommandProcessor {
+ 
+   void InitializeTrace() override;
+ 
++ public:
++  void DownloadGpuWrittenToGuest() override;
++
++ protected:
++
+  private:
+   struct CommandBuffer {
+     VkCommandPool pool;
+diff --git a/src/xenia/gpu/vulkan/vulkan_shared_memory.cc b/src/xenia/gpu/vulkan/vulkan_shared_memory.cc
+index fe8dc64..68e5e9a 100644
+--- a/src/xenia/gpu/vulkan/vulkan_shared_memory.cc
++++ b/src/xenia/gpu/vulkan/vulkan_shared_memory.cc
+@@ -334,6 +334,30 @@ void VulkanSharedMemory::InitializeTraceCompleteDownloads() {
+   ResetTraceDownload();
+ }
+ 
++void VulkanSharedMemory::CompleteDownloadsToGuest() {
++  if (!trace_download_buffer_memory_) {
++    return;
++  }
++  const ui::vulkan::VulkanDevice* const vulkan_device =
++      command_processor_.GetVulkanDevice();
++  const ui::vulkan::VulkanDevice::Functions& dfn = vulkan_device->functions();
++  const VkDevice device = vulkan_device->device();
++  void* download_mapping;
++  if (dfn.vkMapMemory(device, trace_download_buffer_memory_, 0, VK_WHOLE_SIZE,
++                      0, &download_mapping) == VK_SUCCESS) {
++    uint32_t download_buffer_offset = 0;
++    for (const auto& download_range : trace_download_ranges()) {
++      std::memcpy(memory().TranslatePhysical(download_range.first),
++                  reinterpret_cast<const uint8_t*>(download_mapping) +
++                      download_buffer_offset,
++                  download_range.second);
++      download_buffer_offset += download_range.second;
++    }
++    dfn.vkUnmapMemory(device, trace_download_buffer_memory_);
++  }
++  ResetTraceDownload();
++}
++
+ bool VulkanSharedMemory::AllocateSparseHostGpuMemoryRange(
+     uint32_t offset_allocations, uint32_t length_allocations) {
+   if (!length_allocations) {
+diff --git a/src/xenia/gpu/vulkan/vulkan_shared_memory.h b/src/xenia/gpu/vulkan/vulkan_shared_memory.h
+index 7defe21..e106cc2 100644
+--- a/src/xenia/gpu/vulkan/vulkan_shared_memory.h
++++ b/src/xenia/gpu/vulkan/vulkan_shared_memory.h
+@@ -57,6 +57,7 @@ class VulkanSharedMemory : public SharedMemory {
+   // Returns true if any downloads were submitted to the command processor.
+   bool InitializeTraceSubmitDownloads();
+   void InitializeTraceCompleteDownloads();
++  void CompleteDownloadsToGuest();
+ 
+  protected:
+   bool AllocateSparseHostGpuMemoryRange(uint32_t offset_allocations,

@@ -55,7 +55,7 @@ Settings worth knowing (`config.toml`):
 
 | Setting | Default | |
 |---|---|---|
-| `[Graphics] ExposureScale` | `2.0` | tone-mapping compensation; 2 matches the console's brightness |
+| `[Graphics] ExposureScale` | `1.0` | extra tone-mapping exposure divisor; 1 renders as the console |
 | `[Graphics] DisplayGammaRamp` | `true` | apply the gamma ramp the game programs for the TV, as on the console |
 | `[Graphics] DisplayGammaType` | `2` | the TV the game is told about: 1 sRGB, 2 BT.709 (HDTV), 3 power 2.22 |
 | `[Graphics] AdrenoGmemRendering` | `false` | let Turnip use tiled (GMEM) rendering; direct rendering is faster here |

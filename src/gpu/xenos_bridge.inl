@@ -1991,6 +1991,7 @@ namespace XenosBridge
         float alphaRef;
         uint32_t unsignedFloatTargets; // bit i: RT i is k_2_10_10_10_FLOAT (see SPEC_CONSTANT_UNSIGNED_FLOAT_RT0)
         uint32_t unsignedFloatBlendTargets; // same, with blending on: alpha-only clamp (SPEC_CONSTANT_UNSIGNED_FLOAT_BLEND_RT0)
+        float colorExpBias[4]; // RB_COLOR_INFO exponent bias of each render target, as 2^bias
         RenderViewport viewport;
         RenderRect scissor;
         GuestSurface* extraTargets[3];
@@ -2135,6 +2136,8 @@ namespace XenosBridge
             if (args.alphaTest)
                 SetDirtyValue(g_dirtyStates.sharedConstants, g_sharedConstants.alphaThreshold, args.alphaRef);
         }
+        for (uint32_t i = 0; i < 4; i++)
+            SetDirtyValue(g_dirtyStates.sharedConstants, g_sharedConstants.colorExpBias[i], args.colorExpBias[i]);
 
         SetDirtyValue(g_dirtyStates.viewport, g_viewport.x, args.viewport.x);
         SetDirtyValue(g_dirtyStates.viewport, g_viewport.y, args.viewport.y);
@@ -3087,11 +3090,11 @@ namespace XenosBridge
     }
 
     static bool g_traceThisFrame = false;
-    // Default 2: our image is about twice as bright as the 360 (user's footage comparison, 2026-11-17);
-    // the cause is not found yet, this compensates in the tone map until it is.
+    // Tone-mapping compensation, default 1 (it was 2 while the RB_COLOR_INFO exponent bias was
+    // missing and the light buffer came out twice as bright).
     // Tone-mapping compensation (Config::ExposureScale; dev builds: RELIBERTY_XENOS_EXPOSURE_SCALE
     // or the live file exposure_scale override it). Updated at each swap.
-    static float g_exposureScale = 2.0f;
+    static float g_exposureScale = 1.0f;
     // Sun shadow caster bookkeeping for the frame (batches start at the stencil marking draws of
     // the sector passes) and the debug skip read from <debug dir>/skip_casters (swap handler):
     //   b<first>[-<last>]  skip the caster draws of those batches (1-4)
@@ -4240,6 +4243,15 @@ namespace XenosBridge
         args.unsignedFloatBlendTargets = 0;
         {
             static constexpr uint32_t infoRegisters[4] = { RB_COLOR_INFO, 0x2003, 0x2004, 0x2005 };
+            // RB_COLOR_INFO bits 20-25: signed exponent bias, the pixel shader's color output is
+            // scaled by 2^bias before blending and the store (GTA IV draws its lights at -1, i.e.
+            // half, into the 7e3 light buffer). RELIBERTY_XENOS_NO_COLOR_EXP_BIAS ignores it.
+            static const bool s_noColorExpBias = Debug::Get("XENOS_NO_COLOR_EXP_BIAS") != nullptr;
+            for (uint32_t i = 0; i < 4; i++)
+            {
+                const int32_t bias = int32_t(Reg(infoRegisters[i]) << 6) >> 26;
+                args.colorExpBias[i] = s_noColorExpBias ? 1.0f : std::ldexp(1.0f, bias);
+            }
             for (uint32_t i = 0; i < 4; i++)
             {
                 const uint32_t format = (Reg(infoRegisters[i]) >> 16) & 0xF;

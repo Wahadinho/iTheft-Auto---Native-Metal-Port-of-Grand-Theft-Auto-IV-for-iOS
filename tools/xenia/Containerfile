@@ -1,0 +1,4 @@
+FROM docker.io/library/archlinux:latest
+RUN pacman -Syu --noconfirm --needed base-devel git python cmake ninja clang llvm lld gtk3 lz4 systemd-libs \
+    alsa-lib libpulse pipewire vulkan-headers vulkan-icd-loader libx11 libxcb glslang spirv-tools pkgconf && pacman -Scc --noconfirm
+ENV CC=clang CXX=clang++

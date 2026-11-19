@@ -674,3 +674,22 @@ Sun shadow map: a camera-warped (perspective) 1280x1280 map, re-fitted to the vi
 its texels move when the camera turns and shadow edges re-rasterise (the "repaint" while turning is
 probably this, with 4 point-sampled taps per receiver). `deferred_lighting/21` fetches it with the
 fetch constant's filters (no instruction overrides: mag/min/mip "use fetch constant"), point here.
+
+## Light buffer twice too bright: RB_COLOR_INFO exponent bias (2026-11-19)
+
+- **Symptom:** lamp-lit areas much brighter than the 360/Xenia at night, so turning the camera
+  toward lamps brightened the whole image (the "mode switch" the user saw), and the whole game
+  had needed `ExposureScale = 2` ("about 2x too bright, cause not found").
+- **How it was found:** Xenia (original code) as the reference, with a trace-enabled build
+  (`tools/xenia`). Stage by stage at the same view (Comrades Bar, night, SGTA401):
+  - adapted luminance equal (17.25 vs 17.19, both at the timecycle minimum), tone-map constants
+    c208-c221 equal, gamma ramp table equal;
+  - HDR scene (resolve of EDRAM 0x2D0, 7e3, copy exp bias +1 in both) 2.1-2.4x Xenia's.
+- **Cause:** RB_COLOR_INFO bits 20-25 hold a signed exponent bias that scales the pixel shader's
+  color output by 2^bias before blending and the store. GTA IV draws its deferred lights into the
+  7e3 light buffer with bias -1 (356 draws in the traced frame); the bridge ignored the field.
+- **Fix:** `g_ColorExpBias(i)` (shared constants offset 384) multiplies `oC<i>` after the alpha
+  test and before the 7e3 clamp, as Xenia does; `ExposureScale` now defaults to 1. Afterwards the
+  HDR scene is within ~7% of Xenia's (R 1.03/B 1.17 vs 1.10/1.26) and the measured luminance
+  4.14 vs 4.66 (slightly different camera). `RELIBERTY_XENOS_NO_COLOR_EXP_BIAS` restores the old
+  behaviour.

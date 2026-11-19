@@ -62,9 +62,9 @@ CONFIG_DEFINE_ENUM_LOCALISED("Video", EReflectionResolution, ReflectionResolutio
 CONFIG_DEFINE_ENUM_LOCALISED("Video", ERadialBlur, RadialBlur, ERadialBlur::Original, false);
 
 // reliberty's own settings.
-// ExposureScale: tone-mapping compensation; 1 = as emulated, 2 = matches Xbox 360 footage (the
-// emulated scene comes out about twice as bright; the cause is not found yet).
-CONFIG_DEFINE("Graphics", float, ExposureScale, 2.0f, false);
+// ExposureScale: extra tone-mapping exposure divisor; 1 = as the game renders (matches Xenia and
+// the 360). It used to default to 2 to hide the missing RB_COLOR_INFO exponent bias (fixed).
+CONFIG_DEFINE("Graphics", float, ExposureScale, 1.0f, false);
 // DisplayGammaRamp: apply the gamma ramp the game programs into the 360's display output (as on the
 // console); false uses a fixed curve. DisplayGammaType: what the game is told the TV is,
 // 1 = sRGB, 2 = BT.709 (HDTV, like Xenia), 3 = power 2.22.
