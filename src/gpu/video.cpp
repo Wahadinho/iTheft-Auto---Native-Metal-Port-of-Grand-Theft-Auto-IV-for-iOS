@@ -4649,10 +4649,15 @@ static void SanitizePipelineState(PipelineState& pipelineState)
     if (pipelineState.slopeScaledDepthBias == 0.0f)
         pipelineState.slopeScaledDepthBias = 0.0f; // Remove sign.
 
+    // RT0 stays in the pipeline (with a zero write mask) while an extra target writes: MRT
+    // attachments follow it, and passes like GTA IV's AA edge pass write only RT2.
+    const bool extraTargetWrites = pipelineState.extraColorWriteEnable[0] != 0 || pipelineState.extraColorWriteEnable[1] != 0 ||
+        pipelineState.extraColorWriteEnable[2] != 0;
     if (!pipelineState.colorWriteEnable)
     {
         pipelineState.alphaBlendEnable = false;
-        pipelineState.renderTargetFormat = RenderFormat::UNKNOWN;
+        if (!extraTargetWrites)
+            pipelineState.renderTargetFormat = RenderFormat::UNKNOWN;
     }
 
     if (!pipelineState.alphaBlendEnable)
@@ -5143,7 +5148,10 @@ static constexpr float COMMON_SLOPE_SCALED_DEPTH_BIAS_VALUE = 1.0f;
 
 static void FlushRenderStateForRenderThread()
 {
-    auto renderTarget = g_pipelineState.colorWriteEnable ? g_renderTarget : nullptr;
+    const bool extraTargetWrites = (g_extraRenderTargets[0] != nullptr && g_pipelineState.extraColorWriteEnable[0] != 0) ||
+        (g_extraRenderTargets[1] != nullptr && g_pipelineState.extraColorWriteEnable[1] != 0) ||
+        (g_extraRenderTargets[2] != nullptr && g_pipelineState.extraColorWriteEnable[2] != 0);
+    auto renderTarget = (g_pipelineState.colorWriteEnable || extraTargetWrites) ? g_renderTarget : nullptr;
     auto depthStencil = g_pipelineState.zEnable || g_pipelineState.stencilEnable ? g_depthStencil : nullptr;
 
     bool foundAny = PopulateBarriersForStretchRect(renderTarget, depthStencil);

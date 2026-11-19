@@ -735,7 +735,30 @@ appear only while the camera moves (or flicker on small motions, ~1.2 s period i
   clauses, both paraboloid halves, register-LOD fetch; no vector/scalar ordering hazard.
 - Car paint (`gta_vehicle_paint*/11`, G-buffer pass) samples only slots 0-2; the depth-as-8888
   texture seen in its slot 6 in moving frames is a leftover binding it does not use.
-Next: the same moment in both (a Xenia trace and a reliberty capture at a reflective car, still)
-and compare the G-buffer channels the reflection pass reads (gb1/gb2 at the car) and the pass
-output. Headless repro is blocked by replay timing: walk-out replays desync with load time
-(Niko stops inside); a replay timed from "gameplay started" plus a position check would fix it.
+
+Same car, headless (`REPLAY=car-reflection`, ends at the parked car) against Xenia trace
+`545407F2_6507.xtr` (dumped with `XENIA_TRACE_DUMP_COMMAND`, decoded with `tools/xenia/detile.py`;
+Xenia's 8888 resolves come out as B,G,R,A bytes):
+- reflection map and mips: same level ratios (Xenia 0.83/0.75/0.69, ours 0.85/0.76/0.70);
+- G-buffer on car pixels (stencil 2): gb0, gb1 incl. packed alpha (72.5 vs 74.1) and gb2 RGB
+  match; **gb2 alpha differed: Xenia ~1, ours 255** (see the MRT fix below);
+- `/23` and `/27` are the base ambient/reflection passes for every surface, not car specific:
+  skipping both drops road and walls as much as the car.
+
+### Fixed: draws writing only MRT 1-3 were dropped
+
+Per tile, the G-buffer's 2x MSAA RT0 is resolved twice without downsampling (0x1B116000 and
+0x1B846000: the two samples), then `deferred_lighting/62` (`PS_AAMergeFragments`) compares them
+plus 4 neighbour taps and writes an AA edge code (0-15/255) into **RT2 alpha only** (colormask
+0x800), resolved with gb2. We dropped that draw twice over: the MRT binding stopped at the first
+target with a zero mask (RT1), and video.cpp unbound RT0 (and with it all MRT attachments) when
+RT0's own mask was 0. So cars and characters kept their G-buffer shader's gb2.w = 1. Both fixed:
+extra targets bind up to the last one that writes, RT0 stays bound with mask 0 while an extra
+target writes. gb2.w is now 0 everywhere (no host MSAA, so the two "samples" are equal and no
+pixel is an edge; Xenia has a few edge codes). `XENOS_CONTIGUOUS_MRT` restores the old binding.
+The visible effect on car reflections is small (HDR on the previously flagged pixels moved by
+~2%); the flat paint is still open.
+
+Next: the reflection term per pixel from the float data (`screenshot.f32`, the 8-bit HDR
+screenshots clip at 1): emulate `/23` for car pixels from our G-buffer + reflection map and compare
+with our `/23` on/off difference, then with Xenia's pass output at the same pixels.

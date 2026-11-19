@@ -3722,7 +3722,12 @@ namespace XenosBridge
             }
         }
         static const bool s_debugPs = Debug::Get("XENOS_DEBUG_PS") != nullptr;
-        if (s_debugPs && (Reg(RB_SURFACE_INFO) & 0x30000) != 0 && info.indexAddress != 0 && info.count > 6)
+        // XENOS_DEBUG_PS_SHADER=<name>: the same magenta (alpha 1, all targets) for draws whose pixel
+        // shader file name contains <name>, to see where (and whether) a pass writes.
+        static const char* s_debugPsShader = Debug::Get("XENOS_DEBUG_PS_SHADER");
+        const bool debugThisPs = s_debugPsShader != nullptr && ps != nullptr && ps->shaderCacheEntry != nullptr &&
+            strstr(ps->shaderCacheEntry->filename, s_debugPsShader) != nullptr;
+        if (debugThisPs || (s_debugPs && (Reg(RB_SURFACE_INFO) & 0x30000) != 0 && info.indexAddress != 0 && info.count > 6))
         {
             static GuestShader* s_debugShader = nullptr;
             if (s_debugShader == nullptr)
@@ -4271,13 +4276,26 @@ namespace XenosBridge
                 args.alphaRef = 0.5f;
             }
         }
-        // MRT: targets 1-3 are used while their write mask is non-zero (contiguous from RT1).
+        // MRT: targets 1-3 are bound up to the last one with a non-zero write mask; the ones before
+        // it are bound too, with their (possibly zero) mask. GTA IV's AA edge pass
+        // (deferred_lighting/62, PS_AAMergeFragments) writes only RT2 alpha (mask 0x800); stopping
+        // at the masked RT1 dropped it, so every car and character kept gb2.w = 1 ("AA fragment")
+        // and the deferred reflection/ambient passes treated them as edges: flat car paint.
+        // RELIBERTY_XENOS_CONTIGUOUS_MRT restores the old rule (A/B).
         static const bool s_noMrt = Debug::Get("XENOS_NO_MRT") != nullptr;
-        for (uint32_t i = 0; i < 3 && !s_noMrt; i++)
+        static const bool s_contiguousMrt = Debug::Get("XENOS_CONTIGUOUS_MRT") != nullptr;
+        uint32_t extraCount = 0;
+        for (uint32_t i = 0; i < 3; i++)
+        {
+            const uint32_t mask = (colorMask >> (4 * (i + 1))) & 0xF;
+            if (s_contiguousMrt && mask == 0)
+                break;
+            if (mask != 0)
+                extraCount = i + 1;
+        }
+        for (uint32_t i = 0; i < extraCount && !s_noMrt; i++)
         {
             const uint8_t mask = uint8_t((colorMask >> (4 * (i + 1))) & 0xF);
-            if (mask == 0 || (i > 0 && args.extraTargets[i - 1] == nullptr))
-                break;
             args.extraTargets[i] = GetColorSurface(i + 1);
             args.extraWriteMasks[i] = mask;
             // RB_BLENDCONTROL1..3 (0x2209-0x220B): each MRT target has its own blend.
@@ -4467,6 +4485,13 @@ namespace XenosBridge
                 (Reg(RB_DEPTHCONTROL) >> 1) & 1, (Reg(RB_DEPTHCONTROL) >> 2) & 1, Reg(RB_SURFACE_INFO) & 0x3FFF, (Reg(RB_SURFACE_INFO) >> 16) & 3,
                 args.scissor.left, args.scissor.top, args.scissor.right, args.scissor.bottom, args.viewport.width, args.viewport.height, args.viewport.x, args.viewport.y,
                 Reg(PA_SC_WINDOW_OFFSET), info.vertexShaderAddress, info.pixelShaderAddress, args.vertexCount);
+        if (TraceFrame() && args.extraTargets[0] != nullptr)
+        {
+            std::string mrt;
+            for (uint32_t i = 0; i < 3 && args.extraTargets[i] != nullptr; i++)
+                mrt += fmt::format(" rt{} {} write 0x{:X}", i + 1, static_cast<const void*>(args.extraTargets[i]), args.extraWriteMasks[i]);
+            LOGF_IMPL(Utility, "Xenos", "trace f{} draw {} mrt{}", g_frameIndex, g_draws.load(), mrt);
+        }
         if (TraceFrame())
         {
             // Primitive type and, for small draws (fullscreen passes, marking rects), the first
@@ -4548,7 +4573,7 @@ namespace XenosBridge
             NoteSurfaceWrite(GetColorSurface(0));
         for (uint32_t i = 0; i < 3; i++)
         {
-            if (args.extraTargets[i] != nullptr)
+            if (args.extraTargets[i] != nullptr && args.extraWriteMasks[i] != 0)
                 NoteSurfaceWrite(args.extraTargets[i]);
         }
         if (args.zWriteEnable || args.stencilEnable)
