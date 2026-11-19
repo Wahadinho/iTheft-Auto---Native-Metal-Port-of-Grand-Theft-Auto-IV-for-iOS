@@ -25,3 +25,4 @@ shader_cache.cpp
 
 # Local device settings for test/device (see test/device/common.sh)
 /test/device/device.conf
+__pycache__/
