@@ -3350,7 +3350,9 @@ static void ProcExecuteCommandList(const RenderCommand& cmd)
 
                 uint32_t useGammaRamp;  // apply the guest's display gamma ramp (DC_LUT)
                 uint32_t gammaRamp[256];
+                uint32_t smoothScaling; // bilinear instead of nearest when the image is resized
             } constants;
+            static_assert(offsetof(decltype(constants), smoothScaling) == 1060);
 
             // The game's display gamma ramp (what the 360 applies on scanout) replaces the default
             // curve when the game programmed one (Config::DisplayGammaRamp = false: old curve). The
@@ -3372,6 +3374,7 @@ static void ProcExecuteCommandList(const RenderCommand& cmd)
             // The frontbuffer region in host texels (EDRAM surfaces are rendered at the internal scale).
             constants.contentWidth = XenosBridge::g_presentSurface != nullptr ? int32_t(XenosBridge::g_presentWidth * XenosBridge::g_presentSurface->scale) : 0;
             constants.contentHeight = XenosBridge::g_presentSurface != nullptr ? int32_t(XenosBridge::g_presentHeight * XenosBridge::g_presentSurface->scale) : 0;
+            constants.smoothScaling = Config::SmoothScaling ? 1 : 0;
 
             auto &framebuffer = g_backBuffer->framebuffers[swapChainTexture];
             if (!framebuffer)
