@@ -12,10 +12,26 @@ index b437a1c..c163e52 100644
    virtual void ClearCaches();
  
 diff --git a/src/xenia/gpu/trace_dump.cc b/src/xenia/gpu/trace_dump.cc
-index b3d4942..1560a12 100644
+index b3d4942..dbf660c 100644
 --- a/src/xenia/gpu/trace_dump.cc
 +++ b/src/xenia/gpu/trace_dump.cc
-@@ -161,6 +161,40 @@ int TraceDump::Run() {
+@@ -136,8 +136,13 @@ bool TraceDump::Load(const std::filesystem::path& trace_file_path) {
+ int TraceDump::Run() {
+   BeginHostCapture();
+   player_->SeekFrame(0);
+-  player_->SeekCommand(
+-      static_cast<int>(player_->current_frame()->commands.size() - 1));
++  // XENIA_TRACE_DUMP_COMMAND=<n>: stop after the frame's command (draw) n, so memory dumps
++  // (XENIA_TRACE_DUMP_RANGES) show intermediate resolves before the frame reuses their memory.
++  int last_command = static_cast<int>(player_->current_frame()->commands.size() - 1);
++  if (const char* stop = getenv("XENIA_TRACE_DUMP_COMMAND")) {
++    last_command = std::min(last_command, std::max(0, atoi(stop)));
++  }
++  player_->SeekCommand(last_command);
+   player_->WaitOnPlayback();
+   EndHostCapture();
+ 
+@@ -161,6 +166,40 @@ int TraceDump::Run() {
      result = 1;
    }
  

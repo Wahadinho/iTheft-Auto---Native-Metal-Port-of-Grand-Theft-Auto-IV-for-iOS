@@ -66,7 +66,7 @@ too.
 
 | File | Action |
 |---|---|
-| `screenshot` (touch) | write the next frame to `screenshot.ppm` (and `.f32` for HDR targets); `screenshot.txt` names the frame number and the final tone mapping pass (`rage_postfx/12` still, `/13` motion blur) |
+| `screenshot` (touch) | write the next frame to `screenshot.ppm` (and `.f32` for HDR targets); `screenshot.txt` names the frame number and the final tone mapping pass (`rage_postfx/12` still, `/13` motion blur); 8-bit RGBA resolves (G-buffers) also write their alpha to `screenshot-alpha.pgm` |
 | `trace` (touch) | trace the next frame into the log |
 | `capture` (touch) | dump the next frame's PM4 command stream to `frame.bin` |
 | `exposure_scale` (number) | live exposure override |

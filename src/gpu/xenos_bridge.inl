@@ -2322,11 +2322,16 @@ namespace XenosBridge
             const bool useRamp = g_readbackIsFrontbuffer && !s_noGammaRamp && g_readbackFormat == RenderFormat::R8G8B8A8_UNORM && GpuCP::GetGammaRamp(ramp);
             double channelSum[3]{};
             float channelMin[3] = { 1e30f, 1e30f, 1e30f }, channelMax[3] = { -1e30f, -1e30f, -1e30f };
+            // 8-bit RGBA readbacks (G-buffers) also get their alpha byte as screenshot-alpha.pgm.
+            const bool writeAlpha = g_readbackFormat == RenderFormat::R8G8B8A8_UNORM && !g_readbackIsFrontbuffer;
+            std::vector<uint8_t> alpha(writeAlpha ? size_t(g_readbackWidth) * g_readbackHeight : 0);
             for (uint32_t y = 0; y < g_readbackHeight; y++)
             {
                 for (uint32_t x = 0; x < g_readbackWidth; x++)
                 {
                     const uint8_t* texel = data + (size_t(y) * g_readbackWidth + x) * bpp;
+                    if (writeAlpha)
+                        alpha[size_t(y) * g_readbackWidth + x] = texel[3];
                     for (uint32_t c = 0; c < 3; c++)
                     {
                         float value;
@@ -2363,6 +2368,15 @@ namespace XenosBridge
             LOGF_IMPL(Utility, "Xenos", "screenshot written: {}x{} format {} avg ({:.4f} {:.4f} {:.4f}) min ({:.4f} {:.4f} {:.4f}) max ({:.4f} {:.4f} {:.4f})",
                 g_readbackWidth, g_readbackHeight, int(g_readbackFormat), channelSum[0] / texels, channelSum[1] / texels, channelSum[2] / texels,
                 channelMin[0], channelMin[1], channelMin[2], channelMax[0], channelMax[1], channelMax[2]);
+            if (writeAlpha)
+            {
+                if (FILE* alphaFile = fopen(Debug::Live("screenshot-alpha.pgm").c_str(), "wb"))
+                {
+                    fprintf(alphaFile, "P5\n%u %u\n255\n", g_readbackWidth, g_readbackHeight);
+                    fwrite(alpha.data(), 1, alpha.size(), alphaFile);
+                    fclose(alphaFile);
+                }
+            }
         }
         if (file != nullptr)
             fclose(file);

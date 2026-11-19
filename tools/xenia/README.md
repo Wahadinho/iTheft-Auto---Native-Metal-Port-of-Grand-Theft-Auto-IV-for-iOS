@@ -15,7 +15,10 @@ Xenia Canary runs the original PowerPC code, so it shows what the game itself as
 - **Replay:** `xenia-gpu-vulkan-trace-dump --target_trace_file=<x.xtr> --trace_dump_path=<out>`
   writes the final frame. With the patch, `XENIA_TRACE_DUMP_RANGES="addr:size,..."` (hex,
   guest physical) also saves those ranges after the replay, with the GPU-written data (resolves)
-  downloaded into guest memory first.
+  downloaded into guest memory first. `XENIA_TRACE_DUMP_COMMAND=<n>` stops after draw n (as
+  numbered by `xtr.py`), before later passes reuse the memory of intermediate resolves.
+- **Decode:** `detile.py` turns a tiled resolve dump into an image (`detile(raw, w, h, bpp)`;
+  8-bit targets are stored with 8in32 endian swap, 16-bit float ones as big-endian halves).
 - **Parse:** `xtr.py <x.xtr>` lists the frame's resolves (destination and RB_COPY_DEST_INFO),
   render target formats and exponent biases, and the final tone map's pixel constants. Resolve
   addresses differ from reliberty's (different allocations); match them by order and format.

@@ -75,6 +75,10 @@ while pos < len(data):
     else:
         print('unknown command', t, 'at', pos); break
 
+for i, d in enumerate(draws):
+    kind, mode, dest, info, pitch, tex0, ci, vs, ps = d
+    if mode == 6:
+        print(f'{i:5d} RESOLVE -> 0x{dest:08X} destinfo {info:08X} edram 0x{ci & 0xFFF:X}')
 import struct as st
 def f(v): return st.unpack('<f', st.pack('<I', v))[0]
 idx=[i for i,d in enumerate(draws) if d[1]==6]
