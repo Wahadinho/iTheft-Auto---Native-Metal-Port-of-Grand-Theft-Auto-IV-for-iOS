@@ -8,7 +8,8 @@
 // memory); its entry in the re-encrypted table of contents is updated, and reads of those ranges
 // are served from memory. Used for common.rpf:
 //   data/frontend_menus.xml  an "Exit to <platform>" option in the Game menu
-//   text/*.gxt               its label (RL_EXIT)
+//                            and Pause > Display > Graphics (user/game_menu_settings.h)
+//   text/*.gxt               their labels (RL_EXIT, RL_*)
 
 #include <algorithm>
 #include <cstdint>
@@ -44,9 +45,11 @@ namespace RpfOverlay
     // The pause menu's current screen (an index into frontend_menus.xml's <sMenuScreen> list).
     inline constexpr uint32_t kCurrentMenuScreenAddress = 0x82BEC844;
 
-    // "Exit to <platform>" jumps from the Game screen (SCR_GAME) to SCR_NETWORK_GAME, which single
-    // player never shows (in multiplayer it is a tab of its own, not reached from SCR_GAME).
-    struct MenuScreens { int32_t game; int32_t exit; };
+    // "Exit to <platform>" jumps from the Game screen (SCR_GAME) to a multiplayer screen single
+    // player never shows; the host exits on that switch.
+    // settings: the Pause > Game > Graphics screen (see user/game_menu_settings.h);
+    // -1 when it could not be added.
+    struct MenuScreens { int32_t game; int32_t exit; int32_t settings; };
     std::optional<MenuScreens> MenuExitScreens();
 
     // "Linux", "Darwin", "FreeBSD", "Windows", ...

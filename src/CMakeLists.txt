@@ -73,6 +73,7 @@ set(RELIBERTY_CXX_SOURCES
     "ui/game_window.cpp"
 
     "user/config.cpp"
+    "user/game_menu_settings.cpp"
     "user/persistent_storage_manager.cpp"
     "user/registry.cpp"
     "user/paths.cpp"

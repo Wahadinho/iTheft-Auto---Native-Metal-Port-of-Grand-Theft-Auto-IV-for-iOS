@@ -12,6 +12,7 @@
 #include <kernel/memory.h>
 #include <kernel/xex_aes_key.h>
 #include <os/logger.h>
+#include <user/game_menu_settings.h>
 
 #ifndef _WIN32
 #include <sys/utsname.h>
@@ -23,6 +24,10 @@ extern uint32_t g_executableImageSize;
 namespace
 {
     constexpr const char* kExitLabel = "RL_EXIT";
+    // The exit option's jump target: any screen single player never shows (it is never drawn, the
+    // host exits on the switch). This multiplayer player settings screen draws nothing in single
+    // player, so it cannot hold the graphics settings.
+    constexpr const char* kExitScreen = "SCR_PLAYERSETTINGS_MALE_ZOMBIE";
 
     uint32_t Load32(const uint8_t* p) { uint32_t v; memcpy(&v, p, 4); return v; } // little endian (RPF, GXT)
     void Store32(uint8_t* p, uint32_t v) { memcpy(p, &v, 4); }
@@ -71,8 +76,9 @@ namespace
 
     std::optional<RpfOverlay::MenuScreens> g_menuScreens;
 
-    // Game menu: an "Exit to <platform>" option. The console build ignores MENUOPT_QUIT, so the
-    // option jumps to SCR_NETWORK_GAME instead and the host watches for that (kernel/xam.cpp).
+    // Game menu: "Graphics" (host display settings, see below) and an "Exit to <platform>" option.
+    // The console build ignores MENUOPT_QUIT, so the exit option jumps to kExitScreen instead and
+    // the host watches for that (kernel/xam.cpp).
     bool PatchMenus(std::string& xml)
     {
         const size_t screen = xml.find("enum=\"SCR_GAME\"");
@@ -82,7 +88,7 @@ namespace
             return false;
 
         // Screen indices: the order of the <menu> / <menu360> entries the 360 build parses.
-        int32_t index = 0, game = -1, exit = -1;
+        int32_t index = 0, game = -1, exit = -1, settings = -1;
         for (size_t at = xml.find('<', list + 1); at != std::string::npos && at < xml.find("</sMenuScreen>", list); at = xml.find('<', at + 1))
         {
             const bool menu = xml.compare(at, 6, "<menu ") == 0 || xml.compare(at, 9, "<menu360 ") == 0;
@@ -92,23 +98,77 @@ namespace
             const std::string tag = xml.substr(at, tagEnd - at);
             if (tag.find("enum=\"SCR_GAME\"") != std::string::npos)
                 game = index;
-            else if (tag.find("enum=\"SCR_NETWORK_GAME\"") != std::string::npos)
+            else if (tag.find(fmt::format("enum=\"{}\"", kExitScreen)) != std::string::npos)
                 exit = index;
+            else if (tag.find(fmt::format("enum=\"{}\"", GameMenuSettings::kScreen)) != std::string::npos)
+                settings = index;
             index++;
         }
         if (game < 0 || exit < 0)
             return false;
 
         const size_t lineStart = xml.rfind('\n', end) + 1;
-        xml.insert(lineStart, fmt::format("\t\t\t<options action=\"MENUOPT_JUMP_NEXT_MENU\" label=\"{}\" value=\"SCR_NETWORK_GAME\" scaler=\"0\" displayValue=\"MENU_DISPLAY_NONE\"/>\r\n\r\n", kExitLabel));
-        g_menuScreens = RpfOverlay::MenuScreens{ game, exit };
+        // "Graphics" first (user/game_menu_settings.h, its screen is set up below; the jump keeps the
+        // cursor's row, so the screen then opens on its first row) and the exit option last.
+        const size_t valuesEnd = xml.find("</sMenuDisplayValue>");
+        const size_t screenAt = xml.find(fmt::format("enum=\"{}\"", GameMenuSettings::kScreen));
+        const bool graphics = settings >= 0 && valuesEnd != std::string::npos && screenAt != std::string::npos &&
+            valuesEnd < screenAt && xml.find("</menu>", screenAt) != std::string::npos;
+        xml.insert(lineStart, fmt::format("\t\t\t<options action=\"MENUOPT_JUMP_NEXT_MENU\" label=\"{}\" value=\"{}\" scaler=\"0\" displayValue=\"MENU_DISPLAY_NONE\"/>\r\n\r\n",
+            kExitLabel, kExitScreen));
+        if (graphics)
+            xml.insert(xml.find('\n', screen) + 1, fmt::format("\t\t\t<options action=\"MENUOPT_JUMP_NEXT_MENU\" label=\"{}\" value=\"{}\" scaler=\"0\" displayValue=\"MENU_DISPLAY_NONE\"/>\r\n",
+                GameMenuSettings::kScreenTitle, GameMenuSettings::kScreen));
+        g_menuScreens = RpfOverlay::MenuScreens{ game, exit, -1 };
+
+        // Pause > Game > Graphics: host display settings (user/game_menu_settings.h) on a screen of
+        // their own, since the Display list does not scroll (room for one more row) and ignores
+        // jump options. The screen is the multiplayer Game tab, which single player never shows,
+        // its rows replaced; it draws like the Game tab. SCR_BASIC, the unused screen, doubles as
+        // the "no menu" screen index and cannot be jumped to. B returns to Game.
+        if (!graphics)
+        {
+            LOGN_WARNING("RpfOverlay: the settings screen was not found, no graphics settings in the menu");
+            return true;
+        }
+        const size_t settingsAt = xml.find(fmt::format("enum=\"{}\"", GameMenuSettings::kScreen)); // (moved by the insert)
+        const size_t screenTag = xml.rfind("<menu", settingsAt);
+        const size_t rowsAt = xml.find('\n', settingsAt) + 1;
+        const size_t screenClose = xml.find("</menu>", settingsAt);
+        uint32_t rowCount = 0, listCount = 0;
+        const auto* rows = GameMenuSettings::Rows(&rowCount);
+        const auto* lists = GameMenuSettings::ValueLists(&listCount);
+
+        // From the end of the file backwards, so the earlier offsets stay valid.
+        std::string rowLines;
+        for (uint32_t i = 0; i < rowCount; i++)
+            rowLines += fmt::format("\t\t\t<options action=\"MENUOPT_ADJUST\" label=\"{}\" value=\"{}\" scaler=\"{}\" displayValue=\"{}\"/>\r\n",
+                rows[i].label, rows[i].pref, rows[i].count, rows[i].valueList);
+        rowLines += "\r\n\t\t\t<options action=\"END_OF_MENU_OPTIONS\" label=\"\" value=\"0\" scaler=\"0\" displayValue=\"0\"/>\r\n\t\t";
+        xml.replace(rowsAt, screenClose - rowsAt, rowLines);
+        const std::string tag = xml.substr(screenTag, settingsAt - screenTag);
+        if (const size_t header = tag.find("HeaderText=\""); header != std::string::npos)
+        {
+            const size_t value = screenTag + header + 12;
+            xml.replace(value, xml.find('"', value) - value, GameMenuSettings::kScreenTitle);
+        }
+        std::string listLines;
+        for (uint32_t i = 0; i < listCount; i++)
+        {
+            listLines += fmt::format("\t\t<menu enum=\"{}\">\r\n", lists[i].name);
+            for (uint32_t k = 0; k < lists[i].count; k++)
+                listLines += fmt::format("\t\t\t<options text=\"{}\" action=\"ACTION_NONE\" value=\"0\"/>\r\n", lists[i].keys[k]);
+            listLines += "\t\t</menu>\r\n\r\n";
+        }
+        xml.insert(xml.rfind('\n', xml.find("</sMenuDisplayValue>")) + 1, listLines);
+        g_menuScreens->settings = settings;
         return true;
     }
 
-    // GXT (version 4, 8-bit text): adds key RL_EXIT to the MAIN table. Layout: header, "TABL" +
+    // GXT (version 4, 8-bit text): adds keys (RL_EXIT, the display settings) to the MAIN table. Layout: header, "TABL" +
     // size + {name[8], file offset}, then each table: "TKEY" + size + {data offset, hash},
     // "TDAT" + size + strings (non-MAIN tables start with their name). Tables are 4-byte aligned.
-    bool PatchText(std::vector<uint8_t>& gxt, const std::string& text)
+    bool PatchText(std::vector<uint8_t>& gxt, const std::vector<std::pair<std::string, std::string>>& keys)
     {
         if (gxt.size() < 12 || memcmp(gxt.data() + 4, "TABL", 4) != 0)
             return false;
@@ -132,15 +192,23 @@ namespace
         std::vector<uint8_t> out(gxt.begin(), gxt.begin() + mainOffset);
         auto put32 = [&](uint32_t v) { const size_t at = out.size(); out.resize(at + 4); Store32(out.data() + at, v); };
         out.insert(out.end(), { 'T', 'K', 'E', 'Y' });
-        put32(keySize + 8);
+        put32(keySize + 8 * uint32_t(keys.size()));
         out.insert(out.end(), gxt.begin() + mainOffset + 8, gxt.begin() + datOffset);
-        put32(datSize);                       // the new string starts after the existing ones
-        put32(AtStringHash(kExitLabel));
+        uint32_t stringAt = datSize;          // the new strings follow the existing ones
+        for (const auto& [key, text] : keys)
+        {
+            put32(stringAt);
+            put32(AtStringHash(key.c_str()));
+            stringAt += uint32_t(text.size()) + 1;
+        }
         out.insert(out.end(), { 'T', 'D', 'A', 'T' });
-        put32(datSize + uint32_t(text.size()) + 1);
+        put32(stringAt);
         out.insert(out.end(), gxt.begin() + datOffset + 8, gxt.begin() + mainEnd);
-        out.insert(out.end(), text.begin(), text.end());
-        out.push_back(0);
+        for (const auto& [key, text] : keys)
+        {
+            out.insert(out.end(), text.begin(), text.end());
+            out.push_back(0);
+        }
         while (out.size() % 4 != 0)
             out.push_back(0);
 
@@ -266,12 +334,25 @@ namespace
             }
         }
         const std::string label = std::string("Exit to ") + RpfOverlay::PlatformName();
+        std::vector<std::pair<std::string, std::string>> keys{ { kExitLabel, label } };
+        uint32_t textCount = 0;
+        const auto* texts = GameMenuSettings::Texts(&textCount);
+        for (uint32_t i = 0; i < textCount; i++)
+            keys.emplace_back(texts[i].key, texts[i].text);
         for (auto& [name, index] : files)
         {
             if (name.rfind("text/", 0) != 0 || name.size() < 4 || name.compare(name.size() - 4, 4, ".gxt") != 0)
                 continue;
-            if (auto data = readEntry(index); data && PatchText(*data, label))
+            if (auto data = readEntry(index); data && PatchText(*data, keys))
             {
+                // Appending a .gxt past the archive's end breaks startup (see docs/engine-notes.md):
+                // the added keys must fit the file's slot padding.
+                const uint32_t offset = Load32(toc.data() + index * 16 + 8);
+                if (offset + data->size() > slotEnd(index))
+                {
+                    LOGF_WARNING("RpfOverlay: {} would not fit its slot with the menu texts ({} bytes), left unchanged", name, data->size());
+                    continue;
+                }
                 replace(index, *data);
                 changed++;
             }

@@ -5072,9 +5072,15 @@ namespace XenosBridge
     // Render thread: see ApplyResolutionScaleChange.
     static void ProcRescale(const RenderCommand& cmd)
     {
+        // No GPU wait here (Video::WaitForGPU would restart command list 0, possibly the one being
+        // recorded): everything the frames in flight may still use is released with this frame's
+        // temporary resources, after its fence.
         const auto& args = *reinterpret_cast<const RescaleArgs*>(cmd.xenos.args);
         FlushBarriers();
-        Video::WaitForGPU();
+        for (auto& [key, framebuffer] : g_mrtFramebuffers)
+            g_tempFramebuffers[g_frame].push_back(std::move(framebuffer));
+        for (auto& [key, framebuffer] : g_depthToColorFramebuffers)
+            g_tempFramebuffers[g_frame].push_back(std::move(framebuffer));
         g_mrtFramebuffers.clear();
         g_depthToColorFramebuffers.clear();
         g_renderTarget = nullptr;
@@ -5087,10 +5093,7 @@ namespace XenosBridge
         g_presentSurface = nullptr;
         g_dirtyStates.renderTargetAndDepthStencil = true;
         for (uint32_t descriptor : *args.descriptors)
-        {
-            g_textureDescriptorSet->setTexture(descriptor, nullptr, {});
-            g_textureDescriptorAllocator.free(descriptor);
-        }
+            g_tempDescriptors[g_frame].push_back(descriptor);
         for (GuestResource* resource : *args.resources)
             g_tempResources[g_frame].push_back(resource);
         delete args.resources;

@@ -7,6 +7,7 @@
 #include <hid/hid.h>
 #include <ui/game_window.h>
 #include <kernel/io/rpf_overlay.h>
+#include <user/game_menu_settings.h>
 #include <app.h>
 #include <cpu/guest_thread.h>
 #include <ranges>
@@ -732,6 +733,8 @@ uint32_t XamInputGetState(uint32_t userIndex, uint32_t flags, XAMINPUT_STATE* st
         const int32_t screen = int32_t(ByteSwap(*static_cast<const uint32_t*>(g_memory.Translate(RpfOverlay::kCurrentMenuScreenAddress))));
         if (screen != s_previous)
         {
+            if constexpr (Debug::kEnabled)
+                LOGF_UTILITY("menu screen {} -> {}", s_previous, screen);
             if (s_previous == screens->game && screen == screens->exit)
             {
                 LOGN("Exit selected in the Game menu");
@@ -739,6 +742,8 @@ uint32_t XamInputGetState(uint32_t userIndex, uint32_t flags, XAMINPUT_STATE* st
             }
             s_previous = screen;
         }
+        if (screens->settings >= 0)
+            GameMenuSettings::Poll(screen, screens->settings);
     }
 
     // Bug reports (dev builds): the capture key ("=" by default, see ui/game_window.cpp), or L3 + R3

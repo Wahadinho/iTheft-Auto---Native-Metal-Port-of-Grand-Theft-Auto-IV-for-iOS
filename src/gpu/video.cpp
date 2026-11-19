@@ -683,6 +683,10 @@ static IntermediaryUploadAllocator g_intermediaryUploadAllocator;
 
 static std::vector<GuestResource*> g_tempResources[NUM_FRAMES];
 static std::vector<std::unique_ptr<RenderBuffer>> g_tempBuffers[NUM_FRAMES];
+// Released with the frame's other temporary resources, once the GPU is done with it (render
+// targets recreated for a new resolution scale, see XenosBridge::ProcRescale).
+static std::vector<std::unique_ptr<RenderFramebuffer>> g_tempFramebuffers[NUM_FRAMES];
+static std::vector<uint32_t> g_tempDescriptors[NUM_FRAMES];
 
 template<GuestPrimitiveType PrimitiveType>
 struct PrimitiveIndexData
@@ -845,6 +849,13 @@ static void DestructTempResources()
 
     g_tempResources[g_frame].clear();
     g_tempBuffers[g_frame].clear();
+    g_tempFramebuffers[g_frame].clear();
+    for (uint32_t descriptor : g_tempDescriptors[g_frame])
+    {
+        g_textureDescriptorSet->setTexture(descriptor, nullptr, {});
+        g_textureDescriptorAllocator.free(descriptor);
+    }
+    g_tempDescriptors[g_frame].clear();
 }
 
 static std::thread::id g_presentThreadId = std::this_thread::get_id();
@@ -1798,6 +1809,8 @@ static void CheckSwapChain()
     g_backBuffer->height = Video::s_viewportHeight;
 }
 
+static void ApplyAnisotropyChange();
+
 static void BeginCommandList()
 {
     g_renderTarget = g_backBuffer;
@@ -1870,6 +1883,7 @@ static void BeginCommandList()
     commandList->setGraphicsDescriptorSet(g_textureDescriptorSet.get(), 2);
     commandList->setGraphicsDescriptorSet(g_samplerDescriptorSet.get(), 3);
     commandList->setGraphicsDescriptorSet(g_conditionalSurveyDescriptorSet.get(), 4);
+    ApplyAnisotropyChange();
 
     g_readyForCommands = true;
     g_readyForCommands.notify_one();
@@ -5090,9 +5104,27 @@ static void ProcSetBooleans(const RenderCommand& cmd)
     SetDirtyValue(g_dirtyStates.sharedConstants, g_sharedConstants.booleans, cmd.setBooleans.booleans);
 }
 
+// The last sampler state of each slot (pixel 0-15, vertex 16-19), replayed when the anisotropic
+// filtering setting changes (Pause > Display) so it applies without waiting for the game to set
+// every sampler again.
+static RenderCommand g_lastSamplerStates[20]{};
+static void ProcSetSamplerState(const RenderCommand& cmd);
+
+static void ApplyAnisotropyChange()
+{
+    static uint32_t s_anisotropy = Config::AnisotropicFiltering;
+    if (s_anisotropy == Config::AnisotropicFiltering)
+        return;
+    s_anisotropy = Config::AnisotropicFiltering;
+    for (const RenderCommand& cmd : g_lastSamplerStates)
+        if (cmd.type == RenderCommandType::SetSamplerState)
+            ProcSetSamplerState(cmd);
+}
+
 static void ProcSetSamplerState(const RenderCommand& cmd)
 {
     const auto& args = cmd.setSamplerState;
+    g_lastSamplerStates[args.index] = cmd;
 
     const auto addressU = ConvertTextureAddressMode((args.data0 >> 10) & 0x7);
     const auto addressV = ConvertTextureAddressMode((args.data0 >> 13) & 0x7);

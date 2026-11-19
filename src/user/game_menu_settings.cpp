@@ -1,0 +1,186 @@
+#include "game_menu_settings.h"
+
+#include <atomic>
+#include <cmath>
+#include <kernel/memory.h>
+#include <gpu/video.h>
+#include <os/logger.h>
+#include <ui/game_window.h>
+#include <user/config.h>
+#include <debugging/debug_options.h>
+
+namespace
+{
+    // Slots: setting ids the 360 single player menu never shows and no game code accesses directly
+    // (checked in the recompiled code for prefs[id] accesses; the game's apply function
+    // sub_82250378 ignores them or is out of range). Not every such slot is free: the game keeps
+    // writing PREF_MUSIC_VOLUME_IN_MP (24) through computed indices and sets PREF_HDR (62) after
+    // loading; dev builds log any slot the game changes (see Poll).
+    constexpr GameMenuSettings::Row kRows[] =
+    {
+        { "RL_DISPMODE", "Display mode",      "PREF_MAP_LEGEND",         22, "MENU_DISPLAY_EXTRA_0", 2 },
+        { "RL_RENDRES",  "Render resolution", "PREF_FRAME_LIMITER",      26, "MENU_DISPLAY_EXTRA_1", 4 },
+        { "RL_ASPECT",   "Aspect ratio",      "PREF_NETWORK_GAME_PARAM_4", 40, "MENU_DISPLAY_EXTRA_2", 2 },
+        { "RL_VSYNC",    "VSync",             "PREF_NETWORK_GAME_PARAM_3", 39, "MENU_DISPLAY_ON_OFF", 2 },
+        { "RL_FPSLIM",   "Frame limit",       "PREF_DISPLAY_BLIPS",      65, "MENU_DISPLAY_EXTRA_3", 4 },
+        { "RL_TEXFILT",  "Anisotropic filtering", "PREF_BASS",               28, "MENU_DISPLAY_EXTRA_4", 5 },
+    };
+
+    constexpr const char* kDisplayModes[] = { "RL_FULLSCR", "RL_WINDOWED" };
+    constexpr const char* kResolutions[] = { "RL_R720", "RL_R1080", "RL_R1440", "RL_R2160" };
+    constexpr const char* kAspects[] = { "RL_KEEP169", "RL_STRETCH" };
+    constexpr const char* kFrameLimits[] = { "RL_FPS30", "RL_FPS60", "RL_FPS120", "MO_OFF" };
+    constexpr const char* kFilters[] = { "MO_OFF", "RL_ANISO2", "RL_ANISO4", "RL_ANISO8", "RL_ANISO16" };
+
+    constexpr GameMenuSettings::ValueList kValueLists[] =
+    {
+        { "MENU_DISPLAY_EXTRA_0", kDisplayModes, 2 },
+        { "MENU_DISPLAY_EXTRA_1", kResolutions, 4 },
+        { "MENU_DISPLAY_EXTRA_2", kAspects, 2 },
+        { "MENU_DISPLAY_EXTRA_3", kFrameLimits, 4 },
+        { "MENU_DISPLAY_EXTRA_4", kFilters, 5 },
+    };
+
+    constexpr GameMenuSettings::Text kTexts[] =
+    {
+        { "RL_GFX", "Graphics" }, { "RL_DISPMODE", "Display mode" }, { "RL_RENDRES", "Render resolution" }, { "RL_ASPECT", "Aspect ratio" },
+        { "RL_VSYNC", "VSync" }, { "RL_FPSLIM", "Frame limit" }, { "RL_TEXFILT", "Anisotropic filtering" },
+        { "RL_FULLSCR", "Fullscreen" }, { "RL_WINDOWED", "Windowed" },
+        { "RL_R720", "1280x720" }, { "RL_R1080", "1920x1080" }, { "RL_R1440", "2560x1440" }, { "RL_R2160", "3840x2160" },
+        { "RL_KEEP169", "Keep 16:9" }, { "RL_STRETCH", "Stretch" },
+        { "RL_FPS30", "30" }, { "RL_FPS60", "60" }, { "RL_FPS120", "120" },
+        { "RL_ANISO2", "2x" }, { "RL_ANISO4", "4x" }, { "RL_ANISO8", "8x" }, { "RL_ANISO16", "16x" },
+    };
+
+    constexpr float kScales[] = { 1.0f, 1.5f, 2.0f, 3.0f };
+    constexpr int32_t kFps[] = { 30, 60, 120, FPS_MAX };
+    constexpr uint32_t kAnisotropy[] = { 0, 2, 4, 8, 16 }; // 0: the filtering the game asks for
+
+    template<typename T, size_t N>
+    int32_t Nearest(const T (&values)[N], double value)
+    {
+        int32_t best = 0;
+        for (int32_t i = 1; i < int32_t(N); i++)
+            if (std::fabs(double(values[i]) - value) < std::fabs(double(values[best]) - value))
+                best = i;
+        return best;
+    }
+
+    // The value index each row shows for the current host configuration.
+    int32_t FromConfig(uint32_t row)
+    {
+        switch (row)
+        {
+        case 0: return Config::Fullscreen ? 0 : 1;
+        case 1: return Nearest(kScales, Config::ResolutionScale);
+        case 2: return Config::AspectRatio == EAspectRatio::Stretch ? 1 : 0;
+        case 3: return Config::VSync ? 1 : 0;
+        case 4: return Config::FPS >= FPS_MAX ? 3 : Nearest(kFps, Config::FPS);
+        case 5: return Nearest(kAnisotropy, Config::AnisotropicFiltering);
+        }
+        return 0;
+    }
+
+    std::atomic<bool> g_windowPending{ false };
+    std::atomic<bool> g_savePending{ false };
+
+    void ToConfig(uint32_t row, int32_t value)
+    {
+        switch (row)
+        {
+        case 0:
+            Config::Fullscreen = value == 0;
+            g_windowPending = true;
+            break;
+        case 1:
+            Config::ResolutionScale = kScales[value];
+            Video::RequestResolutionScale(kScales[value]);
+            break;
+        case 2:
+            Config::AspectRatio = value == 1 ? EAspectRatio::Stretch : EAspectRatio::Fit;
+            g_needsResize = true;
+            break;
+        case 3:
+            Config::VSync = value == 1;
+            break;
+        case 4:
+            Config::FPS = kFps[value];
+            break;
+        case 5:
+            Config::AnisotropicFiltering = kAnisotropy[value];
+            break;
+        }
+        g_savePending = true;
+    }
+
+    int32_t* Pref(uint32_t id)
+    {
+        return static_cast<int32_t*>(g_memory.Translate(GameMenuSettings::kPrefsAddress + id * 4));
+    }
+}
+
+const GameMenuSettings::Row* GameMenuSettings::Rows(uint32_t* count)
+{
+    *count = uint32_t(std::size(kRows));
+    return kRows;
+}
+
+const GameMenuSettings::ValueList* GameMenuSettings::ValueLists(uint32_t* count)
+{
+    *count = uint32_t(std::size(kValueLists));
+    return kValueLists;
+}
+
+const GameMenuSettings::Text* GameMenuSettings::Texts(uint32_t* count)
+{
+    *count = uint32_t(std::size(kTexts));
+    return kTexts;
+}
+
+void GameMenuSettings::Poll(int32_t currentScreen, int32_t settingsScreen)
+{
+    static int32_t s_shown[std::size(kRows)];
+    static bool s_initialised = false;
+    const bool onDisplay = currentScreen == settingsScreen;
+
+    for (uint32_t i = 0; i < std::size(kRows); i++)
+    {
+        int32_t* slot = Pref(kRows[i].prefId);
+        const int32_t guest = int32_t(ByteSwap(uint32_t(*slot)));
+        if (!onDisplay || !s_initialised)
+        {
+            if constexpr (Debug::kEnabled)
+            {
+                // (Loading the profile resets every slot once.)
+                static uint32_t s_changes[std::size(kRows)]{};
+                if (s_initialised && guest != s_shown[i] && ++s_changes[i] == 2)
+                {
+                    LOGF_WARNING("Pause menu: the game changed setting slot {} ({}) from {} to {}; it is not free",
+                        kRows[i].prefId, kRows[i].pref, s_shown[i], guest);
+                }
+            }
+            // Show the host value (also undoes the game resetting or loading the slot).
+            const int32_t value = FromConfig(i);
+            if (guest != value)
+                *slot = int32_t(ByteSwap(uint32_t(value)));
+            s_shown[i] = value;
+            continue;
+        }
+        if (guest != s_shown[i])
+        {
+            const int32_t value = std::clamp<int32_t>(guest, 0, int32_t(kRows[i].count) - 1);
+            s_shown[i] = value;
+            LOGF_UTILITY("Pause menu: {} -> value {}", kRows[i].labelText, value);
+            ToConfig(i, value);
+        }
+    }
+    s_initialised = true;
+}
+
+void GameMenuSettings::ApplyOnMainThread()
+{
+    if (g_windowPending.exchange(false))
+        GameWindow::SetFullscreen(Config::Fullscreen);
+    if (g_savePending.exchange(false))
+        Config::Save();
+}
