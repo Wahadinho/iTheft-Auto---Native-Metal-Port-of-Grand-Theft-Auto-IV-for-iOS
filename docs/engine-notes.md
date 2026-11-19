@@ -779,3 +779,27 @@ fix the GPU's `/23` matches the emulation (reflection GPU/emulated median 1.009,
 
 Any other pass sampling a texture that stays bound across frames was affected the same way.
 Left: a dark doorway patch (stencil 128) that `/23` doesn't draw keeps older light buffer content.
+
+## Lamp glows switching off with the camera angle (fixed, 2026-11-19)
+
+User report: at night the soft halo around wall lamps (and its reflection on cars) switched off
+and on with small camera turns; Xenia shows it all the time. Found with live dumps from the
+user's game (framedump over the debug files while the user held the "on" and "off" views):
+- the lamp's deferred light was submitted and drawn identically in both states; the halo is the
+  lamp's **corona** (`deferred_lighting/11` + `/43`, `VS_corona` / `PS_corona`), drawn as one
+  quad list of all coronas; skipping `/43` removed exactly the halo;
+- emulating `VS_corona` (tools/shaderemu, VS support in hlslemu) on the frame's corona vertices
+  (`XENOS_TRACE_VERTICES=deferred_lighting/11`) and depth said "visible" in both states; probe
+  overrides of the shader showed that in "off" frames the GPU drew none of the coronas past a
+  certain index.
+
+Cause: the bridge called `PrimitiveIndexData::prepare(vertexCount / 4)` for quad lists, but
+prepare() takes the vertex count and divides by 4 itself, so only the first quarter of every quad
+list was drawn (triangle fans likewise lost two triangles, `vertexCount - 2`). The game orders its
+corona list by what is around the camera, so turning moved the lamp's corona past the cut
+(on: 120 coronas, 30 drawn, lamp #23; off: 66 coronas, 16 drawn, lamp #27). Every other quad-list
+draw (sprites, particles, the reflection-map coronas `/13` + `/44`) had the same truncation.
+`XENOS_QUAD_QUARTER` restores the old count.
+
+Ruled out on the way: depth precision (20e4 truncation in VS_corona's depth samples), corona
+depth-test translation, deferred light culling, stencil light volumes, scissor, post constants.

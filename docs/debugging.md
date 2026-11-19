@@ -21,6 +21,7 @@ XENOS_FRAME_SUMMARY = true
 | `XENOS_NO_COLOR_EXP_BIAS` | ignore the RB_COLOR_INFO exponent bias (old behaviour, A/B) |
 | `XENOS_CONTIGUOUS_MRT` | old MRT rule: stop binding extra targets at the first one with a zero write mask (A/B) |
 | `XENOS_LIGHT_LOG` | one `lights f<n>:` line per frame: the camera (VS c12-c15 of the deferred base pass) and every deferred light volume drawn (pass, type, position, radius, direction, cone, colour), to follow the game's light selection over a replay |
+| `XENOS_QUAD_QUARTER` | old quad-list / triangle-fan index count (only the first quarter of every quad list drawn), A/B |
 | `XENOS_KEEP_BOUND_TEXTURES` | old texture binding cache: slots unchanged since an earlier frame stay null (reflections black while still), A/B |
 | `XENOS_SHADER_OVERRIDE_DIR=<dir>` | replace game shaders that have `<dir>/<pass>_<n>.spv` (see Shader probes) |
 | `XENOS_DEBUG_PS_SHADER=<name>` | draw magenta (alpha 1, every target) instead of pixel shaders whose file name contains this, to see where and whether a pass writes |

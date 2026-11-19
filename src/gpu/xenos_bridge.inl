@@ -2116,8 +2116,8 @@ namespace XenosBridge
     // next frame, and everything is read back from that one frame (a moving scene can't be compared
     // across frames). `framedump.busy` exists until the files are written:
     //   <hex address>[1]   a resolve texture at the end of the frame (1: depth-as-color copy)
-    //   after <name>       the render target right after the first draw whose pixel shader file
-    //                      name contains <name> (e.g. a pass's output before later passes add to it)
+    //   after <name>       the render target right after the first draw whose pixel or vertex
+    //                      shader file name contains <name> (a pass's output before later passes add to it)
     //   mips <hex address> every level of the mip chain assembled from resolves at that base
     //                      (GetMippedResolve), as shaders sample it
     //   light <x> <y> <z>  the render target just before and after the lighting pass of the deferred
@@ -2202,12 +2202,15 @@ namespace XenosBridge
         if (g_frameDumpAfterPending.empty() || g_renderTarget == nullptr)
             return;
         auto* ps = g_pipelineState.pixelShader;
+        auto* vs = g_pipelineState.vertexShader;
         const char* name = ps != nullptr && ps->shaderCacheEntry != nullptr ? ps->shaderCacheEntry->filename : nullptr;
-        if (name == nullptr)
+        const char* vsName = vs != nullptr && vs->shaderCacheEntry != nullptr ? vs->shaderCacheEntry->filename : nullptr;
+        if (name == nullptr && vsName == nullptr)
             return;
         for (auto it = g_frameDumpAfterPending.begin(); it != g_frameDumpAfterPending.end();)
         {
-            if (strstr(name, it->c_str()) == nullptr)
+            // The pixel or the vertex shader name (several passes share a pixel shader).
+            if ((name == nullptr || strstr(name, it->c_str()) == nullptr) && (vsName == nullptr || strstr(vsName, it->c_str()) == nullptr))
             {
                 ++it;
                 continue;
@@ -2221,7 +2224,7 @@ namespace XenosBridge
             AddBarrier(g_renderTarget, RenderTextureLayout::COLOR_WRITE);
             FlushBarriers();
             g_dirtyStates.renderTargetAndDepthStencil = true;
-            LOGF_IMPL(Utility, "Xenos", "framedump: {} after draw of {}", label, name);
+            LOGF_IMPL(Utility, "Xenos", "framedump: {} after draw of {} | {}", label, vsName ? vsName : "?", name ? name : "?");
             it = g_frameDumpAfterPending.erase(it);
         }
     }
@@ -2364,13 +2367,20 @@ namespace XenosBridge
             g_dirtyStates.indices = true;
             indexCount = args.vertexCount;
         }
+        // PrimitiveIndexData::prepare() takes the vertex count (it derives the quads / fan triangles
+        // itself). Passing vertexCount / 4 drew only the first quarter of every quad list: GTA IV's
+        // corona pass lost every corona past that point, so lamp glows (and their reflections)
+        // switched off whenever the camera moved one past the cut in the game's corona order.
+        // RELIBERTY_XENOS_QUAD_QUARTER restores the old count (A/B).
         else if (args.primitiveType == D3DPT_QUADLIST)
         {
-            indexCount = g_quadIndexData.prepare(args.vertexCount / 4);
+            static const bool s_quadQuarter = Debug::Get("XENOS_QUAD_QUARTER") != nullptr;
+            indexCount = g_quadIndexData.prepare(s_quadQuarter ? args.vertexCount / 4 : args.vertexCount);
         }
         else if (!g_capabilities.triangleFan && args.primitiveType == D3DPT_TRIANGLEFAN)
         {
-            indexCount = g_triangleFanIndexData.prepare(args.vertexCount - 2);
+            static const bool s_quadQuarter = Debug::Get("XENOS_QUAD_QUARTER") != nullptr;
+            indexCount = g_triangleFanIndexData.prepare(s_quadQuarter ? args.vertexCount - 2 : args.vertexCount);
         }
 
         static uint32_t s_debugDraws = 0;

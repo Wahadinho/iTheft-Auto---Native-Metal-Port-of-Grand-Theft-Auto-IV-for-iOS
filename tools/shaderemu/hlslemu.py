@@ -150,3 +150,99 @@ def set_gpu_nan():
     hmax = lambda a, b: V(np.fmax(_a(a), _a(b)))
     hmin = lambda a, b: V(np.fmin(_a(a), _a(b)))
     clamp = lambda x, lo, hi: V(np.fmin(np.fmax(_a(x), lo), hi))
+
+
+
+def _ternary(e):
+    """Rewrite `c ? a : b` (condition and branches up to the enclosing parenthesis or comma,
+    nesting in the else branch) as sel(c, a, b)."""
+    q = e.find('?')
+    if q < 0:
+        return e
+    depth, j = 0, q - 1
+    while j >= 0:
+        ch = e[j]
+        if ch == ')':
+            depth += 1
+        elif ch == '(':
+            if depth == 0:
+                break
+            depth -= 1
+        elif ch in ',:' and depth == 0:
+            break
+        j -= 1
+    cond = e[j + 1:q].strip()
+    depth, k = 0, q + 1
+    while k < len(e):
+        ch = e[k]
+        if ch == '(':
+            depth += 1
+        elif ch == ')':
+            depth -= 1
+        elif ch == ':' and depth == 0:
+            break
+        k += 1
+    a = e[q + 1:k]
+    depth, m = 0, k + 1
+    while m < len(e):
+        ch = e[m]
+        if ch == '(':
+            depth += 1
+        elif ch == ')':
+            if depth == 0:
+                break
+            depth -= 1
+        elif ch == ',' and depth == 0:
+            break
+        m += 1
+    b = _ternary(e[k + 1:m])
+    return e[:j + 1] + f'sel({cond}, ({a}), ({b}))' + _ternary(e[m:])
+
+def run_vs(path, n, env, textures):
+    """Vertex shader variant of run(): env provides I_<input> registers and constant accessors
+    (callables for indexed constants such as gWorldViewProj(i)); returns (outputs, registers)."""
+    import collections
+    regs = {f'r{i}': V(np.zeros((n, 4), np.float32)) for i in range(32)}
+    regs.update({'ps': V(np.zeros(n, np.float32)), 'p0': V(np.zeros(n, np.float32)), 'texLod': V(np.zeros(n, np.float32))})
+    regs.update({k: V(np.tile(np.float32(v), (n, 1))) for k, v in literals(path).items()})
+    out = collections.defaultdict(lambda: V(np.zeros((n, 4), np.float32)))
+    def tfetch2D(tex, samp, uv, off): return V(textures[tex](_a(uv), None))
+    def tfetch2DLevel(tex, samp, uv, off, lod): return V(textures[tex](_a(uv), _a(lod)[:, 0]))
+    ns = dict(V=V, saturate=saturate, frac=frac, rcp=rcp, rsqrt=rsqrt, dot=dot, max=hmax, min=hmin, clamp=clamp, sel=sel,
+              selectWrapper=sel, float2=float2, float4=float4, FLT_MAX=FLT_MAX, abs=abs, sqrt=lambda x: V(np.sqrt(_a(x))),
+              swapFloats=lambda flags, v, i: v, tfetch2D=tfetch2D, tfetch2DLevel=tfetch2DLevel)
+    ns.update(env)
+    masks = [np.ones(n, bool)]; pending_if = None
+    for s in body(path):
+        if s == '{':
+            masks.append(masks[-1] & pending_if if pending_if is not None else masks[-1]); pending_if = None; continue
+        if s == '}':
+            masks.pop(); continue
+        m = re.match(r'if \((!?)p0\)\s*$', s)
+        if m:
+            p = _a(regs['p0'])[:, 0] != 0; pending_if = ~p if m.group(1) else p; continue
+        if s.startswith(('BRANCH', 'if (g_', 'clip(', 'return', 'Interpolators', 'float4 r', 'int ', 'bool ', 'float ps', 'float texLod', 'float4 c2', 'float4 c1', 'float4 c0')) or '+=' in s:
+            continue
+        m = re.match(r'([\w.]+?)(?:\.([xyzw]+))?\s*=\s*(.*);$', s)
+        if not m:
+            raise ValueError('unparsed: ' + s)
+        lhs, mask, rhs = m.groups()
+        rhs = re.sub(r'\((?:float|float2|float3|float4)\)', '', rhs)
+        rhs = re.sub(r'(\w+)_Texture2DDescriptorIndex', r"'\1'", rhs)
+        rhs = re.sub(r'\w+_SamplerDescriptorIndex', 'None', rhs)
+        rhs = _ternary(rhs)
+        rhs = rhs.replace(' && ', ' * ').replace('input.', 'I_').replace('output.', 'O_')
+        if ' || ' in rhs:
+            rhs = 'saturate(' + rhs.replace(' || ', ' + ') + ')'
+        local = dict(ns); local.update(regs); local.update({'O_' + k: v for k, v in out.items()})
+        val = eval(rhs, {'__builtins__': {}}, local)
+        target, name = (out, lhs[7:]) if lhs.startswith('output.') else (regs, lhs)
+        cur = target[name].a.copy()
+        comps = ['xyzw'.index(ch) for ch in mask] if mask else list(range(cur.shape[1]))
+        v = _a(val)
+        if np.ndim(v) == 0: v = np.full((n, 1), v, np.float32)
+        for i, ch in enumerate(comps):
+            col = v[:, i] if v.shape[1] > 1 else v[:, 0]
+            cur[masks[-1], ch] = col[masks[-1]]
+        target[name] = V(cur)
+    return out, regs
