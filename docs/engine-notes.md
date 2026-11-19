@@ -670,6 +670,19 @@ Captures from the laptop (all glitches reproduce there; Turnip set aside).
 - **Anisotropic filtering** applies when a sampler state is set; a change replays the last
   sampler state of every slot at the next command list.
 
+## Texture fetch offsets at higher resolution scales (2026-11-20)
+
+- **Symptom (4K):** a blurred, slightly misaligned layer over the image (most visible on Niko)
+  and odd shadow patches on distant facades.
+- **Cause:** Xenos `tfetch` instructions carry offsets in texels, which the game's blur and
+  filter kernels use. XenosRecomp divided them by the host texture size, so on a resolve texture
+  at scale 3 every kernel was a third as wide. The blurred scene copy `0x19651000` (320x180,
+  depth of field / bloom) came out nearly sharp and was blended over the frame.
+- **Fix:** `SharedConstants::fetchScale[20]` (offset 416, `g_FetchScale(slot)`) holds each fetch
+  constant's texture scale (1 for textures from memory); fetches with an offset multiply it in.
+- **How it was found:** walk-out2 at scale 1 and 3 on the HTPC, frame dumps of the post-processing
+  inputs (`19651000`, `193F9000`, `18726000`) compared after a 3x3 box downsample.
+
 ## Glossy ground while moving (2026-11-18)
 
 - **Reproduces headless:** `walk-spin` (full-stick camera spin): the sidewalk turns icy/glossy
