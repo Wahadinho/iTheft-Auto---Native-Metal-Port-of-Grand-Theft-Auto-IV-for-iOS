@@ -720,9 +720,11 @@ namespace XenosBridge
         uint64_t contentHash = 0;
         uint64_t sparseHash = 0;
         uint32_t checkedFrame = ~0u;
+        uint32_t lastUsedFrame = 0;
     };
 
     static std::unordered_map<uint64_t, CachedTexture> g_textureCache;
+    static uint64_t g_texturesEvicted = 0;
     static std::unordered_map<uint32_t, GuestTexture*> g_resolveByAddress;
     static uint32_t g_frameIndex = 0;
     static const char* g_lastFinalPass = "none"; // the last tone mapping pass drawn (debug screenshots)
@@ -1565,6 +1567,7 @@ namespace XenosBridge
         const uint32_t keyWords[6] = { fetch[0], fetch[1], fetch[2], fetch[3], mipAddress, mipLevels };
         const uint64_t key = XXH3_64bits(keyWords, sizeof(keyWords));
         auto& cached = g_textureCache[key];
+        cached.lastUsedFrame = g_frameIndex;
         if (cached.texture != nullptr && cached.checkedFrame == g_frameIndex)
             return cached.texture;
 
@@ -1759,6 +1762,36 @@ namespace XenosBridge
                 s_bound[slot] = texture;
             }
         }
+    }
+
+    // Texture cache eviction (command processor thread, at the end of a frame). Every texture the
+    // game ever fetched stayed cached, each with a descriptor of the 32768-entry texture table:
+    // after ~20 minutes in new areas the table overflowed and the next descriptor write crashed
+    // in the driver. Textures unused for a while are destroyed through DestructResource (after the
+    // GPU is done with the frames that used them); the bindings are reset every frame, so an
+    // evicted texture is not bound anywhere. RELIBERTY_XENOS_NO_TEXTURE_EVICTION: old behaviour.
+    static void EvictUnusedTextures()
+    {
+        static const bool s_noEviction = Debug::Get("XENOS_NO_TEXTURE_EVICTION") != nullptr;
+        if (s_noEviction || (g_frameIndex % 60) != 0)
+            return;
+        // ~30 s at 60 fps; when the cache is large, everything not seen for ~5 s.
+        const uint32_t maxAge = g_textureCache.size() > 20000 ? 300u : 1800u;
+        uint32_t evicted = 0;
+        for (auto it = g_textureCache.begin(); it != g_textureCache.end();)
+        {
+            if (it->second.texture != nullptr && g_frameIndex - it->second.lastUsedFrame > maxAge)
+            {
+                DestructResource(it->second.texture);
+                it = g_textureCache.erase(it);
+                ++evicted;
+            }
+            else
+            {
+                ++it;
+            }
+        }
+        g_texturesEvicted += evicted;
     }
 
     // ---------------------------------------------------------------------------------------
@@ -4948,6 +4981,7 @@ void Video::XenosSwap()
         summary = {};
     }
     ++XenosBridge::g_frameIndex;
+    XenosBridge::EvictUnusedTextures();
     XenosBridge::EndTilePass();
 
     XenosBridge::g_casterState = {};
@@ -5204,10 +5238,10 @@ void Video::XenosSwap()
     static uint32_t s_swaps = 0;
     if ((++s_swaps % 600) == 1)
     {
-        LOGF_IMPL(Utility, "Xenos", "swap #{}: {} draws translated, {} skipped, {} surfaces, {} resolve textures, {} vertex layouts, {} textures ({} uploads, {} unsupported), frontbuffer={}",
+        LOGF_IMPL(Utility, "Xenos", "swap #{}: {} draws translated, {} skipped, {} surfaces, {} resolve textures, {} vertex layouts, {} textures ({} evicted, {} uploads, {} unsupported), frontbuffer={}",
             s_swaps, XenosBridge::g_draws.load(), XenosBridge::g_skippedDraws.load(), XenosBridge::g_surfaces.size(),
             XenosBridge::g_resolveTextures.size(), XenosBridge::g_vertexLayouts.size(), XenosBridge::g_textureCache.size(),
-            XenosBridge::g_textureUploads.load(), XenosBridge::g_unsupportedTextures.load(), surface != nullptr ? "yes" : "no");
+            XenosBridge::g_texturesEvicted, XenosBridge::g_textureUploads.load(), XenosBridge::g_unsupportedTextures.load(), surface != nullptr ? "yes" : "no");
         LOGF_IMPL(Utility, "Xenos", "draws without pixel shader (no color output): {}, tile replays skipped {}, tile dedup fallbacks {}",
             XenosBridge::g_depthOnlyNoPs.load(), XenosBridge::g_tileSkipped.load(), XenosBridge::g_tileFallbacks.load());
         LOGF_IMPL(Utility, "Xenos", "depth-only draws {}, indices {}, under 300 indices {}, depth-as-color updates {}",

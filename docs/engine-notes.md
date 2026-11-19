@@ -803,3 +803,15 @@ draw (sprites, particles, the reflection-map coronas `/13` + `/44`) had the same
 
 Ruled out on the way: depth precision (20e4 truncation in VS_corona's depth samples), corona
 depth-test translation, deferred light culling, stencil light volumes, scissor, post constants.
+
+## Crash after ~20 minutes: texture descriptor table overflow (fixed, 2026-11-19)
+
+User crash in a mission (leaving the clothing store): SIGSEGV in radv under
+`plume::VulkanDescriptorSet::setTexture` called from `XenosBridge::Draw` (core dump via
+`coredumpctl info`). The bridge's texture cache never released anything: every texture the game
+ever fetched kept its host texture and a descriptor; the log's swap stats showed 32512 cached
+textures at swap 64201, past the 32768-entry texture descriptor table (`TEXTURE_DESCRIPTOR_SIZE`,
+`TextureDescriptorAllocator::allocate` has no bound). Now textures unused for 1800 frames (300
+when more than 20000 are cached) are destroyed through `DestructResource` at the end of a frame;
+a 3-minute walk keeps ~700 cached (1500 evicted). `XENOS_NO_TEXTURE_EVICTION` restores the old
+behaviour.
