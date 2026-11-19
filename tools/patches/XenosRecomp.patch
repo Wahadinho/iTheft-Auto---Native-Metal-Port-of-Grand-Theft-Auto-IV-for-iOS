@@ -75,7 +75,7 @@ index a8b87a6..4513d38 100644
          writeAllBytes(output, f.out.data(), f.out.size());
      }
 diff --git a/XenosRecomp/shader_common.h b/XenosRecomp/shader_common.h
-index e54c999..52db8de 100644
+index e54c999..d4dc402 100644
 --- a/XenosRecomp/shader_common.h
 +++ b/XenosRecomp/shader_common.h
 @@ -4,6 +4,20 @@
@@ -99,7 +99,7 @@ index e54c999..52db8de 100644
  #ifdef UNLEASHED_RECOMP
      #define SPEC_CONSTANT_BICUBIC_GI_FILTER (1 << 2)
      #define SPEC_CONSTANT_ALPHA_TO_COVERAGE (1 << 3)
-@@ -38,6 +52,10 @@ struct PushConstants
+@@ -38,6 +52,12 @@ struct PushConstants
  #define g_ClipPlane                vk::RawBufferLoad<float4>(g_PushConstants.SharedConstants + 288)
  #define g_ClipPlaneEnabled         vk::RawBufferLoad<bool>(g_PushConstants.SharedConstants + 304)
  #define g_AlphaThreshold           vk::RawBufferLoad<float>(g_PushConstants.SharedConstants + 308)
@@ -107,32 +107,37 @@ index e54c999..52db8de 100644
 +#define g_ColorExpBias(i)          vk::RawBufferLoad<float>(g_PushConstants.SharedConstants + 384 + 4 * (i))
 +// 1 / internal resolution scale: pixel shaders see guest-resolution pixel positions.
 +#define g_PixelPositionScale       vk::RawBufferLoad<float>(g_PushConstants.SharedConstants + 400)
++// Host texels per guest texel of the texture at fetch constant i (resolution scale for resolves).
++#define g_FetchScale(i)            vk::RawBufferLoad<float>(g_PushConstants.SharedConstants + 416 + 4 * (i))
  
  [[vk::constant_id(0)]] const uint g_SpecConstants = 0;
  
-@@ -74,6 +92,8 @@ struct PushConstants
+@@ -74,6 +94,9 @@ struct PushConstants
  #define g_ClipPlane (*(reinterpret_cast<device float4*>(g_PushConstants.SharedConstants + 288)))
  #define g_ClipPlaneEnabled (*(reinterpret_cast<device bool*>(g_PushConstants.SharedConstants + 304)))
  #define g_AlphaThreshold (*(reinterpret_cast<device float*>(g_PushConstants.SharedConstants + 308)))
 +#define g_ColorExpBias(i) (*(reinterpret_cast<device float*>(g_PushConstants.SharedConstants + 384 + 4 * (i))))
 +#define g_PixelPositionScale (*(reinterpret_cast<device float*>(g_PushConstants.SharedConstants + 400)))
++#define g_FetchScale(i) (*(reinterpret_cast<device float*>(g_PushConstants.SharedConstants + 416 + 4 * (i))))
  
  #else
  
-@@ -87,7 +107,11 @@ struct PushConstants
+@@ -87,7 +110,13 @@ struct PushConstants
      float2 g_HalfPixelOffset : packoffset(c17.z); \
      float4 g_ClipPlane : packoffset(c18.x); \
      bool g_ClipPlaneEnabled : packoffset(c19.x); \
 -    float g_AlphaThreshold : packoffset(c19.y);
 +    float g_AlphaThreshold : packoffset(c19.y); \
 +    float4 g_ColorExpBiasVector : packoffset(c24); \
-+    float g_PixelPositionScale : packoffset(c25.x);
++    float g_PixelPositionScale : packoffset(c25.x); \
++    float4 g_FetchScaleVector[5] : packoffset(c26);
 +
 +#define g_ColorExpBias(i) g_ColorExpBiasVector[i]
++#define g_FetchScale(i) g_FetchScaleVector[(i) / 4][(i) % 4]
  
  uint g_SpecConstants();
  
-@@ -279,26 +303,78 @@ uint3 getTexture2DArrayDimensions(Texture2DArray<float4> texture)
+@@ -279,26 +308,78 @@ uint3 getTexture2DArrayDimensions(Texture2DArray<float4> texture)
      return dimensions.xyz;
  }
  
@@ -215,7 +220,7 @@ index e54c999..52db8de 100644
  {
      Texture2D<float4> texture = g_Texture2DDescriptorHeap[resourceDescriptorIndex];
 diff --git a/XenosRecomp/shader_recompiler.cpp b/XenosRecomp/shader_recompiler.cpp
-index 777050a..565aa1f 100644
+index 777050a..6957715 100644
 --- a/XenosRecomp/shader_recompiler.cpp
 +++ b/XenosRecomp/shader_recompiler.cpp
 @@ -17,7 +17,7 @@ static constexpr const char* USAGE_TYPES[] =
@@ -331,7 +336,24 @@ index 777050a..565aa1f 100644
  
  #ifdef UNLEASHED_RECOMP
      if (bicubic)
-@@ -378,6 +443,9 @@ void ShaderRecompiler::recompile(const TextureFetchInstruction& instr, bool bicu
+@@ -368,16 +433,24 @@ void ShaderRecompiler::recompile(const TextureFetchInstruction& instr, bool bicu
+     print("\t{0}_Texture{1}DescriptorIndex, {0}_SamplerDescriptorIndex, ", constNamePtr, dimension);
+     printSrcRegister(componentCount);
+ 
++    // Fetch offsets are in guest texels; a resolve texture rendered at the internal resolution
++    // scale has g_FetchScale(slot) host texels per guest texel (blur and filter kernels would
++    // otherwise shrink by that factor).
++    const bool scaledOffset = (instr.offsetX != 0 || instr.offsetY != 0) && instr.constIndex < 20;
++    const std::string offsetScale = scaledOffset ? fmt::format(" * g_FetchScale({})", uint32_t(instr.constIndex)) : std::string();
+     switch (instr.dimension)
+     {
+         case TextureDimension::Texture2D:
+-            print(", float2({}, {})", instr.offsetX * 0.5f, instr.offsetY * 0.5f);
++            print(", float2({}, {}){}", instr.offsetX * 0.5f, instr.offsetY * 0.5f, offsetScale);
+             break;
+         case TextureDimension::Texture3D:
+-            print(", float3({}, {}, {})", instr.offsetX * 0.5f, instr.offsetY * 0.5f, instr.offsetZ * 0.5f);
++            print(", float3(float2({}, {}){}, {})", instr.offsetX * 0.5f, instr.offsetY * 0.5f, offsetScale, instr.offsetZ * 0.5f);
              break;
      }
  
@@ -341,7 +363,7 @@ index 777050a..565aa1f 100644
      out += ").";
  
      printDstSwizzle(instr.dstSwizzle, true);
-@@ -599,21 +667,25 @@ void ShaderRecompiler::recompile(const AluInstruction& instr)
+@@ -599,21 +672,25 @@ void ShaderRecompiler::recompile(const AluInstruction& instr)
      switch (instr.vectorOpcode)
      {
      case AluVectorOpcode::KillEq:
@@ -367,7 +389,7 @@ index 777050a..565aa1f 100644
          indent();
          println("clip(any({} != {}) ? -1 : 1);", op(VECTOR_0).expression, op(VECTOR_1).expression);
          break;
-@@ -1264,6 +1336,7 @@ void ShaderRecompiler::recompile(const AluInstruction& instr)
+@@ -1264,6 +1341,7 @@ void ShaderRecompiler::recompile(const AluInstruction& instr)
  
      if (instr.scalarOpcode >= AluScalarOpcode::KillsEq && instr.scalarOpcode <= AluScalarOpcode::KillsOne)
      {
@@ -375,7 +397,7 @@ index 777050a..565aa1f 100644
          indent();
          out += "clip(ps != 0.0 ? -1 : 1);\n";
      }
-@@ -1290,11 +1363,14 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+@@ -1290,11 +1368,14 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
      assert((shaderContainer->flags & 0xFFFFFF00) == 0x102A1100);
      assert(shaderContainer->constantTableOffset != NULL);
  
@@ -392,7 +414,7 @@ index 777050a..565aa1f 100644
      const auto constantTableContainer = reinterpret_cast<const ConstantTableContainer*>(shaderData + shaderContainer->constantTableOffset);
      constantTableData = reinterpret_cast<const uint8_t*>(&constantTableContainer->constantTable);
  
-@@ -1356,16 +1432,19 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+@@ -1356,16 +1437,19 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
  
          case RegisterSet::Sampler:
          {
@@ -415,7 +437,7 @@ index 777050a..565aa1f 100644
              break;
          }
  
-@@ -1425,16 +1504,19 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+@@ -1425,16 +1509,19 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
  
          case RegisterSet::Sampler:
          {
@@ -438,7 +460,7 @@ index 777050a..565aa1f 100644
              break;
          }
  
-@@ -1484,14 +1566,15 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+@@ -1484,14 +1571,15 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
          {
              const char* constantName = reinterpret_cast<const char*>(constantTableData + constantInfo->name);
  
@@ -456,7 +478,7 @@ index 777050a..565aa1f 100644
          }
      }
  
-@@ -1660,7 +1743,10 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+@@ -1660,7 +1748,10 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
          if (pixelShader->outputs & PIXEL_SHADER_OUTPUT_COLOR3)
              out += "\tfloat4 oC3 : SV_Target3;\n";
          if (pixelShader->outputs & PIXEL_SHADER_OUTPUT_DEPTH)
@@ -467,7 +489,7 @@ index 777050a..565aa1f 100644
  
          out += "#endif\n";
      }
-@@ -1880,7 +1966,7 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+@@ -1880,7 +1971,7 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
              print("\tfloat4 r{} = ", i);
              if (isPixelShader && i == ((shader->fieldC >> 8) & 0xFF))
              {
@@ -476,7 +498,7 @@ index 777050a..565aa1f 100644
              }
          #ifdef UNLEASHED_RECOMP
              else if (!isPixelShader && hasIndexCount && i == 0)
-@@ -1899,6 +1985,7 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+@@ -1899,6 +1990,7 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
      out += "\tint aL = 0;\n";
      out += "\tbool p0 = false;\n";
      out += "\tfloat ps = 0.0;\n";
@@ -484,7 +506,7 @@ index 777050a..565aa1f 100644
      if (isPixelShader)
      {
  #ifdef UNLEASHED_RECOMP
-@@ -2044,7 +2131,7 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+@@ -2044,7 +2136,7 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
                  address = cfInstr.condExec.address;
                  count = cfInstr.condExec.count;
                  sequence = cfInstr.condExec.sequence;
@@ -493,7 +515,7 @@ index 777050a..565aa1f 100644
                  break;
  
              case ControlFlowOpcode::CondExecPred:
-@@ -2134,6 +2221,45 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+@@ -2134,6 +2226,45 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
              }
              }
  
@@ -539,7 +561,7 @@ index 777050a..565aa1f 100644
              auto instructionCode = code + address * 3;
              
              for (uint32_t i = 0; i < count; i++)
-@@ -2207,6 +2333,13 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+@@ -2207,6 +2338,13 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
                  instructionCode += 3;
              }
  
@@ -553,7 +575,7 @@ index 777050a..565aa1f 100644
              if (shouldReturn)
              {
                  if (isPixelShader)
-@@ -2224,6 +2357,26 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+@@ -2224,6 +2362,26 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
                      indent();
                      out += "}\n";
  

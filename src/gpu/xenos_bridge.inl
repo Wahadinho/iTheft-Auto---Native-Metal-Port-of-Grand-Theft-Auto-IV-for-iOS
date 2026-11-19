@@ -2530,7 +2530,9 @@ namespace XenosBridge
     static void WriteScreenshot()
     {
         const uint8_t* data = reinterpret_cast<const uint8_t*>(g_readbackBuffer->map());
-        FILE* file = fopen(Debug::Live("screenshot.ppm").c_str(), "wb");
+        // Written under a temporary name and renamed when complete: readers (test scripts) wait for
+        // screenshot.ppm and must not see a partial file (a 4K frame takes a while to write).
+        FILE* file = fopen(Debug::Live("screenshot.ppm.tmp").c_str(), "wb");
         if (file != nullptr && data != nullptr)
         {
             fprintf(file, "P6\n%u %u\n255\n", g_readbackWidth, g_readbackHeight);
@@ -2598,7 +2600,11 @@ namespace XenosBridge
             }
         }
         if (file != nullptr)
+        {
             fclose(file);
+            std::error_code ec;
+            std::filesystem::rename(Debug::Live("screenshot.ppm.tmp"), Debug::Live("screenshot.ppm"), ec);
+        }
         // Single-channel float resolves (luminance chain): also the raw values.
         if (data != nullptr && g_readbackFormat == RenderFormat::R32_FLOAT)
         {

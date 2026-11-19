@@ -231,10 +231,16 @@ struct SharedConstants
     float colorExpBias[4]{ 1.0f, 1.0f, 1.0f, 1.0f };
     // 1 / internal resolution scale (g_PixelPositionScale, offset 400).
     float pixelPositionScale = 1.0f;
+    float padding0[3]{};
+    // Host texels per guest texel of the texture bound to each fetch constant (0-15 pixel, 16-19
+    // vertex shader): the resolution scale for resolve textures, 1 for textures from memory.
+    // Texture fetch offsets are in guest texels (g_FetchScale, offset 416).
+    float fetchScale[20]{ 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1 };
 };
 static_assert(offsetof(SharedConstants, vertexTexture2DIndices) == 320);
 static_assert(offsetof(SharedConstants, colorExpBias) == 384);
 static_assert(offsetof(SharedConstants, pixelPositionScale) == 400);
+static_assert(offsetof(SharedConstants, fetchScale) == 416);
 
 // Depth bias values here are only used when the render device has 
 // dynamic depth bias capability enabled. Otherwise, they get unused
@@ -4357,7 +4363,10 @@ static void ProcSetTexture(const RenderCommand& cmd)
     
     if (shouldSetTexture)
         SetTextureInRenderThread(args.index, args.texture);
-    
+
+    if (args.index < std::size(g_sharedConstants.fetchScale))
+        SetDirtyValue(g_dirtyStates.sharedConstants, g_sharedConstants.fetchScale[args.index], args.texture != nullptr ? args.texture->scale : 1.0f);
+
     g_textures[args.index] = args.texture;
 }
 
