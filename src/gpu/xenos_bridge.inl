@@ -100,6 +100,11 @@ namespace XenosBridge
     static const bool g_debug = Debug::Get("XENOS_DEBUG") != nullptr;
     static const bool g_debugNoTextures = Debug::Get("XENOS_NO_TEXTURES") != nullptr;
     static std::unordered_map<uint64_t, GuestSurface*> g_surfaces;
+    // The MSAA mode each surface was last bound for drawing with: decides a pending twin clear's
+    // rows when a resolve or swap flushes it before the twin is drawn again (the loading screen
+    // clears its 1x frontbuffer through a 640x360 4x view, then resolves without drawing: the
+    // whole frame, not its top half).
+    static std::unordered_map<GuestSurface*, int32_t> g_surfaceDrawMsaa;
 
     // EDRAM aliasing bookkeeping (see ResolveDepthAliasing): order of writes to host surfaces.
     // RELIBERTY_XENOS_TRACE_FRAMES=<first>-<last>: log EDRAM aliasing, clear and restore events.
@@ -290,7 +295,12 @@ namespace XenosBridge
     {
         GuestSurface* colorSurface = color ? GetColorSurface() : nullptr;
         GuestSurface* depthSurface = depth ? GetDepthSurface() : nullptr;
-        FlushTwinClears(int32_t((Reg(RB_SURFACE_INFO) >> 16) & 3), colorSurface, depthSurface);
+        const int32_t msaa = int32_t((Reg(RB_SURFACE_INFO) >> 16) & 3);
+        FlushTwinClears(msaa, colorSurface, depthSurface);
+        if (colorSurface != nullptr)
+            g_surfaceDrawMsaa[colorSurface] = msaa;
+        if (depthSurface != nullptr)
+            g_surfaceDrawMsaa[depthSurface] = msaa;
 
         if (colorSurface != g_boundColor)
         {
@@ -3251,9 +3261,10 @@ namespace XenosBridge
         }
 
         if (TraceFrame())
-            LOGF_IMPL(Utility, "Xenos", "trace f{} draw {} resolve src{} edram 0x{:X} pitch {} msaa {} -> 0x{:08X} copy {} clear color {} depth {} downsample {} rect ({},{})-({},{}) winoff {:08X} destpitch {:08X} destinfo {:08X} texture {}x{} surface {}x{} depthclear {:08X} colorclear {:08X}",
+            LOGF_IMPL(Utility, "Xenos", "trace f{} draw {} resolve src{} edram 0x{:X} fmt {} surface {} pitch {} msaa {} -> 0x{:08X} copy {} clear color {} depth {} downsample {} rect ({},{})-({},{}) winoff {:08X} destpitch {:08X} destinfo {:08X} texture {}x{} surface {}x{} depthclear {:08X} colorclear {:08X}",
                 g_frameIndex, g_draws.load(),
-                source, fromDepth ? (Reg(RB_DEPTH_INFO) & 0xFFF) : (Reg(RB_COLOR_INFO) & 0xFFF), Reg(RB_SURFACE_INFO) & 0x3FFF, (Reg(RB_SURFACE_INFO) >> 16) & 3, destBase, copy,
+                source, fromDepth ? (Reg(RB_DEPTH_INFO) & 0xFFF) : (Reg(RB_COLOR_INFO) & 0xFFF), fromDepth ? 0u : ((Reg(RB_COLOR_INFO) >> 16) & 0xF),
+                static_cast<const void*>(surface), Reg(RB_SURFACE_INFO) & 0x3FFF, (Reg(RB_SURFACE_INFO) >> 16) & 3, destBase, copy,
                 args.clearColor, args.clearDepth, args.downsampleSource != nullptr, args.rect.left, args.rect.top, args.rect.right, args.rect.bottom,
                 Reg(PA_SC_WINDOW_OFFSET), Reg(RB_COPY_DEST_PITCH), Reg(RB_COPY_DEST_INFO), textureWidth, textureHeight, surface->width, surface->height, Reg(RB_DEPTH_CLEAR), Reg(RB_COLOR_CLEAR));
         if (args.clearColor)
@@ -3615,7 +3626,14 @@ namespace XenosBridge
                 ++i;
                 continue;
             }
-            const bool doubleRows = s_twinRows && (msaa < 0 ? pending.fallbackDouble : msaa == 0);
+            int32_t twinMsaa = msaa;
+            if (twinMsaa < 0)
+            {
+                for (GuestSurface* surface : { pending.args.depth, pending.args.color[0], pending.args.color[1], pending.args.color[2], pending.args.color[3] })
+                    if (auto it = g_surfaceDrawMsaa.find(surface); surface != nullptr && it != g_surfaceDrawMsaa.end())
+                        twinMsaa = it->second;
+            }
+            const bool doubleRows = s_twinRows && (twinMsaa < 0 ? pending.fallbackDouble : twinMsaa == 0);
             ClearArgs twin = pending.args;
             if (doubleRows)
             {
@@ -5085,6 +5103,7 @@ namespace XenosBridge
                 resources->push_back(mipped.texture);
 
         g_surfaces.clear();
+        g_surfaceDrawMsaa.clear();
         g_surfaceWrites.clear();
         g_pendingDepthRestores.clear();
         g_resolveTextures.clear();
