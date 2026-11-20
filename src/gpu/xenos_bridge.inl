@@ -2474,6 +2474,16 @@ namespace XenosBridge
             SetDirtyValue(g_dirtyStates.sharedConstants, g_sharedConstants.halfPixelOffsetX, args.halfPixelX / scale);
             SetDirtyValue(g_dirtyStates.sharedConstants, g_sharedConstants.halfPixelOffsetY, args.halfPixelY / scale);
         }
+        // The geometry moves by half a host pixel (above); the image content must move by half a
+        // guest pixel, or every pass reading a scaled texture with screen-mapped coordinates is
+        // off by (scale - 1) / 2 host pixels and chained passes (the separable blurs, the screen
+        // space shadow filtering) drift: a ghost layer around near objects at 4K. Pixel shaders
+        // shift their interpolants by the rest (g_InterpolantShift).
+        {
+            const float rest = -0.5f * (scale - 1.0f);
+            SetDirtyValue(g_dirtyStates.sharedConstants, g_sharedConstants.interpolantShift[0], args.halfPixelX != 0.0f ? rest : 0.0f);
+            SetDirtyValue(g_dirtyStates.sharedConstants, g_sharedConstants.interpolantShift[1], args.halfPixelY != 0.0f ? rest : 0.0f);
+        }
 
         FlushRenderStateForRenderThread();
 

@@ -682,6 +682,17 @@ Captures from the laptop (all glitches reproduce there; Turnip set aside).
   constant's texture scale (1 for textures from memory); fetches with an offset multiply it in.
 - **How it was found:** walk-out2 at scale 1 and 3 on the HTPC, frame dumps of the post-processing
   inputs (`19651000`, `193F9000`, `18726000`) compared after a 3x3 box downsample.
+- **Second cause, the actual ghost: the half-pixel offset.** The host shifts geometry by half a
+  *host* pixel (half a guest pixel would leave the first host row/column of full-screen passes
+  uncovered), but the image content needs half a *guest* pixel. Every pass reading a scaled
+  texture with screen-mapped coordinates was off by (scale - 1) / 2 host pixels, and the chain
+  `193F9000` -> `postfx/7` -> `195D9000` -> `postfx/8` -> `19651000` -> `postfx/9` drifted by one
+  guest texel of the 320x180 blur (x and y) at 3x: the blurred copy blended around near objects
+  as an offset ghost. Pixel shaders now add the rest to their interpolants,
+  `ddx(in) * g_InterpolantShift.x + ddy(in) * g_InterpolantShift.y` (shared constants offset 496,
+  -(scale - 1) / 2 when the offset applies, a uniform branch so scale 1 is unchanged).
+  Measured by cross-correlating each stage's dump against the 2x2-downsampled half-res copy:
+  0 drift at 1x, 2x and 3x afterwards.
 
 ## Glossy ground while moving (2026-11-18)
 

@@ -236,11 +236,15 @@ struct SharedConstants
     // vertex shader): the resolution scale for resolve textures, 1 for textures from memory.
     // Texture fetch offsets are in guest texels (g_FetchScale, offset 416).
     float fetchScale[20]{ 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1 };
+    // Pixel shader interpolant shift in host pixels (g_InterpolantShift, offset 496): the part of
+    // the guest half-pixel offset not applied to the geometry, -(scale - 1) / 2 (see ProcDraw).
+    float interpolantShift[2]{};
 };
 static_assert(offsetof(SharedConstants, vertexTexture2DIndices) == 320);
 static_assert(offsetof(SharedConstants, colorExpBias) == 384);
 static_assert(offsetof(SharedConstants, pixelPositionScale) == 400);
 static_assert(offsetof(SharedConstants, fetchScale) == 416);
+static_assert(offsetof(SharedConstants, interpolantShift) == 496);
 
 // Depth bias values here are only used when the render device has 
 // dynamic depth bias capability enabled. Otherwise, they get unused
