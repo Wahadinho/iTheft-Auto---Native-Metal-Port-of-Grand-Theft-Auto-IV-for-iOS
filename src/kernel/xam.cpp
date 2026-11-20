@@ -1007,6 +1007,7 @@ uint32_t XamInputGetState(uint32_t userIndex, uint32_t flags, XAMINPUT_STATE* st
         state->Gamepad.sThumbRY = 0;
     }
 
+    state->Gamepad.wButtons |= GameMenuSettings::InjectedButtons();
     TraceButtonWindows(state->Gamepad.wButtons);
 
     ByteSwapInplace(state->Gamepad.wButtons);

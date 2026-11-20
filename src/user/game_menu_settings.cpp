@@ -1,6 +1,7 @@
 #include "game_menu_settings.h"
 
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <kernel/memory.h>
 #include <gpu/video.h>
@@ -81,6 +82,22 @@ namespace
         return 0;
     }
 
+    // Jumping to the screen doesn't redraw the menu list (it keeps showing the Game rows until a
+    // value changes), so entering it taps right then left on the first row: the game redraws on
+    // the change and the second tap restores the value; changes are ignored meanwhile.
+    using Clock = std::chrono::steady_clock;
+    std::atomic<int64_t> g_refreshStartNs{ 0 };
+    constexpr int64_t kTapNs = 90'000'000;   // each phase: press, release, press, release
+    constexpr int64_t kRefreshNs = 4 * kTapNs + 150'000'000;
+
+    int64_t NowNs() { return std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count(); }
+
+    bool Refreshing()
+    {
+        const int64_t start = g_refreshStartNs.load();
+        return start != 0 && NowNs() - start < kRefreshNs;
+    }
+
     std::atomic<bool> g_windowPending{ false };
     std::atomic<bool> g_savePending{ false };
 
@@ -141,7 +158,15 @@ void GameMenuSettings::Poll(int32_t currentScreen, int32_t settingsScreen)
 {
     static int32_t s_shown[std::size(kRows)];
     static bool s_initialised = false;
+    static int32_t s_previousScreen = -1;
     const bool onDisplay = currentScreen == settingsScreen;
+    if (onDisplay && s_previousScreen != settingsScreen)
+        g_refreshStartNs = NowNs();
+    s_previousScreen = currentScreen;
+    const bool refreshing = Refreshing();
+    static bool s_wasRefreshing = false;
+    const bool refreshEnded = s_wasRefreshing && !refreshing;
+    s_wasRefreshing = refreshing;
 
     for (uint32_t i = 0; i < std::size(kRows); i++)
     {
@@ -166,6 +191,18 @@ void GameMenuSettings::Poll(int32_t currentScreen, int32_t settingsScreen)
             s_shown[i] = value;
             continue;
         }
+        if (refreshing)
+        {
+            s_shown[i] = guest; // the refresh taps, not the player
+            continue;
+        }
+        if (refreshEnded && guest != FromConfig(i))
+        {
+            // The refresh ended off its starting value (a tap was missed): put the setting back.
+            *slot = int32_t(ByteSwap(uint32_t(FromConfig(i))));
+            s_shown[i] = FromConfig(i);
+            continue;
+        }
         if (guest != s_shown[i])
         {
             const int32_t value = std::clamp<int32_t>(guest, 0, int32_t(kRows[i].count) - 1);
@@ -183,4 +220,18 @@ void GameMenuSettings::ApplyOnMainThread()
         GameWindow::SetFullscreen(Config::Fullscreen);
     if (g_savePending.exchange(false))
         Config::Save();
+}
+
+uint16_t GameMenuSettings::InjectedButtons()
+{
+    const int64_t start = g_refreshStartNs.load();
+    if (start == 0)
+        return 0;
+    const int64_t elapsed = NowNs() - start;
+    constexpr uint16_t kDpadLeft = 0x0004, kDpadRight = 0x0008;
+    if (elapsed < kTapNs)
+        return kDpadRight;
+    if (elapsed >= 2 * kTapNs && elapsed < 3 * kTapNs)
+        return kDpadLeft;
+    return 0;
 }

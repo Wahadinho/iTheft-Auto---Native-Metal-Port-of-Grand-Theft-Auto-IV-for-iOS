@@ -42,6 +42,10 @@ namespace GameMenuSettings
     // global, see RpfOverlay::MenuScreens).
     void Poll(int32_t currentScreen, int32_t settingsScreen);
 
+    // D-pad buttons to add to the pad state (after any replay): the taps that make the game redraw
+    // the list when the screen is entered (see Poll).
+    uint16_t InjectedButtons();
+
     // Called on the main thread (SDL pump): window changes and saving the configuration.
     void ApplyOnMainThread();
 }
