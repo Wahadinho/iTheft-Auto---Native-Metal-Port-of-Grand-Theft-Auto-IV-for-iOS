@@ -3777,6 +3777,35 @@ namespace XenosBridge
         }
     }
 
+    // Fetch constants (sampler registers) a pixel shader declares in its constant table, as a
+    // bit mask; all 16 when the table lists none (GTA IV has shaders that fetch from samplers
+    // without a table entry). Layouts: XenosRecomp shader.h / constant_table.h (big endian).
+    static uint32_t PixelShaderSamplerMask(const uint8_t* container)
+    {
+        if (container == nullptr)
+            return 0xFFFF;
+        static std::unordered_map<const uint8_t*, uint32_t> s_masks;
+        auto [it, inserted] = s_masks.try_emplace(container, 0xFFFF);
+        if (!inserted)
+            return it->second;
+        auto be32 = [](const uint8_t* p) { uint32_t v; memcpy(&v, p, 4); return ByteSwap(v); };
+        auto be16 = [](const uint8_t* p) { uint16_t v; memcpy(&v, p, 2); return ByteSwap(v); };
+        const uint8_t* table = container + be32(container + 16) + 4; // ConstantTableContainer::constantTable
+        const uint32_t constants = be32(table + 12), infoOffset = be32(table + 16);
+        uint32_t mask = 0;
+        for (uint32_t i = 0; i < constants && i < 256; i++)
+        {
+            const uint8_t* info = table + infoOffset + i * 20; // ConstantInfo
+            if (be16(info + 4) != 3) // RegisterSet::Sampler
+                continue;
+            const uint32_t first = be16(info + 6), count = std::max<uint32_t>(be16(info + 8), 1);
+            for (uint32_t r = first; r < first + count && r < 16; r++)
+                mask |= 1u << r;
+        }
+        it->second = mask != 0 ? mask : 0xFFFF;
+        return it->second;
+    }
+
     static void Draw(const GpuCP::DrawInfo& info, bool depthOnly)
     {
         const uint8_t* vsContainer = GpuCP::FindShaderContainer(info.vertexShaderAddress);
@@ -3850,11 +3879,18 @@ namespace XenosBridge
         // GTA IV's depth restore: an 8888 draw into the depth buffer's EDRAM that samples a depth
         // resolve texture as k_8_8_8_8 (copying the raw depth/stencil bits). Host depth textures
         // hold real depth, so remember the texture and restore from it when the depth is used.
+        // Only slots the pixel shader samples count: fetch constants stay set after a pass, and
+        // the phone screen UI (8888 at EDRAM 0, where the stale depth base also points) was taken
+        // for a restore while the motion blur pass had left the depth texture in slot 6 (camera
+        // turning), so it was never drawn and the phone showed old EDRAM contents.
         if (!depthOnly && (Reg(RB_COLOR_MASK) & 0xF) != 0 && ((Reg(RB_COLOR_INFO) >> 16) & 0xE) == 0 &&
             (Reg(RB_COLOR_INFO) & 0xFFF) == (Reg(RB_DEPTH_INFO) & 0xFFF))
         {
+            const uint32_t samplerMask = PixelShaderSamplerMask(psContainer);
             for (uint32_t slot = 0; slot < 16; slot++)
             {
+                if ((samplerMask & (1u << slot)) == 0)
+                    continue;
                 const uint32_t fetch0 = Reg(SHADER_CONSTANT_FETCH + slot * 6), fetch1 = Reg(SHADER_CONSTANT_FETCH + slot * 6 + 1);
                 if ((fetch0 & 3) != 2 || (fetch1 & 0x3F) != 6)
                     continue;

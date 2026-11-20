@@ -670,6 +670,22 @@ Captures from the laptop (all glitches reproduce there; Turnip set aside).
 - **Anisotropic filtering** applies when a sampler state is set; a change replays the last
   sampler state of every slot at the next command list.
 
+## Phone screen mosaic while the camera turns (2026-11-20)
+
+- **Symptom:** the HUD phone showed a green/magenta radial mosaic instead of its UI, reliably
+  when the phone is out and the camera keeps turning (`test/replays/phone-turn.txt`: d-pad up,
+  then hold the right stick).
+- **Path:** the phone UI renders into EDRAM 0 at pitch 320 (8888), resolved to the 256x256
+  texture `0x1BF95000` and drawn by `gta_emissive/10` on the HUD.
+- **Cause:** the depth-restore detection (an 8888 draw into the depth buffer's EDRAM sampling a
+  depth resolve texture) looked at all 16 fetch constants. While the camera moves, the motion
+  blur pass `rage_postfx/13` binds the depth texture `0x1AD7E000` to slot 6, which stays set; the
+  phone UI draws (8888 at EDRAM 0, the stale depth base is also 0) matched and were never drawn,
+  so the resolve copied old surface contents (radial: the reflection paraboloid's data).
+- **Fix:** only slots the pixel shader declares as samplers in its constant table count
+  (`PixelShaderSamplerMask`; all 16 if a shader declares none). The real restore (EDRAM 0, pitch
+  1280, depth texture in slot 0) is still detected.
+
 ## Texture fetch offsets at higher resolution scales (2026-11-20)
 
 - **Symptom (4K):** a blurred, slightly misaligned layer over the image (most visible on Niko)
