@@ -75,6 +75,11 @@ Settings worth knowing (`config.toml`):
 [`test/`](test/README.md) has input recordings and scripts that run a build headless on the
 desktop or on a handheld over ssh, take screenshots and count GPU faults.
 
+## Contributing
+
+Changes go through pull requests; [docs/workflow.md](docs/workflow.md) describes how to pick up an
+issue, which docs to read first, and how changes are tested.
+
 ## License
 
 GPL-3.0, see [COPYING](COPYING). Grand Theft Auto IV is a trademark of Take-Two Interactive; this
