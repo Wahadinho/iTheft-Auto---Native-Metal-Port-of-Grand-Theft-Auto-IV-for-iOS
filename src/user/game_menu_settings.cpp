@@ -84,19 +84,16 @@ namespace
 
     // Jumping to the screen doesn't redraw the menu list (it keeps showing the Game rows until a
     // value changes), so entering it taps right then left on the first row: the game redraws on
-    // the change and the second tap restores the value; changes are ignored meanwhile.
-    using Clock = std::chrono::steady_clock;
-    std::atomic<int64_t> g_refreshStartNs{ 0 };
-    constexpr int64_t kTapNs = 90'000'000;   // each phase: press, release, press, release
-    constexpr int64_t kRefreshNs = 4 * kTapNs + 150'000'000;
+    // the change and the second tap restores the value. The menu acts when the button is
+    // released, so each tap is a short press, then a wait until the value has changed (right) or
+    // is back (left); changes are ignored until then, and after a timeout the value is put back.
+    enum class Refresh { Idle, Right, WaitRight, Left, WaitLeft };
+    Refresh g_refresh = Refresh::Idle;      // input thread only (Poll and InjectedButtons)
+    int32_t g_refreshOriginal = 0;
+    int64_t g_refreshStartNs = 0, g_refreshPhaseNs = 0;
+    constexpr int64_t kPressNs = 80'000'000, kTimeoutNs = 3'000'000'000;
 
-    int64_t NowNs() { return std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count(); }
-
-    bool Refreshing()
-    {
-        const int64_t start = g_refreshStartNs.load();
-        return start != 0 && NowNs() - start < kRefreshNs;
-    }
+    int64_t NowNs() { return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 
     std::atomic<bool> g_windowPending{ false };
     std::atomic<bool> g_savePending{ false };
@@ -160,13 +157,51 @@ void GameMenuSettings::Poll(int32_t currentScreen, int32_t settingsScreen)
     static bool s_initialised = false;
     static int32_t s_previousScreen = -1;
     const bool onDisplay = currentScreen == settingsScreen;
-    if (onDisplay && s_previousScreen != settingsScreen)
-        g_refreshStartNs = NowNs();
+    const int64_t now = NowNs();
+    const int32_t first = int32_t(ByteSwap(uint32_t(*Pref(kRows[0].prefId))));
+    if (onDisplay && s_previousScreen != settingsScreen && s_initialised)
+    {
+        g_refresh = Refresh::Right;
+        g_refreshOriginal = first;
+        g_refreshStartNs = g_refreshPhaseNs = now;
+    }
     s_previousScreen = currentScreen;
-    const bool refreshing = Refreshing();
-    static bool s_wasRefreshing = false;
-    const bool refreshEnded = s_wasRefreshing && !refreshing;
-    s_wasRefreshing = refreshing;
+    bool refreshEnded = false;
+    if (g_refresh != Refresh::Idle)
+    {
+        switch (g_refresh)
+        {
+        case Refresh::Right:
+            if (now - g_refreshPhaseNs >= kPressNs) { g_refresh = Refresh::WaitRight; g_refreshPhaseNs = now; }
+            break;
+        case Refresh::WaitRight:
+            if (first != g_refreshOriginal) { g_refresh = Refresh::Left; g_refreshPhaseNs = now; }
+            break;
+        case Refresh::Left:
+            if (now - g_refreshPhaseNs >= kPressNs) { g_refresh = Refresh::WaitLeft; g_refreshPhaseNs = now; }
+            break;
+        case Refresh::WaitLeft:
+            if (first == g_refreshOriginal) { g_refresh = Refresh::Idle; refreshEnded = true; }
+            break;
+        default:
+            break;
+        }
+        if (g_refresh != Refresh::Idle && (now - g_refreshStartNs > kTimeoutNs || !onDisplay))
+        {
+            g_refresh = Refresh::Idle;
+            refreshEnded = true;
+        }
+    }
+    if constexpr (Debug::kEnabled)
+    {
+        static Refresh s_logged = Refresh::Idle;
+        static int32_t s_loggedFirst = -1;
+        if (g_refresh != s_logged || first != s_loggedFirst)
+            LOGF_UTILITY("Pause menu refresh: phase {} first row {} (original {}) after {} ms", int(g_refresh), first, g_refreshOriginal, (now - g_refreshStartNs) / 1000000);
+        s_logged = g_refresh;
+        s_loggedFirst = first;
+    }
+    const bool refreshing = g_refresh != Refresh::Idle;
 
     for (uint32_t i = 0; i < std::size(kRows); i++)
     {
@@ -196,10 +231,11 @@ void GameMenuSettings::Poll(int32_t currentScreen, int32_t settingsScreen)
             s_shown[i] = guest; // the refresh taps, not the player
             continue;
         }
-        if (refreshEnded && guest != FromConfig(i))
+        if (refreshEnded)
         {
-            // The refresh ended off its starting value (a tap was missed): put the setting back.
-            *slot = int32_t(ByteSwap(uint32_t(FromConfig(i))));
+            // Put the setting back if the refresh ended off its starting value (timeout).
+            if (guest != FromConfig(i))
+                *slot = int32_t(ByteSwap(uint32_t(FromConfig(i))));
             s_shown[i] = FromConfig(i);
             continue;
         }
@@ -224,14 +260,11 @@ void GameMenuSettings::ApplyOnMainThread()
 
 uint16_t GameMenuSettings::InjectedButtons()
 {
-    const int64_t start = g_refreshStartNs.load();
-    if (start == 0)
-        return 0;
-    const int64_t elapsed = NowNs() - start;
     constexpr uint16_t kDpadLeft = 0x0004, kDpadRight = 0x0008;
-    if (elapsed < kTapNs)
-        return kDpadRight;
-    if (elapsed >= 2 * kTapNs && elapsed < 3 * kTapNs)
-        return kDpadLeft;
-    return 0;
+    switch (g_refresh)
+    {
+    case Refresh::Right: return kDpadRight;
+    case Refresh::Left: return kDpadLeft;
+    default: return 0;
+    }
 }
