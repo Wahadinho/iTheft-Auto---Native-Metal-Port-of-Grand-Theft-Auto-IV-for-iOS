@@ -30,7 +30,7 @@ XENOS_FRAME_SUMMARY = true
 | `INPUT_RECORD=<file>` / `INPUT_REPLAY=<file>` | record / replay the gamepad, timed from gameplay start (see `test/replays`) |
 | `AUTOPRESS=<frames>`, `AUTOSTICK` | press A through the start screens / hold a stick |
 | `CAPTURE_AT=<s,...>` | capture (trace + screenshot + shadow and reflection maps) at these seconds |
-| `TIMEBASE_SCALE=<k>` | run the guest clock at k times real time (0 < k <= 1; `0.05` = 20x slow motion), read at startup only. Holds the sun (and every other game clock) nearly still while comparing frames or A/B toggles; the camera slows down too |
+| `TIMEBASE_SCALE=<k>` | start with the guest clock at k times real time (0.001 <= k <= 1; `0.05` = 20x slow motion). The live file `time_scale` (below) does the same while the game runs |
 | `XENOS_EXPOSURE_SCALE=<k>` | override `[Graphics] ExposureScale` |
 | `XENOS_FIXED_EXPOSURE=<lum>` | force the adapted luminance |
 | `DISPLAY_GAMMA_TYPE=<1-3>` | override `[Graphics] DisplayGammaType` |
@@ -80,6 +80,7 @@ too.
 | `capture` (touch) | dump the next frame's PM4 command stream to `frame.bin` |
 | `exposure_scale` (number) | live exposure override |
 | `resolution_scale` (number) | switch the internal resolution scale (1, 1.5, 2, 3) at the next frame, as Pause > Game > Graphics does |
+| `time_scale` (number, 0.001-1) | run the guest clock at that fraction of real time from the next frame (`0.05` = 20x slow motion, `1` = normal). Holds the sun and every other game clock nearly still for frame comparisons and A/B toggles; the camera and controls slow down too. Time stays continuous, nothing jumps |
 | `skip_shader` (patterns) | skip draws whose `vs\|ps` shader names contain one of the comma separated patterns |
 | `barrier_shader` (patterns, `*` = all) | global memory barrier before matching draws |
 | `pass_barrier` (bit mask) | global memory barrier after internal passes |

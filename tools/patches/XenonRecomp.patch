@@ -615,7 +615,7 @@ index f8f5223..2db47bd 100644
  
  void Recompiler::SaveCurrentOutData(const std::string_view& name)
 diff --git a/XenonUtils/ppc_context.h b/XenonUtils/ppc_context.h
-index 668aeb1..ba72a00 100644
+index 668aeb1..61db539 100644
 --- a/XenonUtils/ppc_context.h
 +++ b/XenonUtils/ppc_context.h
 @@ -33,6 +33,18 @@
@@ -684,32 +684,44 @@ index 668aeb1..ba72a00 100644
      PPCRegister r4;
      PPCRegister r5;
      PPCRegister r6;
-@@ -708,14 +737,27 @@ inline simde__m128i simde_mm_vctuxs(simde__m128 src1)
+@@ -707,15 +736,38 @@ inline simde__m128i simde_mm_vctuxs(simde__m128 src1)
+     return simde_mm_or_si128(dest, xmm0);
  }
  
- #if defined(__aarch64__) || defined(_M_ARM64)
-+// mftb: the guest divides time base ticks by KeQueryPerformanceFrequency (49.875 MHz, the Xenon
-+// time base), so the ARM generic timer (often 19.2 or 24 MHz) is rescaled to that rate. Returning
-+// raw counter ticks makes game time run at counter/49.875 MHz speed (slow motion).
-+// g_ppcTimeBaseScale is 32.32 fixed point and set up by the host before guest code runs.
-+extern "C" uint64_t g_ppcTimeBaseScale;
++// The guest time base is (counter * scale >> 32) + offset. The host owns both: it scales the host
++// counter (the ARM generic timer, or the x86 TSC, at GHz rates) to the Xenon time base of 49.875 MHz
++// that the guest divides by KeQueryPerformanceFrequency, and it can change the rate while the game
++// runs (dev builds: slow motion) by publishing a new {scale, offset} that keeps the time continuous.
++// The pair is replaced as a whole through one pointer, so a reader never sees a torn update.
++// scale is 32.32 fixed point; the initial value is set up by the host before guest code runs.
++// Returning raw counter ticks would make game time run at counter/49.875 MHz speed.
++struct PPCTimeBase
++{
++    uint64_t scale;
++    uint64_t offset;
++};
++extern "C" const PPCTimeBase* g_ppcTimeBase;
 +
- inline uint64_t __rdtsc()
+ #if defined(__aarch64__) || defined(_M_ARM64)
+-inline uint64_t __rdtsc()
++inline uint64_t ppc_mftb()
  {
      uint64_t ret;
      asm volatile("mrs %0, cntvct_el0\n\t"
                   : "=r"(ret)::"memory");
 -    return ret;
-+    return uint64_t(((unsigned __int128)ret * g_ppcTimeBaseScale) >> 32);
++    const PPCTimeBase* base = __atomic_load_n(&g_ppcTimeBase, __ATOMIC_ACQUIRE);
++    return uint64_t(((unsigned __int128)ret * base->scale) >> 32) + base->offset;
  }
 -#elif !defined(__x86_64__) && !defined(_M_X64)
-+#define PPC_MFTB() __rdtsc()
++#define PPC_MFTB() ppc_mftb()
 +#elif defined(__x86_64__) || defined(_M_X64)
-+// mftb on x86: the TSC ticks at the CPU's nominal rate (GHz), but the guest converts time base
-+// ticks with KeQueryPerformanceFrequency (49.875 MHz), so rescale like the ARM path; otherwise
-+// game time runs dozens of times too fast. g_ppcTimeBaseScale is calibrated by the host at startup.
-+extern "C" uint64_t g_ppcTimeBaseScale;
-+#define PPC_MFTB() uint64_t(((unsigned __int128)__builtin_ia32_rdtsc() * g_ppcTimeBaseScale) >> 32)
++inline uint64_t ppc_mftb()
++{
++    const PPCTimeBase* base = __atomic_load_n(&g_ppcTimeBase, __ATOMIC_ACQUIRE);
++    return uint64_t(((unsigned __int128)__builtin_ia32_rdtsc() * base->scale) >> 32) + base->offset;
++}
++#define PPC_MFTB() ppc_mftb()
 +#else
  #   error "Missing implementation for __rdtsc()"
  #endif

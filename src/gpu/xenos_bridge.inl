@@ -5072,6 +5072,21 @@ namespace XenosBridge
                 if (value > 0.0f)
                     RequestResolutionScale(value);
             }
+            // <debug dir>/time_scale (number, 0.001-1): run the guest clock at that fraction of real
+            // time (slow motion; 1 = normal), e.g. to hold the sun still for frame comparisons.
+            if (std::filesystem::exists(Debug::Live("time_scale"), ec))
+            {
+                double value = 0.0;
+                if (FILE* f = fopen(Debug::Live("time_scale").c_str(), "r"))
+                {
+                    if (fscanf(f, "%lf", &value) != 1)
+                        value = 0.0;
+                    fclose(f);
+                }
+                std::filesystem::remove(Debug::Live("time_scale"), ec);
+                if (value > 0.0)
+                    SetGuestTimeScale(value);
+            }
         }
         const float requested = g_requestedResolutionScale.exchange(0.0f);
         if (requested == 0.0f || requested == ResolutionScale())
