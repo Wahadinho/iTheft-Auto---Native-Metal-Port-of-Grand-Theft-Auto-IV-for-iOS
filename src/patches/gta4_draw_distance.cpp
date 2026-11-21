@@ -5,19 +5,26 @@
 // loader (sub_825BF1C0, r3 = file path) parses each object line and stores its draw distance as
 // a float at model info + 44, then calls sub_825B97D8 (r3 = model info) from each of the four
 // section parsers. Overriding that call records every model info with its original distance, so
-// the distances can be scaled at load and changed again while the game runs.
+// the distances can be scaled at load. The game copies the distance during sub_825B97D8, so
+// rewriting model info + 44 later (the live file) does not change what is on screen.
 //
-// Experiments (dev builds):
+// Pause > Game > Graphics > "Draw distance (needs restart)" stores [Graphics] DrawDistance
+// (1, 2, 4 or 8; default 1). It is applied at the next start to procobj.ide and to IDE files
+// under /maps/props/. Buildings stay at their own distances: scaling those (8,all and 8,/maps/)
+// makes Niko fall through the map.
+//
+// Experiments (dev builds), overriding the menu:
 //   RELIBERTY_DRAW_DIST_SCALE=<k>[,all|,<text>]   scale at load: procobj.ide, every IDE file
 //     (`all`), or the IDE files whose path contains <text> (case-insensitive, e.g. `,/maps/`)
-//   live file draw_dist_scale: "<k>" or "<k> all"   rewrite the distances of the running game
-//     (checked every 30 frames; "1" restores the originals)
+//   live file draw_dist_scale: "<k>" or "<k> all"   rewrite model info + 44 of the running game
+//     (checked every 30 frames; "1" restores the originals). No visible effect.
 
 #include <stdafx.h>
 #include "gta4_draw_distance.h"
 #include <cpu/ppc_context.h>
 #include <kernel/memory.h>
 #include <os/logger.h>
+#include <user/config.h>
 #include <fstream>
 #include <mutex>
 
@@ -78,13 +85,29 @@ PPC_FUNC(sub_825BF1C0)
     static const bool s_init = []
     {
         const char* value = Debug::Get("DRAW_DIST_SCALE");
-        ParseScale(value, g_scale, g_all);
-        if (const char* comma = value != nullptr ? strchr(value, ',') : nullptr; comma != nullptr && !g_all)
+        if (value != nullptr)
         {
-            g_filter = comma + 1;
-            for (auto& c : g_filter)
-                c = char(tolower(static_cast<unsigned char>(c)));
+            ParseScale(value, g_scale, g_all);
+            if (const char* comma = strchr(value, ','); comma != nullptr && !g_all)
+            {
+                g_filter = comma + 1;
+                for (auto& c : g_filter)
+                    c = char(tolower(static_cast<unsigned char>(c)));
+            }
+            LOGF_IMPL(Utility, "DrawDistance", "debug switch {:g} ({}); overrides the graphics menu",
+                g_scale, g_all ? "all objects" : (g_filter.empty() ? "procedural objects" : g_filter.c_str()));
+            return true;
         }
+        switch (int32_t(Config::DrawDistance))
+        {
+        case 2: g_scale = 2.0f; break;
+        case 4: g_scale = 4.0f; break;
+        case 8: g_scale = 8.0f; break;
+        default: g_scale = 1.0f; break;
+        }
+        if (g_scale != 1.0f)
+            g_filter = "/maps/props/";
+        LOGF_IMPL(Utility, "DrawDistance", "menu x{:g}, ground clutter and street props. A change takes effect on the next start", g_scale);
         return true;
     }();
     (void)s_init;

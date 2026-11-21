@@ -669,6 +669,17 @@ Captures from the laptop (all glitches reproduce there; Turnip set aside).
     `setGraphicsPushConstants` on about half of the switches).
 - **Anisotropic filtering** applies when a sampler state is set; a change replays the last
   sampler state of every slot at the next command list.
+- **Draw distance (2026-11-22).** Another row, "Draw distance (needs restart)", on
+  `PREF_NETWORK_GAME_PARAM_5` (41). `sub_82250378` ignores that id (switch case 37 falls through).
+  Values 1x, 2x, 4x, 8x, saved as `[Graphics] DrawDistance` (default 1). Applied when IDE files
+  load, to `procobj.ide` and `/maps/props/` only. The game copies the distance inside
+  `sub_825B97D8`, so changing model info + 44 on a running game does nothing visible; the row
+  says a restart is required. `RELIBERTY_DRAW_DIST_SCALE` still overrides the menu.
+  Buildings are left alone: `8,all` and `8,/maps/` make Niko fall through the map.
+  Raised prop distances leave deleted buildings (model index -1) in lists walked by
+  `sub_824E1F48` and `sub_82221530`. The mid-function hooks take those loops' existing skip
+  path. Unlinking the building at the moment it is deleted would be the cleaner fix and is a
+  separate search through the entity lists; the skip is the same result.
 
 ## Phone screen mosaic while the camera turns (2026-11-20)
 

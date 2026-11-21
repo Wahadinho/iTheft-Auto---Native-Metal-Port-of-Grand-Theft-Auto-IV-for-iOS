@@ -730,6 +730,16 @@ void Config::CreateCallbacks()
                 best = candidate;
         def->Value = best;
     };
+
+    Config::DrawDistance.Callback = [](ConfigDef<int32_t>* def)
+    {
+        static constexpr int32_t kScales[] = { 1, 2, 4, 8 };
+        int32_t best = 1;
+        for (int32_t candidate : kScales)
+            if (std::abs(candidate - def->Value) < std::abs(best - def->Value))
+                best = candidate;
+        def->Value = best;
+    };
 }
 
 void Config::Load()
