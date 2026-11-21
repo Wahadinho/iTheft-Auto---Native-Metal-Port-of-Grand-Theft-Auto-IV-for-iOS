@@ -12,6 +12,7 @@
 #include <gpu/video.h>
 #include <ui/game_window.h>
 #include <kernel/xex_aes_key.h>
+#include <kernel/guest_time.h>
 
 // The loaded default.xex image in guest memory (main.cpp).
 extern uint32_t g_executableImageBase, g_executableImageSize;
@@ -3568,23 +3569,39 @@ void KfAcquireSpinLock(uint32_t* spinLock)
     }
 }
 
+// The guest time base: (counter * scale >> 32) + offset (PPC_MFTB in ppc_context.h). The calibrated
+// scale maps the host counter to the 49.875 MHz Xenon time base; SetGuestTimeScale slows the guest
+// clock down from there. RELIBERTY_TIMEBASE_RAW=1 returns raw counter ticks instead (the old
+// behaviour, which runs the game in slow motion), for comparisons.
+static uint64_t g_baseTimeScale = 1ull << 32; // calibrated scale, 32.32 fixed point
+
 #if defined(__aarch64__) || defined(_M_ARM64)
-// Scale from the ARM generic timer to the 49.875 MHz Xenon time base read by mftb (see
-// ppc_context.h). RELIBERTY_TIMEBASE_RAW=1 returns raw counter ticks instead (the old behaviour,
-// which runs the game in slow motion), for comparisons.
-extern "C" uint64_t g_ppcTimeBaseScale = [] () -> uint64_t
+static uint64_t HostCounter()
+{
+    uint64_t ret;
+    asm volatile("mrs %0, cntvct_el0" : "=r"(ret)::"memory");
+    return ret;
+}
+
+// Scale from the ARM generic timer to the Xenon time base.
+static uint64_t CalibrateTimeScale()
 {
     uint64_t freq;
     asm volatile("mrs %0, cntfrq_el0" : "=r"(freq));
     const char* raw = Debug::Get("TIMEBASE_RAW");
     if (freq == 0 || (raw != nullptr && atoi(raw) != 0))
         return 1ull << 32;
-    return uint64_t((unsigned __int128)49875000 << 32) / freq;
-}();
+    return uint64_t(((unsigned __int128)49875000 << 32) / freq);
+}
 #elif defined(__x86_64__) || defined(_M_X64)
-// Same for x86 (see PPC_MFTB in ppc_context.h): measure the TSC rate against the monotonic clock
-// once at startup (an invariant TSC is assumed) and scale it to 49.875 MHz.
-extern "C" uint64_t g_ppcTimeBaseScale = [] () -> uint64_t
+static uint64_t HostCounter()
+{
+    return __builtin_ia32_rdtsc();
+}
+
+// Same for x86: measure the TSC rate against the monotonic clock once at startup (an invariant TSC
+// is assumed) and scale it to 49.875 MHz.
+static uint64_t CalibrateTimeScale()
 {
     const char* raw = Debug::Get("TIMEBASE_RAW");
     if (raw != nullptr && atoi(raw) != 0)
@@ -3600,8 +3617,40 @@ extern "C" uint64_t g_ppcTimeBaseScale = [] () -> uint64_t
         return 1ull << 32;
     fprintf(stderr, "[Timebase] TSC %.1f MHz scaled to the 49.875 MHz Xenon time base\n", freq / 1e6);
     return uint64_t(49875000.0 / freq * 4294967296.0);
-}();
+}
 #endif
+
+static double ClampTimeScale(double k)
+{
+    return k > 1.0 || k != k ? 1.0 : (k < 0.001 ? 0.001 : k);
+}
+
+static const PPCTimeBase* InitialTimeBase()
+{
+    g_baseTimeScale = CalibrateTimeScale();
+    const char* value = Debug::Get("TIMEBASE_SCALE");
+    const double k = value != nullptr ? ClampTimeScale(atof(value)) : 1.0;
+    return new PPCTimeBase{ uint64_t(double(g_baseTimeScale) * k), 0 };
+}
+
+// Read by the generated guest code (ppc_context.h), initialised before guest code runs. Replaced
+// as a whole, never modified or freed: a reader that still holds an older pair stays consistent.
+extern "C" const PPCTimeBase* g_ppcTimeBase = InitialTimeBase();
+
+void SetGuestTimeScale(double k)
+{
+    static std::mutex s_mutex;
+    std::lock_guard lock(s_mutex);
+    k = ClampTimeScale(k);
+    const PPCTimeBase* old = __atomic_load_n(&g_ppcTimeBase, __ATOMIC_ACQUIRE);
+    // Keep the guest time continuous at this counter value: the new offset absorbs the difference.
+    const uint64_t counter = HostCounter();
+    const uint64_t now = uint64_t(((unsigned __int128)counter * old->scale) >> 32) + old->offset;
+    const uint64_t scale = uint64_t(double(g_baseTimeScale) * k);
+    const uint64_t offset = now - uint64_t(((unsigned __int128)counter * scale) >> 32);
+    __atomic_store_n(&g_ppcTimeBase, new PPCTimeBase{ scale, offset }, __ATOMIC_RELEASE);
+    fprintf(stderr, "[Timebase] guest clock at %.3fx real time\n", k);
+}
 
 uint64_t KeQueryPerformanceFrequency()
 {

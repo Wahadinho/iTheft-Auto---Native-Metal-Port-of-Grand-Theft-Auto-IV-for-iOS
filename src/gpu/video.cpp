@@ -8667,4 +8667,5 @@ int D3DDevice_BeginShaderConstantF4(GuestDevice* device, uint32_t isPixelShader,
 }
 
 
+#include <kernel/guest_time.h>
 #include "xenos_bridge.inl"

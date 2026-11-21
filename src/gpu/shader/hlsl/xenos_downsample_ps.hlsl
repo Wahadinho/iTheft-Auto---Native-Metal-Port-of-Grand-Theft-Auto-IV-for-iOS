@@ -4,7 +4,9 @@
 //   bits 0-22   source descriptor
 //   bit  23     the source is a 7e3 render target (k_2_10_10_10_FLOAT): clamp every sample to
 //               [0, 31.875] RGB / [0, 1] alpha like the EDRAM store (host blending can leave it signed)
-//   bits 24-26  sample select (0-3 one sample of a 2x2 block, otherwise the average of all four)
+//   bits 24-26  sample select (0-3 one sample of a 2x2 block, 4 the average of all four; 5, 6, 7:
+//               point downsample by 2, 3, 4 from a scaled surface, reading texel k * p + k / 2, the
+//               guest sample position of each destination texel (see GetResolveTexture)
 //   bit  27     1: the source is a 1x surface twice as wide and tall as the 4x MSAA view being
 //               resolved (each destination pixel is a 2x2 block); 0: 1:1 copy
 //   bits 28-31  signed exponent bias (RB_COPY_DEST_INFO): the result is scaled by 2^bias
@@ -26,6 +28,11 @@ float4 shaderMain(in float4 position : SV_Position) : SV_Target
     float scale = exp2(float(int(pushConstant) >> 28));
     if (((pushConstant >> 27) & 1) == 0)
         return LoadSample(source, int2(position.xy), clamp7e3) * scale;
+    if (select >= 5)
+    {
+        int k = int(select) - 3;
+        return LoadSample(source, int2(position.xy) * k + k / 2, clamp7e3) * scale;
+    }
     int2 p = int2(position.xy) * 2;
     if (select < 4)
         return LoadSample(source, p + int2(select & 1, select >> 1), clamp7e3) * scale;

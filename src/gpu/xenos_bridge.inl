@@ -817,8 +817,14 @@ namespace XenosBridge
         const uint32_t textureWidth = args.texture != nullptr ? ScaledSize(args.texture->width, args.texture->scale) : 0;
         const uint32_t textureHeight = args.texture != nullptr ? ScaledSize(args.texture->height, args.texture->scale) : 0;
 
+        // The sun shadow map kept at guest resolution (see GetResolveTexture): point downsample by
+        // the integer ratio. Only that texture: other resolve textures may legitimately have a
+        // smaller scale than the surface and keep the plain copy.
+        const uint32_t pointDown = args.texture != nullptr && args.downsampleSource == nullptr && args.texture->scale == 1.0f &&
+            args.surface->scale > 1.0f && args.texture->format == RenderFormat::R32_FLOAT && args.texture->width == 1280 && args.texture->height == 1280 ?
+            uint32_t(args.surface->scale + 0.5f) : 0u;
         if (args.copy && args.texture != nullptr && !RenderFormatIsDepth(args.surface->format) &&
-            (args.downsampleSource != nullptr || args.expBias != 0 || args.clamp7e3))
+            (args.downsampleSource != nullptr || args.expBias != 0 || args.clamp7e3 || pointDown >= 2))
         {
             static std::unique_ptr<RenderShader> s_shader;
             static std::unordered_map<RenderFormat, std::unique_ptr<RenderPipeline>> s_pipelines;
@@ -860,14 +866,23 @@ namespace XenosBridge
                 commandList->setFramebuffer(framebuffer.get());
                 g_framebuffer = framebuffer.get();
             }
-            const RenderRect target(rect.left, rect.top, std::min<int32_t>(rect.right, textureWidth),
+            RenderRect target(rect.left, rect.top, std::min<int32_t>(rect.right, textureWidth),
                 std::min<int32_t>(rect.bottom, textureHeight));
+            if (pointDown >= 2)
+            {
+                const RenderRect r = ScaleRect(RenderRect(std::clamp<int32_t>(args.rect.left, 0, args.surface->width), std::clamp<int32_t>(args.rect.top, 0, args.surface->height),
+                    std::clamp<int32_t>(args.rect.right, 0, args.surface->width), std::clamp<int32_t>(args.rect.bottom, 0, args.surface->height)), args.texture->scale);
+                target = RenderRect(r.left, r.top, std::min<int32_t>(r.right, textureWidth), std::min<int32_t>(r.bottom, textureHeight));
+            }
+            // The guest's sample selects >= 4 (averages) all mean "average all four" in the shader; 5-7
+            // are the shader's point downsample (pointDown) and must not leak through from the guest.
+            const uint32_t sampleSelect = pointDown >= 2 ? std::min(pointDown, 4u) + 3 : std::min(args.sampleSelect, 4u);
             commandList->setPipeline(pipeline.get());
             commandList->setViewports(RenderViewport(0.0f, 0.0f, float(textureWidth), float(textureHeight), 0.0f, 1.0f));
             commandList->setScissors(target);
             assert(source->descriptorIndex < (1u << 23));
-            const uint32_t pushConstant = source->descriptorIndex | (args.clamp7e3 ? (1u << 23) : 0u) | ((args.sampleSelect & 7) << 24) |
-                (args.downsampleSource != nullptr ? (1u << 27) : 0u) | (uint32_t(std::clamp(args.expBias, -8, 7)) << 28);
+            const uint32_t pushConstant = source->descriptorIndex | (args.clamp7e3 ? (1u << 23) : 0u) | ((sampleSelect & 7) << 24) |
+                (args.downsampleSource != nullptr || pointDown >= 2 ? (1u << 27) : 0u) | (uint32_t(std::clamp(args.expBias, -8, 7)) << 28);
             commandList->setGraphicsPushConstants(0, &pushConstant, 0, sizeof(uint32_t));
             commandList->drawInstanced(6, 1, 0, 0);
             AddBarrier(args.texture, RenderTextureLayout::SHADER_READ);
@@ -2076,6 +2091,10 @@ namespace XenosBridge
         }
     }
 
+    // Half-pixel offset of the sun shadow map geometry: 0 host, 1 guest (default), 2 mirror (dev:
+    // <debug dir>/shadow_half_pixel).
+    static std::atomic<int> g_shadowHalfPixelMode{ 1 };
+
     struct DrawArgs
     {
         uint32_t primitiveType;
@@ -2111,6 +2130,7 @@ namespace XenosBridge
         uint32_t extraBlend[3]; // raw RB_BLENDCONTROL1..3, 0 = like RT0
         float halfPixelX, halfPixelY; // D3D9 half-pixel offset in NDC (0: none)
         bool halfPixelFromFramebuffer; // old behaviour: from the framebuffer size
+        bool guestHalfPixel; // geometry offset by half a guest pixel, not half a host pixel (sun shadow map geometry)
         bool barrierBefore; // debug: global memory barrier before the draw (<debug dir>/barrier_shader)
     };
 
@@ -2476,13 +2496,24 @@ namespace XenosBridge
         // At an internal resolution scale it is half a host pixel: half a guest pixel would shift
         // full-viewport passes by whole host pixels and leave the first column and row uncovered
         // (a 1x1 pass, e.g. the measured luminance, would only fill one of its 2x2 host texels).
+        // Sun shadow map geometry: half a guest pixel (args.guestHalfPixel). Dev builds can switch
+        // the mode live (<debug dir>/shadow_half_pixel: host, guest, or mirror = the guest shift in
+        // the opposite direction, for checking the sign).
+        float halfPixelX = args.halfPixelX / scale, halfPixelY = args.halfPixelY / scale;
+        if (args.guestHalfPixel)
+        {
+            const int mode = g_shadowHalfPixelMode.load(std::memory_order_relaxed);
+            const float k = mode == 0 ? 0.0f : mode == 2 ? -1.0f : 1.0f;
+            halfPixelX += k * (args.halfPixelX - args.halfPixelX / scale);
+            halfPixelY += k * (args.halfPixelY - args.halfPixelY / scale);
+        }
         g_halfPixelOffsetOverride = !args.halfPixelFromFramebuffer;
-        g_halfPixelOffsetOverrideX = args.halfPixelX / scale;
-        g_halfPixelOffsetOverrideY = args.halfPixelY / scale;
+        g_halfPixelOffsetOverrideX = halfPixelX;
+        g_halfPixelOffsetOverrideY = halfPixelY;
         if (g_halfPixelOffsetOverride)
         {
-            SetDirtyValue(g_dirtyStates.sharedConstants, g_sharedConstants.halfPixelOffsetX, args.halfPixelX / scale);
-            SetDirtyValue(g_dirtyStates.sharedConstants, g_sharedConstants.halfPixelOffsetY, args.halfPixelY / scale);
+            SetDirtyValue(g_dirtyStates.sharedConstants, g_sharedConstants.halfPixelOffsetX, halfPixelX);
+            SetDirtyValue(g_dirtyStates.sharedConstants, g_sharedConstants.halfPixelOffsetY, halfPixelY);
         }
         // The geometry moves by half a host pixel (above); the image content must move by half a
         // guest pixel, or every pass reading a scaled texture with screen-mapped coordinates is
@@ -2949,16 +2980,27 @@ namespace XenosBridge
         auto& texture = g_resolveTextures[textureKey];
         if (texture == nullptr)
         {
+            // The sun shadow map (the 1280x1280 R32F resolve of the conversion pass) stays at guest
+            // resolution: the sun pass compares receivers against it without a depth bias, relying
+            // on the guest's texel size, and a finer map let surfaces shadow themselves at 3x (issue
+            // #3). The resolve point-samples the scaled surface at each guest texel's sample
+            // position (ProcResolve), so the map holds what the guest rasterises. Integer scales
+            // only; RELIBERTY_XENOS_SHADOW_MAP_SCALED=1 keeps it scaled (A/B).
+            static const bool s_shadowMapScaled = Debug::Get("XENOS_SHADOW_MAP_SCALED") != nullptr;
+            const float k = surface->scale;
+            const bool guestScale = !s_shadowMapScaled && surface->format == RenderFormat::R32_FLOAT && width == 1280 && height == 1280 &&
+                (k == 2.0f || k == 3.0f || k == 4.0f);
+            const float scale = guestScale ? 1.0f : surface->scale;
             texture = g_userHeap.AllocPhysical<GuestTexture>(ResourceType::Texture);
             // Depth resolves are written by video.cpp's depth copy pass (a depth attachment) and
             // sampled through a depth-aspect view, which plume derives from DEPTH_TARGET.
-            RenderTextureDesc desc = RenderTextureDesc::Texture2D(ScaledSize(width, surface->scale), ScaledSize(height, surface->scale), 1, surface->format,
+            RenderTextureDesc desc = RenderTextureDesc::Texture2D(ScaledSize(width, scale), ScaledSize(height, scale), 1, surface->format,
                 RenderFormatIsDepth(surface->format) ? RenderTextureFlag::DEPTH_TARGET : RenderTextureFlag::RENDER_TARGET);
             texture->textureHolder = ::g_device->createTexture(desc);
             texture->texture = texture->textureHolder.get();
             texture->width = width;
             texture->height = height;
-            texture->scale = surface->scale;
+            texture->scale = scale;
             texture->format = surface->format;
             texture->viewDimension = RenderTextureViewDimension::TEXTURE_2D;
             RenderTextureViewDesc viewDesc;
@@ -4054,6 +4096,7 @@ namespace XenosBridge
                 }
             }
         }
+        bool shadowMapGeometry = false; // sector markings and casters of the sun shadow map
         if (depthOnly)
         {
             const uint32_t depthControl = Reg(RB_DEPTHCONTROL);
@@ -4066,10 +4109,12 @@ namespace XenosBridge
                     ++g_casterState.batch;
                     g_casterState.inMarking = true;
                 }
+                shadowMapGeometry = true;
             }
             else if (stencil && func == 2 && g_casterState.batch != 0) // casters: EQUAL 0x7F
             {
                 g_casterState.inMarking = false;
+                shadowMapGeometry = true;
                 const uint32_t index = g_casterState.casters++;
                 const auto& skip = g_casterSkip;
                 const uint32_t key = skip.byBatch ? g_casterState.batch : index;
@@ -4922,6 +4967,19 @@ namespace XenosBridge
             const bool apply = s_halfPixelMode == 0 || (s_halfPixelMode == 2 && (Reg(PA_SU_VTX_CNTL) & 1) == 0);
             args.halfPixelX = apply && args.viewport.width > 0.0f ? 1.0f / args.viewport.width : 0.0f;
             args.halfPixelY = apply && args.viewport.height > 0.0f ? -1.0f / args.viewport.height : 0.0f;
+
+            // Sun shadow map geometry (the sector markings and the casters, depth-only draws once the
+            // frame's first sector has started) is offset by half a guest pixel, so the caster depth
+            // lands where the guest rasterises it. The conversion pass (shadowsmartblit/10) divides
+            // each texel's depth by a warp factor computed from the texel's own position; with the
+            // usual half-host-pixel offset the depth sat (scale - 1) / 2 host pixels away from that
+            // position, a +-0.1-0.4 % error whose sign flips across the sector diagonals, and at 3x
+            // receivers on one side of a straight line through the followed car shadowed themselves
+            // (issue #3). The first host row/column the larger offset leaves uncovered is at the
+            // map's border, which receivers never use. RELIBERTY_XENOS_SHADOW_HOST_HALF_PIXEL=1:
+            // the old offset (A/B).
+            static const bool s_shadowHostHalfPixel = Debug::Get("XENOS_SHADOW_HOST_HALF_PIXEL") != nullptr;
+            args.guestHalfPixel = shadowMapGeometry && !s_shadowHostHalfPixel && args.viewport.width > 0.0f && args.viewport.width == args.viewport.height;
         }
         auto& cmd = queue.enqueue();
         cmd.type = RenderCommandType::XenosDraw;
@@ -5071,6 +5129,40 @@ namespace XenosBridge
                 std::filesystem::remove(Debug::Live("resolution_scale"), ec);
                 if (value > 0.0f)
                     RequestResolutionScale(value);
+            }
+            // <debug dir>/shadow_half_pixel (host | guest | mirror): half-pixel offset of the sun
+            // shadow map geometry (issue #3; guest is the fix, host the old behaviour).
+            if (std::filesystem::exists(Debug::Live("shadow_half_pixel"), ec))
+            {
+                char value[16] = {};
+                if (FILE* f = fopen(Debug::Live("shadow_half_pixel").c_str(), "r"))
+                {
+                    if (fscanf(f, "%15s", value) != 1)
+                        value[0] = 0;
+                    fclose(f);
+                }
+                std::filesystem::remove(Debug::Live("shadow_half_pixel"), ec);
+                const int mode = strcmp(value, "host") == 0 ? 0 : strcmp(value, "guest") == 0 ? 1 : strcmp(value, "mirror") == 0 ? 2 : -1;
+                if (mode >= 0)
+                {
+                    g_shadowHalfPixelMode = mode;
+                    LOGF_IMPL(Utility, "Xenos", "shadow map half-pixel offset: {}", value);
+                }
+            }
+            // <debug dir>/time_scale (number, 0.001-1): run the guest clock at that fraction of real
+            // time (slow motion; 1 = normal), e.g. to hold the sun still for frame comparisons.
+            if (std::filesystem::exists(Debug::Live("time_scale"), ec))
+            {
+                double value = 0.0;
+                if (FILE* f = fopen(Debug::Live("time_scale").c_str(), "r"))
+                {
+                    if (fscanf(f, "%lf", &value) != 1)
+                        value = 0.0;
+                    fclose(f);
+                }
+                std::filesystem::remove(Debug::Live("time_scale"), ec);
+                if (value > 0.0)
+                    SetGuestTimeScale(value);
             }
         }
         const float requested = g_requestedResolutionScale.exchange(0.0f);

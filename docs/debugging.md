@@ -18,6 +18,8 @@ XENOS_FRAME_SUMMARY = true
 | `XENOS_TRACE_FRAMES=<n,...>` | full draw trace of these frame numbers |
 | `XENOS_TRACE_CONSTANTS=<name,...>` | traced frames (and captures) always log VS/PS float constants, by default for every draw as changes since the previous draw (`tools/trace_constants.py <log> <draw>` rebuilds a draw's full set); with names, only for draws whose shader file name contains one of these, each with all non-zero constants |
 | `XENOS_TRACE_VERTICES=<name>` | in traced frames, log every vertex (stream 0, guest words) and the indices of draws whose vertex shader name contains this |
+| `XENOS_SHADOW_MAP_SCALED` | keep the sun shadow map the sun pass samples (`1A733000`) at the internal scale instead of guest resolution (A/B for issue #3) |
+| `XENOS_SHADOW_HOST_HALF_PIXEL` | offset the sun shadow map geometry by half a host pixel again (old behaviour: a shadow wedge through the followed car at 3x, issue #3); live: `shadow_half_pixel` |
 | `XENOS_NO_COLOR_EXP_BIAS` | ignore the RB_COLOR_INFO exponent bias (old behaviour, A/B) |
 | `XENOS_CONTIGUOUS_MRT` | old MRT rule: stop binding extra targets at the first one with a zero write mask (A/B) |
 | `XENOS_LIGHT_LOG` | one `lights f<n>:` line per frame: the camera (VS c12-c15 of the deferred base pass) and every deferred light volume drawn (pass, type, position, radius, direction, cone, colour), to follow the game's light selection over a replay |
@@ -30,6 +32,7 @@ XENOS_FRAME_SUMMARY = true
 | `INPUT_RECORD=<file>` / `INPUT_REPLAY=<file>` | record / replay the gamepad, timed from gameplay start (see `test/replays`) |
 | `AUTOPRESS=<frames>`, `AUTOSTICK` | press A through the start screens / hold a stick |
 | `CAPTURE_AT=<s,...>` | capture (trace + screenshot + shadow and reflection maps) at these seconds |
+| `TIMEBASE_SCALE=<k>` | start with the guest clock at k times real time (0.001 <= k <= 1; `0.05` = 20x slow motion). The live file `time_scale` (below) does the same while the game runs |
 | `XENOS_EXPOSURE_SCALE=<k>` | override `[Graphics] ExposureScale` |
 | `XENOS_FIXED_EXPOSURE=<lum>` | force the adapted luminance |
 | `DISPLAY_GAMMA_TYPE=<1-3>` | override `[Graphics] DisplayGammaType` |
@@ -79,6 +82,8 @@ too.
 | `capture` (touch) | dump the next frame's PM4 command stream to `frame.bin` |
 | `exposure_scale` (number) | live exposure override |
 | `resolution_scale` (number) | switch the internal resolution scale (1, 1.5, 2, 3) at the next frame, as Pause > Game > Graphics does |
+| `shadow_half_pixel` (`host`, `guest`, `mirror`) | half-pixel offset of the sun shadow map geometry: `guest` (default, the fix for issue #3), `host` (old), `mirror` (the guest correction in the opposite direction, for sign checks) |
+| `time_scale` (number, 0.001-1) | run the guest clock at that fraction of real time from the next frame (`0.05` = 20x slow motion, `1` = normal). Holds the sun and every other game clock nearly still for frame comparisons and A/B toggles; the camera and controls slow down too. Time stays continuous, nothing jumps |
 | `skip_shader` (patterns) | skip draws whose `vs\|ps` shader names contain one of the comma separated patterns |
 | `barrier_shader` (patterns, `*` = all) | global memory barrier before matching draws |
 | `pass_barrier` (bit mask) | global memory barrier after internal passes |
