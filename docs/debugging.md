@@ -23,6 +23,8 @@ XENOS_FRAME_SUMMARY = true
 | `XENOS_NO_COLOR_EXP_BIAS` | ignore the RB_COLOR_INFO exponent bias (old behaviour, A/B) |
 | `XENOS_CONTIGUOUS_MRT` | old MRT rule: stop binding extra targets at the first one with a zero write mask (A/B) |
 | `XENOS_LIGHT_LOG` | one `lights f<n>:` line per frame: the camera (VS c12-c15 of the deferred base pass) and every deferred light volume drawn (pass, type, position, radius, direction, cone, colour), to follow the game's light selection over a replay |
+| `XENOS_TEXTURE_LOG` | one `texlog` line per texture upload (`new`: first use; `changed`: content changed in place, with its age in frames and what noticed) and per change the cache does not look at (`missed`: base level past 256 KB, mip levels); hashes every texture in view completely each frame, so the command processor thread gets slower. Live: `texture_log` |
+| `STREAM_LOG` | one `[Stream]` line per second with file reads: count, size, time spent reading, longest pause between reads, the three files read most. Live: `stream_log` |
 | `XENOS_NO_TEXTURE_EVICTION` | keep every fetched texture cached forever (old behaviour; overflows the 32768-entry descriptor table after ~20 minutes) |
 | `XENOS_QUAD_QUARTER` | old quad-list / triangle-fan index count (only the first quarter of every quad list drawn), A/B |
 | `XENOS_KEEP_BOUND_TEXTURES` | old texture binding cache: slots unchanged since an earlier frame stay null (reflections black while still), A/B |
@@ -83,6 +85,7 @@ too.
 | `exposure_scale` (number) | live exposure override |
 | `resolution_scale` (number) | switch the internal resolution scale (1, 1.5, 2, 3) at the next frame, as Pause > Game > Graphics does |
 | `shadow_half_pixel` (`host`, `guest`, `mirror`) | half-pixel offset of the sun shadow map geometry: `guest` (default, the fix for issue #3), `host` (old), `mirror` (the guest correction in the opposite direction, for sign checks) |
+| `texture_log`, `stream_log` (exist) | the `XENOS_TEXTURE_LOG` / `STREAM_LOG` logs while the file exists (looked at every 32 frames / once a second), to switch them on in a game that is already running; both carry `t<ms>` (SDL ticks) to line them up |
 | `time_scale` (number, 0.001-1) | run the guest clock at that fraction of real time from the next frame (`0.05` = 20x slow motion, `1` = normal). Holds the sun and every other game clock nearly still for frame comparisons and A/B toggles; the camera and controls slow down too. Time stays continuous, nothing jumps |
 | `skip_shader` (patterns) | skip draws whose `vs\|ps` shader names contain one of the comma separated patterns |
 | `barrier_shader` (patterns, `*` = all) | global memory barrier before matching draws |
