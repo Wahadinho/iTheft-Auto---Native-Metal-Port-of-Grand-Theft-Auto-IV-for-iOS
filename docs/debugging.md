@@ -18,6 +18,7 @@ XENOS_FRAME_SUMMARY = true
 | `XENOS_TRACE_FRAMES=<n,...>` | full draw trace of these frame numbers |
 | `XENOS_TRACE_CONSTANTS=<name,...>` | traced frames (and captures) always log VS/PS float constants, by default for every draw as changes since the previous draw (`tools/trace_constants.py <log> <draw>` rebuilds a draw's full set); with names, only for draws whose shader file name contains one of these, each with all non-zero constants |
 | `XENOS_TRACE_VERTICES=<name>` | in traced frames, log every vertex (stream 0, guest words) and the indices of draws whose vertex shader name contains this |
+| `XENOS_SHADOW_MAP_SCALED` | keep the sun shadow map the sun pass samples (`1A733000`) at the internal scale instead of guest resolution (A/B for issue #3) |
 | `XENOS_SHADOW_HOST_HALF_PIXEL` | offset the sun shadow map geometry by half a host pixel again (old behaviour: a shadow wedge through the followed car at 3x, issue #3); live: `shadow_half_pixel` |
 | `XENOS_NO_COLOR_EXP_BIAS` | ignore the RB_COLOR_INFO exponent bias (old behaviour, A/B) |
 | `XENOS_CONTIGUOUS_MRT` | old MRT rule: stop binding extra targets at the first one with a zero write mask (A/B) |

@@ -950,6 +950,18 @@ sets `SDL_STATIC`/`SDL_SHARED`). Things that behave differently from SDL2:
   `RELIBERTY_XENOS_SHADOW_HOST_HALF_PIXEL=1` or the live file `shadow_half_pixel` (host | guest |
   mirror) switch it for A/B. Not useful: removing `g_InterpolantShift` from the conversion pass
   (it moves the depth fetch and the warp position together).
-- **Open:** at some poses a softer edge on the roof and a generally darker car remain at 3x. The
-  emulation still points at the shadow map (the 1x map removes it), but no longer at a position
-  error: the car's own footprint in the 3x map is slightly lower than in the 1x map.
+- **Residual, and the final fix:** with the geometry aligned, a softer edge on the roof and a
+  generally darker car remained at some poses. Per-tap emulation: on the roof the receiver is its
+  own caster, and the four taps sit ~2e-4 above the receiver value at 1x but only +-1e-5 at 3x.
+  Part of the game's self-shadow margin comes from the 1x texel size (the stored depth is sampled
+  at the texel's sample point, away from where the tap lands), and the sun pass has no other bias.
+  So the map the sun pass samples (`1A733000`, the 1280x1280 R32F resolve of `shadowsmartblit/10`)
+  now stays at guest resolution at integer scales: the resolve point-samples the scaled surface at
+  each guest texel's sample position (downsample shader selects 5-7, `k * p + k / 2`). Shadows are
+  as sharp as on the console, not sharper. `RELIBERTY_XENOS_SHADOW_MAP_SCALED=1` keeps it scaled.
+- **Pitfall found on the way:** the resolve shader's sample select comes from the guest's
+  RB_COPY_CONTROL too (GTA IV's 4x MSAA downsample resolves use a value >= 4, "average"). Giving
+  5-7 a new meaning without clamping the guest's value turned those resolves into a 2/3-size ghost
+  of the scene (outdoors, daylight); the guest's selects are now clamped to 4.
+- **Tools added for this:** live `time_scale` (slow motion without a time jump) to hold the sun
+  still, `shadow_half_pixel` (host | guest | mirror) for A/B, and scratch `emu_sun.py`.
