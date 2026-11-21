@@ -8,47 +8,53 @@
 
 static PPCFunc* g_clientCallback{};
 static uint32_t g_clientCallbackParam{}; // pointer in guest memory
-static SDL_AudioDeviceID g_audioDevice{};
+static SDL_AudioStream* g_audioStream{};
 static bool g_downMixToStereo;
 
 static void CreateAudioDevice()
 {
-    if (g_audioDevice != NULL)
-        SDL_CloseAudioDevice(g_audioDevice);
-
-    bool surround = Config::ChannelConfiguration == EChannelConfiguration::Surround;
-    int allowedChanges = surround ? SDL_AUDIO_ALLOW_CHANNELS_CHANGE : 0;
-
-    SDL_AudioSpec desired{}, obtained{};
-    desired.freq = XAUDIO_SAMPLES_HZ;
-    desired.format = AUDIO_F32SYS;
-    desired.channels = surround ? XAUDIO_NUM_CHANNELS : 2;
-    desired.samples = XAUDIO_NUM_SAMPLES;
-    g_audioDevice = SDL_OpenAudioDevice(nullptr, 0, &desired, &obtained, allowedChanges);
-
-    if (obtained.channels != 2 && obtained.channels != XAUDIO_NUM_CHANNELS) // This check may fail only when surround sound is enabled.
+    if (g_audioStream != nullptr)
     {
-        SDL_CloseAudioDevice(g_audioDevice);
-        g_audioDevice = SDL_OpenAudioDevice(nullptr, 0, &desired, &obtained, 0);
+        SDL_DestroyAudioStream(g_audioStream); // also closes the device it opened
+        g_audioStream = nullptr;
     }
 
-    if (!g_audioDevice)
+    bool surround = Config::ChannelConfiguration == EChannelConfiguration::Surround;
+
+    // SDL3 converts the stream to whatever the device runs at, so a surround stream on a stereo
+    // device would be down-mixed by SDL. We down-mix ourselves (see XAudioSubmitFrame), so ask the
+    // device what it has and only use 6 channels when it really provides them.
+    if (surround)
+    {
+        SDL_AudioSpec deviceSpec{};
+        if (!SDL_GetAudioDeviceFormat(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &deviceSpec, nullptr) || deviceSpec.channels < XAUDIO_NUM_CHANNELS)
+            surround = false;
+    }
+
+    SDL_AudioSpec desired{};
+    desired.freq = XAUDIO_SAMPLES_HZ;
+    desired.format = SDL_AUDIO_F32;
+    desired.channels = surround ? XAUDIO_NUM_CHANNELS : 2;
+    g_audioStream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &desired, nullptr, nullptr);
+
+    if (!g_audioStream)
         LOGFN_ERROR("Failed to open audio device: {}", SDL_GetError());
 
-    g_downMixToStereo = (obtained.channels == 2);
+    g_downMixToStereo = !surround;
 }
 
 void XAudioInitializeSystem()
 {
 #ifdef _WIN32
     // Force wasapi on Windows.
-    SDL_setenv("SDL_AUDIODRIVER", "wasapi", true);
+    SDL_setenv_unsafe("SDL_AUDIODRIVER", "wasapi", true);
 #endif
 
-    SDL_SetHint(SDL_HINT_AUDIO_CATEGORY, "playback");
-    SDL_SetHint(SDL_HINT_AUDIO_DEVICE_APP_NAME, "reliberty");
+    SDL_SetHint(SDL_HINT_AUDIO_DEVICE_STREAM_ROLE, "game");
+    SDL_SetHint(SDL_HINT_APP_NAME, "reliberty");
+    SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, std::to_string(XAUDIO_NUM_SAMPLES).c_str());
 
-    if (SDL_InitSubSystem(SDL_INIT_AUDIO) < 0)
+    if (!SDL_InitSubSystem(SDL_INIT_AUDIO))
     {
         LOGFN_ERROR("Failed to init audio subsystem: {}", SDL_GetError());
         return;
@@ -75,7 +81,7 @@ static void AudioThread()
 
     while (!g_audioThreadShouldExit)
     {
-        uint32_t queuedAudioSize = SDL_GetQueuedAudioSize(g_audioDevice);
+        uint32_t queuedAudioSize = uint32_t(std::max(SDL_GetAudioStreamQueued(g_audioStream), 0));
         constexpr size_t MAX_LATENCY = 10;
         const size_t callbackAudioSize = channels * XAUDIO_NUM_SAMPLES * sizeof(float);
 
@@ -100,7 +106,7 @@ static void AudioThread()
             g_clientCallback(ctx.ppcContext, g_memory.base);
             g_statCallbackNs += (std::chrono::steady_clock::now() - t0).count();
             g_statCallbacks++;
-            queuedFrames = SDL_GetQueuedAudioSize(g_audioDevice) / callbackAudioSize;
+            queuedFrames = size_t(std::max(SDL_GetAudioStreamQueued(g_audioStream), 0)) / callbackAudioSize;
         }
 
         {
@@ -131,7 +137,8 @@ static void AudioThread()
 
 static void CreateAudioThread()
 {
-    SDL_PauseAudioDevice(g_audioDevice, 0);
+    if (g_audioStream)
+        SDL_ResumeAudioStreamDevice(g_audioStream);
     g_audioThreadShouldExit = false;
     g_audioThread = std::make_unique<std::thread>(AudioThread);
 }
@@ -188,7 +195,7 @@ void XAudioSubmitFrame(void* samples)
         if (s_dump != nullptr)
             fwrite(audioFrames.data(), sizeof(audioFrames), 1, s_dump);
 
-        SDL_QueueAudio(g_audioDevice, &audioFrames, sizeof(audioFrames));
+        SDL_PutAudioStreamData(g_audioStream, &audioFrames, sizeof(audioFrames));
     }
     else
     {
@@ -203,7 +210,7 @@ void XAudioSubmitFrame(void* samples)
             }
         }
 
-        SDL_QueueAudio(g_audioDevice, &audioFrames, sizeof(audioFrames));
+        SDL_PutAudioStreamData(g_audioStream, &audioFrames, sizeof(audioFrames));
     }
 }
 

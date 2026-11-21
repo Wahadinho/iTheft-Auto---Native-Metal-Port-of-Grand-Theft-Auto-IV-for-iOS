@@ -1669,7 +1669,7 @@ static void CreateImGuiBackend()
     // Debug overlays (FPS counter, F1 profiler) only: imgui's built-in font.
     io.Fonts->AddFontDefault();
 
-    ImGui_ImplSDL2_InitForOther(GameWindow::s_pWindow);
+    ImGui_ImplSDL3_InitForOther(GameWindow::s_pWindow);
 
     io.Fonts->Build();
 
@@ -2874,7 +2874,7 @@ static void DrawFPS()
 
 static void DrawImGui()
 {
-    ImGui_ImplSDL2_NewFrame();
+    ImGui_ImplSDL3_NewFrame();
 
     auto& io = ImGui::GetIO();
     io.DisplaySize = { float(Video::s_viewportWidth), float(Video::s_viewportHeight) };
@@ -7420,7 +7420,7 @@ static std::thread::id g_mainThreadId = std::this_thread::get_id();
 //         // Pump SDL events to prevent the OS
 //         // from thinking the process is unresponsive.
 //         SDL_PumpEvents();
-//         SDL_FlushEvents(SDL_FIRSTEVENT, SDL_LASTEVENT);
+//         SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
 //
 //         g_compilingPipelineTaskCount.wait(value);
 //     }
@@ -7869,7 +7869,7 @@ class SDLEventListenerForPSOCaching : public SDLEventListener
 public:
     bool OnSDLEvent(SDL_Event* event) override 
     {
-        if (event->type != SDL_QUIT)
+        if (event->type != SDL_EVENT_QUIT)
             return false;
 
         std::lock_guard lock(g_pipelineCacheMutex);

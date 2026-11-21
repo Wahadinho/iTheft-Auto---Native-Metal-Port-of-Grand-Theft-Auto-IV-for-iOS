@@ -16,7 +16,7 @@
 #include <unordered_set>
 #include "xxHashMap.h"
 #include <user/paths.h>
-#include <SDL.h>
+#include <SDL3/SDL.h>
 #include <os/logger.h>
 
 // Set when gameplay starts after a save is loaded (see xenos_bridge.inl); used to time input recording/replay.

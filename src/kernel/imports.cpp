@@ -99,7 +99,7 @@ void PumpSdlEventsIfNeeded()
         SDL_Event event;
         while (SDL_PollEvent(&event))
         {
-            if (event.type == SDL_QUIT)
+            if (event.type == SDL_EVENT_QUIT)
                 App::RequestExit(); // (already requested by the window's event watch)
         }
         GameWindow::Update();
@@ -3638,7 +3638,7 @@ void VdSwap(uint32_t bufferPtr)
     if (IsMainThread())
     {
         SDL_PumpEvents();
-        SDL_FlushEvents(SDL_FIRSTEVENT, SDL_LASTEVENT);
+        SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
         GameWindow::Update();
     }
     
