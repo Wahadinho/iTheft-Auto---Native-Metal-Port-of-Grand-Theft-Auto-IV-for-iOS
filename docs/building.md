@@ -15,7 +15,7 @@ tools/build/build.sh [preset] [--shell]
 | `arm64-dev` | RelWithDebInfo | on | `build/arm64-dev/dist/reliberty` |
 | `arm64-release` | Release + LTO | off | `build/arm64-release/dist/reliberty` |
 
-`JOBS=<n>` sets the parallel jobs (default: all CPUs). `--shell` opens a shell in the container.
+`JOBS=<n>` sets the parallel jobs (default: all CPUs minus one, so the machine stays usable). `--shell` opens a shell in the container.
 The arm64 binaries need glibc 2.39 (Fedora 40+, Ubuntu 24.04+).
 
 ## What happens

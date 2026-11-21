@@ -69,7 +69,7 @@ echo "reliberty: preset $PRESET, game files from ${GAMEFILES:-<none>}"
 podman run --rm "${TTY[@]}" \
     --userns=keep-id \
     -e HOME=/src/build/.home \
-    -e JOBS="${JOBS:-$(nproc)}" \
+    -e JOBS="${JOBS:-$(( $(nproc) > 1 ? $(nproc) - 1 : 1 ))}" \
     "${MOUNTS[@]}" \
     -w /src \
     "$IMAGE" "${CMD[@]}"

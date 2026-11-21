@@ -51,7 +51,7 @@ dependencies on other issues.
 ## Testing
 
 - Test builds are made from the PR branch; nothing needs to be merged to test.
-- Build: `JOBS=11 tools/build/build.sh x64-dev` (see `building.md`).
+- Build: `tools/build/build.sh x64-dev` (see `building.md`).
 - Run the regression replays that touch your change (`test/replays`, `test/desktop/run-headless.sh`),
   plus a replay that reproduces the issue if you can make one (add it to `test/replays`).
 - Report what was tested and with which commit in the PR.
