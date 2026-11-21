@@ -144,3 +144,23 @@ void DrawDistance::PollLive()
     LOGF_IMPL(Utility, "DrawDistance", "live: scale {:g} ({}): {} of {} models scaled ({} procedural)",
         g_scale, g_all ? "all objects" : "procedural objects", changed, g_models.size(), procedural);
 }
+
+// Removed buildings in the game's lists (issue #7). With raised prop distances far more map
+// objects are created and deleted while driving, and the game crashes within minutes: a
+// building it already deleted (CBuilding, model index -1) is still in a list that the main
+// thread (sub_824E1F48) or a worker task (sub_82221530) walks. Both look up the model info with
+// index -1, read the word in front of the model table (13) and call through it. At 1x the race
+// was never seen. The loops already have a "skip this entity" path; these mid-function hooks
+// (recomp/config/gta4.toml) take it for removed entities. sub_82221530's path also clears the
+// stale list entry.
+bool GTA4_SkipRemovedEntity(PPCRegister& r31)
+{
+    const int16_t model = int16_t(ByteSwap(*reinterpret_cast<const uint16_t*>(g_memory.base + r31.u32 + 46)));
+    if (model != -1)
+        return false;
+    static std::atomic<uint32_t> s_skipped{ 0 };
+    const uint32_t skipped = ++s_skipped;
+    if ((skipped & (skipped - 1)) == 0) // 1, 2, 4, 8, ...
+        LOGF_IMPL(Utility, "DrawDistance", "skipped a removed building in a game list (entity 0x{:08X}, {} so far)", r31.u32, skipped);
+    return true;
+}
