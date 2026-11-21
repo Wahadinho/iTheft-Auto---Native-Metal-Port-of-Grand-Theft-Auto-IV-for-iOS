@@ -5317,6 +5317,7 @@ void Video::XenosSwap()
     }
     ++XenosBridge::g_frameIndex;
     XenosBridge::EvictUnusedTextures();
+    DrawDistance::PollLive();
     XenosBridge::EndTilePass();
 
     XenosBridge::g_casterState = {};

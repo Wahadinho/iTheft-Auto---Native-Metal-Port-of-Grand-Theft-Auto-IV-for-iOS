@@ -1,35 +1,48 @@
-// Draw distance of procedural ground objects (issue #7).
+// Draw distances of map objects (issue #7).
 //
 // Litter, weeds and small plants scattered on pavements and waste ground are objects from
-// procobj.ide with draw distances of 5-35 m (litter 5 m), so they appear at Niko's feet. The IDE
+// procobj.ide with draw distances of 5-60 m (litter 5 m), so they appear at Niko's feet. The IDE
 // loader (sub_825BF1C0, r3 = file path) parses each object line and stores its draw distance as
 // a float at model info + 44, then calls sub_825B97D8 (r3 = model info) from each of the four
-// section parsers. Overriding that call scales the distance right after it is stored.
+// section parsers. Overriding that call records every model info with its original distance, so
+// the distances can be scaled at load and changed again while the game runs.
 //
-// Experiment: RELIBERTY_DRAW_DIST_SCALE=<k> scales procobj.ide; `<k>,all` scales every IDE file.
+// Experiments (dev builds):
+//   RELIBERTY_DRAW_DIST_SCALE=<k>[,all]   scale at load: procobj.ide, or every IDE file with `all`
+//   live file draw_dist_scale: "<k>" or "<k> all"   rewrite the distances of the running game
+//     (checked every 30 frames; "1" restores the originals)
 
 #include <stdafx.h>
+#include "gta4_draw_distance.h"
 #include <cpu/ppc_context.h>
 #include <kernel/memory.h>
 #include <os/logger.h>
+#include <fstream>
+#include <mutex>
 
 namespace
 {
-    struct Stats
+    struct Model
     {
-        uint32_t count = 0;
-        float minBefore = 1e9f, maxBefore = 0.0f;
+        uint32_t address;  // guest model info
+        float distance;    // as loaded from the IDE
+        bool procedural;   // from procobj.ide
     };
 
-    thread_local bool t_scaleFile = false;
-    thread_local Stats t_stats;
+    std::mutex g_mutex;
+    std::vector<Model> g_models;
+    float g_scale = 1.0f;
+    bool g_all = false;
 
-    float Scale(bool& all)
+    thread_local bool t_procedural = false;
+    thread_local bool t_inLoader = false;
+
+    void ParseScale(const char* text, float& scale, bool& all)
     {
-        static const char* s_value = Debug::Get("DRAW_DIST_SCALE");
-        all = s_value != nullptr && strstr(s_value, ",all") != nullptr;
-        const float scale = s_value != nullptr ? float(atof(s_value)) : 1.0f;
-        return scale > 0.0f ? scale : 1.0f;
+        scale = text != nullptr ? float(atof(text)) : 1.0f;
+        if (!(scale > 0.0f && scale <= 100.0f))
+            scale = 1.0f;
+        all = text != nullptr && strstr(text, "all") != nullptr;
     }
 
     bool EndsWithNoCase(const char* text, const char* suffix)
@@ -44,36 +57,76 @@ namespace
         }
         return true;
     }
+
+    float ScaleFor(const Model& model)
+    {
+        return (model.procedural || g_all) ? g_scale : 1.0f;
+    }
+
+    be<float>* DistanceOf(uint32_t address)
+    {
+        return reinterpret_cast<be<float>*>(g_memory.base + address + 44);
+    }
 }
 
 extern "C" PPC_FUNC(__imp__sub_825BF1C0);
 PPC_FUNC(sub_825BF1C0)
 {
-    bool all = false;
-    const float scale = Scale(all);
-    const char* path = reinterpret_cast<const char*>(base + ctx.r3.u32);
-    const std::string name(path);
-    t_scaleFile = scale != 1.0f && (all || EndsWithNoCase(path, "procobj.ide"));
-    t_stats = {};
+    static const bool s_init = []
+    {
+        ParseScale(Debug::Get("DRAW_DIST_SCALE"), g_scale, g_all);
+        return true;
+    }();
+    (void)s_init;
+
+    const std::string path(reinterpret_cast<const char*>(base + ctx.r3.u32));
+    t_procedural = EndsWithNoCase(path.c_str(), "procobj.ide");
+    t_inLoader = true;
     __imp__sub_825BF1C0(ctx, base);
-    if (t_scaleFile && t_stats.count != 0)
-        LOGF_IMPL(Utility, "DrawDistance", "{}: {} objects, {:g}-{:g} m scaled by {:g}", name, t_stats.count, t_stats.minBefore, t_stats.maxBefore, scale);
-    t_scaleFile = false;
+    t_inLoader = false;
+    if (t_procedural && g_scale != 1.0f)
+        LOGF_IMPL(Utility, "DrawDistance", "{}: procedural objects scaled by {:g}", path, g_scale);
 }
 
 extern "C" PPC_FUNC(__imp__sub_825B97D8);
 PPC_FUNC(sub_825B97D8)
 {
-    if (t_scaleFile)
+    if (t_inLoader)
     {
-        bool all = false;
-        const float scale = Scale(all);
-        be<float>* distance = reinterpret_cast<be<float>*>(base + ctx.r3.u32 + 44);
-        const float before = *distance;
-        t_stats.count++;
-        t_stats.minBefore = std::min(t_stats.minBefore, before);
-        t_stats.maxBefore = std::max(t_stats.maxBefore, before);
-        *distance = before * scale;
+        std::lock_guard lock(g_mutex);
+        be<float>* distance = DistanceOf(ctx.r3.u32);
+        const Model model{ ctx.r3.u32, float(*distance), t_procedural };
+        g_models.push_back(model);
+        *distance = model.distance * ScaleFor(model);
     }
     __imp__sub_825B97D8(ctx, base);
+}
+
+void DrawDistance::PollLive()
+{
+    if (!Debug::kEnabled)
+        return;
+    static uint32_t s_frame = 0;
+    if ((++s_frame % 30) != 0)
+        return;
+
+    std::error_code ec;
+    const auto path = Debug::Live("draw_dist_scale");
+    if (!std::filesystem::exists(path, ec))
+        return;
+    std::string text;
+    std::getline(std::ifstream(path), text);
+    std::filesystem::remove(path, ec);
+
+    std::lock_guard lock(g_mutex);
+    ParseScale(text.c_str(), g_scale, g_all);
+    uint32_t changed = 0, procedural = 0;
+    for (const Model& model : g_models)
+    {
+        *DistanceOf(model.address) = model.distance * ScaleFor(model);
+        changed += ScaleFor(model) != 1.0f;
+        procedural += model.procedural;
+    }
+    LOGF_IMPL(Utility, "DrawDistance", "live: scale {:g} ({}): {} of {} models scaled ({} procedural)",
+        g_scale, g_all ? "all objects" : "procedural objects", changed, g_models.size(), procedural);
 }

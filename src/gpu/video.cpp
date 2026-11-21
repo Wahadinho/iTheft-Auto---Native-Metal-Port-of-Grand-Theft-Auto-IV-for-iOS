@@ -18,6 +18,7 @@
 #include <Liberty.h>
 #include <ui/game_window.h>
 #include <patches/aspect_ratio_patches.h>
+#include <patches/gta4_draw_distance.h>
 #include <user/config.h>
 #include <sdl_listener.h>
 #include <xxHashMap.h>
