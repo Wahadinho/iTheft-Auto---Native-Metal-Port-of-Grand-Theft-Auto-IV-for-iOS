@@ -817,8 +817,14 @@ namespace XenosBridge
         const uint32_t textureWidth = args.texture != nullptr ? ScaledSize(args.texture->width, args.texture->scale) : 0;
         const uint32_t textureHeight = args.texture != nullptr ? ScaledSize(args.texture->height, args.texture->scale) : 0;
 
+        // The sun shadow map kept at guest resolution (see GetResolveTexture): point downsample by
+        // the integer ratio. Only that texture: other resolve textures may legitimately have a
+        // smaller scale than the surface and keep the plain copy.
+        const uint32_t pointDown = args.texture != nullptr && args.downsampleSource == nullptr && args.texture->scale == 1.0f &&
+            args.surface->scale > 1.0f && args.texture->format == RenderFormat::R32_FLOAT && args.texture->width == 1280 && args.texture->height == 1280 ?
+            uint32_t(args.surface->scale + 0.5f) : 0u;
         if (args.copy && args.texture != nullptr && !RenderFormatIsDepth(args.surface->format) &&
-            (args.downsampleSource != nullptr || args.expBias != 0 || args.clamp7e3))
+            (args.downsampleSource != nullptr || args.expBias != 0 || args.clamp7e3 || pointDown >= 2))
         {
             static std::unique_ptr<RenderShader> s_shader;
             static std::unordered_map<RenderFormat, std::unique_ptr<RenderPipeline>> s_pipelines;
@@ -860,14 +866,23 @@ namespace XenosBridge
                 commandList->setFramebuffer(framebuffer.get());
                 g_framebuffer = framebuffer.get();
             }
-            const RenderRect target(rect.left, rect.top, std::min<int32_t>(rect.right, textureWidth),
+            RenderRect target(rect.left, rect.top, std::min<int32_t>(rect.right, textureWidth),
                 std::min<int32_t>(rect.bottom, textureHeight));
+            if (pointDown >= 2)
+            {
+                const RenderRect r = ScaleRect(RenderRect(std::clamp<int32_t>(args.rect.left, 0, args.surface->width), std::clamp<int32_t>(args.rect.top, 0, args.surface->height),
+                    std::clamp<int32_t>(args.rect.right, 0, args.surface->width), std::clamp<int32_t>(args.rect.bottom, 0, args.surface->height)), args.texture->scale);
+                target = RenderRect(r.left, r.top, std::min<int32_t>(r.right, textureWidth), std::min<int32_t>(r.bottom, textureHeight));
+            }
+            // The guest's sample selects >= 4 (averages) all mean "average all four" in the shader; 5-7
+            // are the shader's point downsample (pointDown) and must not leak through from the guest.
+            const uint32_t sampleSelect = pointDown >= 2 ? std::min(pointDown, 4u) + 3 : std::min(args.sampleSelect, 4u);
             commandList->setPipeline(pipeline.get());
             commandList->setViewports(RenderViewport(0.0f, 0.0f, float(textureWidth), float(textureHeight), 0.0f, 1.0f));
             commandList->setScissors(target);
             assert(source->descriptorIndex < (1u << 23));
-            const uint32_t pushConstant = source->descriptorIndex | (args.clamp7e3 ? (1u << 23) : 0u) | ((args.sampleSelect & 7) << 24) |
-                (args.downsampleSource != nullptr ? (1u << 27) : 0u) | (uint32_t(std::clamp(args.expBias, -8, 7)) << 28);
+            const uint32_t pushConstant = source->descriptorIndex | (args.clamp7e3 ? (1u << 23) : 0u) | ((sampleSelect & 7) << 24) |
+                (args.downsampleSource != nullptr || pointDown >= 2 ? (1u << 27) : 0u) | (uint32_t(std::clamp(args.expBias, -8, 7)) << 28);
             commandList->setGraphicsPushConstants(0, &pushConstant, 0, sizeof(uint32_t));
             commandList->drawInstanced(6, 1, 0, 0);
             AddBarrier(args.texture, RenderTextureLayout::SHADER_READ);
@@ -2965,16 +2980,27 @@ namespace XenosBridge
         auto& texture = g_resolveTextures[textureKey];
         if (texture == nullptr)
         {
+            // The sun shadow map (the 1280x1280 R32F resolve of the conversion pass) stays at guest
+            // resolution: the sun pass compares receivers against it without a depth bias, relying
+            // on the guest's texel size, and a finer map let surfaces shadow themselves at 3x (issue
+            // #3). The resolve point-samples the scaled surface at each guest texel's sample
+            // position (ProcResolve), so the map holds what the guest rasterises. Integer scales
+            // only; RELIBERTY_XENOS_SHADOW_MAP_SCALED=1 keeps it scaled (A/B).
+            static const bool s_shadowMapScaled = Debug::Get("XENOS_SHADOW_MAP_SCALED") != nullptr;
+            const float k = surface->scale;
+            const bool guestScale = !s_shadowMapScaled && surface->format == RenderFormat::R32_FLOAT && width == 1280 && height == 1280 &&
+                (k == 2.0f || k == 3.0f || k == 4.0f);
+            const float scale = guestScale ? 1.0f : surface->scale;
             texture = g_userHeap.AllocPhysical<GuestTexture>(ResourceType::Texture);
             // Depth resolves are written by video.cpp's depth copy pass (a depth attachment) and
             // sampled through a depth-aspect view, which plume derives from DEPTH_TARGET.
-            RenderTextureDesc desc = RenderTextureDesc::Texture2D(ScaledSize(width, surface->scale), ScaledSize(height, surface->scale), 1, surface->format,
+            RenderTextureDesc desc = RenderTextureDesc::Texture2D(ScaledSize(width, scale), ScaledSize(height, scale), 1, surface->format,
                 RenderFormatIsDepth(surface->format) ? RenderTextureFlag::DEPTH_TARGET : RenderTextureFlag::RENDER_TARGET);
             texture->textureHolder = ::g_device->createTexture(desc);
             texture->texture = texture->textureHolder.get();
             texture->width = width;
             texture->height = height;
-            texture->scale = surface->scale;
+            texture->scale = scale;
             texture->format = surface->format;
             texture->viewDimension = RenderTextureViewDimension::TEXTURE_2D;
             RenderTextureViewDesc viewDesc;
