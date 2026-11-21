@@ -69,6 +69,7 @@ set(RELIBERTY_CXX_SOURCES
     "patches/gta4_input_patches.cpp"
     "patches/audio_patches.cpp"
     "patches/memcpy_patches.cpp"   # native memcpy (the recompiled one has broken control flow)
+    "patches/gta4_draw_distance.cpp" # draw distance of procedural ground objects (issue #7)
 
     "ui/game_window.cpp"
 
