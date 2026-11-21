@@ -894,3 +894,29 @@ textures at swap 64201, past the 32768-entry texture descriptor table (`TEXTURE_
 when more than 20000 are cached) are destroyed through `DestructResource` at the end of a frame;
 a 3-minute walk keeps ~700 cached (1500 evicted). `XENOS_NO_TEXTURE_EVICTION` restores the old
 behaviour.
+
+## SDL3 migration (2026-11-21)
+
+`thirdparty/SDL` is release-3.4.20; everything links `SDL3::SDL3-static` (`thirdparty/CMakeLists.txt`
+sets `SDL_STATIC`/`SDL_SHARED`). Things that behave differently from SDL2:
+
+- **Events**: one event type per window event (`SDL_EVENT_WINDOW_*`), `key.key`/`key.mod`, watches return
+  `bool`. `SDL_EVENT_WINDOW_RESIZED` carries the logical size, as before.
+- **Displays** are IDs, not indices. `GameWindow` maps `Config::Monitor` (an index into
+  `SDL_GetDisplays()`) to IDs; `SDL_WINDOWPOS_CENTERED` is display 0 in the mask, so
+  `IsPositionValid` tests `SDL_WINDOWPOS_ISCENTERED` instead of comparing with the per-display value.
+- **Window** is created with `SDL_CreateWindowWithProperties` (position + `SDL_PROP_WINDOW_CREATE_FLAGS_NUMBER`);
+  fullscreen is `SDL_WINDOW_FULLSCREEN` (borderless desktop mode), `SDL_SetWindowFullscreen(w, bool)`.
+  Native handles come from `SDL_GetWindowProperties`.
+- **Audio** is an `SDL_AudioStream` (`SDL_OpenAudioDeviceStream`); `SDL_GetAudioStreamQueued` replaces the
+  queue size. Surround is only requested when the default device reports >= 6 channels (SDL3 would
+  otherwise down-mix for us, bypassing our own stereo mix).
+- **Gamepads** open by joystick instance ID (the `which` of `SDL_EVENT_GAMEPAD_ADDED`). Buttons are
+  positional (SOUTH/EAST/WEST/NORTH), which matches the old `USE_BUTTON_LABELS=0`. `HIDAPI_PS4/PS5_RUMBLE`
+  became `SDL_HINT_JOYSTICK_ENHANCED_REPORTS`.
+- **Config keys**: scancode names in `config.toml` are unchanged. SDL3 dropped the scancodes WWW, MAIL,
+  CALCULATOR, COMPUTER, BRIGHTNESS DOWN/UP, DISPLAY SWITCH, KBD ILLUM TOGGLE/DOWN/UP, APP 1/2; those names
+  were removed from the table (a binding to one of them falls back to the default).
+- **Patches**: plume uses `SDL_Vulkan_CreateSurface(window, instance, nullptr, &surface)` and the
+  window-less `SDL_Vulkan_GetInstanceExtensions`; imgui 1.91.0's SDL3 backend needs
+  `SDL_CaptureMouse(bool)` (`tools/patches/imgui.patch`).
