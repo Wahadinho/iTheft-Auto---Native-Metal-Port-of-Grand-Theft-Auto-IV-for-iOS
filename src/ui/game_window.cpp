@@ -9,7 +9,6 @@
 #include <atomic>
 
 extern std::atomic<bool> g_captureRequested; // kernel/xam.cpp
-#include <SDL_syswm.h>
 
 #if _WIN32
 #include <dwmapi.h>
@@ -20,29 +19,29 @@ extern std::atomic<bool> g_captureRequested; // kernel/xam.cpp
 bool m_isFullscreenKeyReleased = true;
 bool m_isResizing = false;
 
-int Window_OnSDLEvent(void*, SDL_Event* event)
+bool Window_OnSDLEvent(void*, SDL_Event* event)
 {
     if (ImGui::GetIO().BackendPlatformUserData != nullptr)
-        ImGui_ImplSDL2_ProcessEvent(event);
+        ImGui_ImplSDL3_ProcessEvent(event);
 
     for (auto listener : GetEventListeners())
     {
         if (listener->OnSDLEvent(event))
         {
-            return 0;
+            return true;
         }
     }
 
     switch (event->type)
     {
-        case SDL_QUIT:
+        case SDL_EVENT_QUIT:
         {
             App::RequestExit();
 
             break;
         }
 
-        case SDL_KEYDOWN:
+        case SDL_EVENT_KEY_DOWN:
         {
 
             // Dev builds: the capture key (default "=", [Debug] CAPTURE_KEY = "<SDL key name>").
@@ -54,16 +53,16 @@ int Window_OnSDLEvent(void*, SDL_Event* event)
                     const SDL_Keycode key = name != nullptr ? SDL_GetKeyFromName(name) : SDLK_UNKNOWN;
                     return key != SDLK_UNKNOWN ? key : SDLK_EQUALS;
                 }();
-                if (event->key.keysym.sym == s_captureKey && !event->key.repeat)
+                if (event->key.key == s_captureKey && !event->key.repeat)
                     g_captureRequested = true;
             }
 
-            switch (event->key.keysym.sym)
+            switch (event->key.key)
             {
                 // Toggle fullscreen on ALT+ENTER.
                 case SDLK_RETURN:
                 {
-                    if (!(event->key.keysym.mod & KMOD_ALT) || !m_isFullscreenKeyReleased)
+                    if (!(event->key.mod & SDL_KMOD_ALT) || !m_isFullscreenKeyReleased)
                         break;
 
                     Config::Fullscreen = GameWindow::SetFullscreen(!GameWindow::IsFullscreen());
@@ -104,9 +103,9 @@ int Window_OnSDLEvent(void*, SDL_Event* event)
             break;
         }
 
-        case SDL_KEYUP:
+        case SDL_EVENT_KEY_UP:
         {
-            switch (event->key.keysym.sym)
+            switch (event->key.key)
             {
                 // Allow user to input ALT+ENTER again.
                 case SDLK_RETURN:
@@ -116,53 +115,44 @@ int Window_OnSDLEvent(void*, SDL_Event* event)
             break;
         }
 
-        case SDL_WINDOWEVENT:
+        case SDL_EVENT_WINDOW_FOCUS_LOST:
+            GameWindow::s_isFocused = false;
+            SDL_ShowCursor();
+            break;
+
+        case SDL_EVENT_WINDOW_FOCUS_GAINED:
         {
-            switch (event->window.event)
-            {
-                case SDL_WINDOWEVENT_FOCUS_LOST:
-                    GameWindow::s_isFocused = false;
-                    SDL_ShowCursor(SDL_ENABLE);
-                    break;
+            GameWindow::s_isFocused = true;
 
-                case SDL_WINDOWEVENT_FOCUS_GAINED:
-                {
-                    GameWindow::s_isFocused = true;
-
-                    if (GameWindow::IsFullscreen())
-                        SDL_ShowCursor(GameWindow::s_isFullscreenCursorVisible ? SDL_ENABLE : SDL_DISABLE);
-
-                    break;
-                }
-
-                case SDL_WINDOWEVENT_RESTORED:
-                    Config::WindowState = EWindowState::Normal;
-                    break;
-
-                case SDL_WINDOWEVENT_MAXIMIZED:
-                    Config::WindowState = EWindowState::Maximised;
-                    break;
-
-                case SDL_WINDOWEVENT_RESIZED:
-                    m_isResizing = true;
-                    Config::WindowSize = -1;
-                    GameWindow::s_width = event->window.data1;
-                    GameWindow::s_height = event->window.data2;
-                    GameWindow::SetTitle(fmt::format("{} - [{}x{}]", GameWindow::GetTitle(), GameWindow::s_width, GameWindow::s_height).c_str());
-                    break;
-
-                case SDL_WINDOWEVENT_MOVED:
-                    GameWindow::s_x = event->window.data1;
-                    GameWindow::s_y = event->window.data2;
-                    break;
-            }
+            if (GameWindow::IsFullscreen())
+                GameWindow::ApplyCursorVisibility(GameWindow::s_isFullscreenCursorVisible);
 
             break;
         }
 
+        case SDL_EVENT_WINDOW_RESTORED:
+            Config::WindowState = EWindowState::Normal;
+            break;
+
+        case SDL_EVENT_WINDOW_MAXIMIZED:
+            Config::WindowState = EWindowState::Maximised;
+            break;
+
+        case SDL_EVENT_WINDOW_RESIZED:
+            m_isResizing = true;
+            Config::WindowSize = -1;
+            GameWindow::s_width = event->window.data1;
+            GameWindow::s_height = event->window.data2;
+            GameWindow::SetTitle(fmt::format("{} - [{}x{}]", GameWindow::GetTitle(), GameWindow::s_width, GameWindow::s_height).c_str());
+            break;
+
+        case SDL_EVENT_WINDOW_MOVED:
+            GameWindow::s_x = event->window.data1;
+            GameWindow::s_y = event->window.data2;
+            break;
     }
 
-    return 0;
+    return true;
 }
 
 void GameWindow::Init(const char* sdlVideoDriver)
@@ -171,10 +161,14 @@ void GameWindow::Init(const char* sdlVideoDriver)
     SDL_SetHint("SDL_APP_ID", "reliberty");
 #endif
 
-    if (SDL_VideoInit(sdlVideoDriver) != 0 && sdlVideoDriver)
+    if (sdlVideoDriver)
+        SDL_SetHint(SDL_HINT_VIDEO_DRIVER, sdlVideoDriver);
+
+    if (!SDL_InitSubSystem(SDL_INIT_VIDEO) && sdlVideoDriver)
     {
         LOGFN_ERROR("Failed to initialise the SDL video driver: \"{}\". Falling back to default.", sdlVideoDriver);
-        SDL_VideoInit(nullptr);
+        SDL_ResetHint(SDL_HINT_VIDEO_DRIVER);
+        SDL_InitSubSystem(SDL_INIT_VIDEO);
     }
 
     auto videoDriverName = SDL_GetCurrentVideoDriver();
@@ -182,7 +176,6 @@ void GameWindow::Init(const char* sdlVideoDriver)
     if (videoDriverName)
         LOGFN("SDL video driver: \"{}\"", videoDriverName);
 
-    SDL_EventState(SDL_SYSWMEVENT, SDL_ENABLE);
     SDL_AddEventWatch(Window_OnSDLEvent, s_pWindow);
 
 #ifdef _WIN32
@@ -197,11 +190,11 @@ void GameWindow::Init(const char* sdlVideoDriver)
     // If window size is default (1280x720 from old config), use native display resolution
     if (s_width == 1280 && s_height == 720)
     {
-        SDL_DisplayMode displayMode;
-        if (SDL_GetDesktopDisplayMode(0, &displayMode) == 0)
+        const SDL_DisplayMode* displayMode = SDL_GetDesktopDisplayMode(SDL_GetPrimaryDisplay());
+        if (displayMode != nullptr)
         {
-            s_width = displayMode.w;
-            s_height = displayMode.h;
+            s_width = displayMode->w;
+            s_height = displayMode->h;
             LOGFN("Using native display resolution: {}x{}", s_width, s_height);
         }
         else
@@ -219,22 +212,31 @@ void GameWindow::Init(const char* sdlVideoDriver)
     if (!IsPositionValid())
         GameWindow::ResetDimensions();
 
-    s_pWindow = SDL_CreateWindow(GetTitle(), s_x, s_y, s_width, s_height, GetWindowFlags());
+    SDL_PropertiesID windowProps = SDL_CreateProperties();
+    SDL_SetStringProperty(windowProps, SDL_PROP_WINDOW_CREATE_TITLE_STRING, GetTitle());
+    SDL_SetNumberProperty(windowProps, SDL_PROP_WINDOW_CREATE_X_NUMBER, s_x);
+    SDL_SetNumberProperty(windowProps, SDL_PROP_WINDOW_CREATE_Y_NUMBER, s_y);
+    SDL_SetNumberProperty(windowProps, SDL_PROP_WINDOW_CREATE_WIDTH_NUMBER, s_width);
+    SDL_SetNumberProperty(windowProps, SDL_PROP_WINDOW_CREATE_HEIGHT_NUMBER, s_height);
+    SDL_SetNumberProperty(windowProps, SDL_PROP_WINDOW_CREATE_FLAGS_NUMBER, GetWindowFlags());
+    s_pWindow = SDL_CreateWindowWithProperties(windowProps);
+    SDL_DestroyProperties(windowProps);
+
+    if (s_pWindow == nullptr)
+        LOGFN_ERROR("Failed to create the window: {}", SDL_GetError());
 
     if (IsFullscreen())
-        SDL_ShowCursor(SDL_DISABLE);
+        SDL_HideCursor();
 
     SetDisplay(Config::Monitor);
     SetTitle();
 
     SDL_SetWindowMinimumSize(s_pWindow, MIN_WIDTH, MIN_HEIGHT);
 
-    SDL_SysWMinfo info;
-    SDL_VERSION(&info.version);
-    SDL_GetWindowWMInfo(s_pWindow, &info);
+    const SDL_PropertiesID windowProperties = SDL_GetWindowProperties(s_pWindow);
 
 #if defined(_WIN32)
-    s_renderWindow = info.info.win.window;
+    s_renderWindow = (HWND)SDL_GetPointerProperty(windowProperties, SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr);
 
     if (Config::DisableDWMRoundedCorners)
     {
@@ -244,9 +246,11 @@ void GameWindow::Init(const char* sdlVideoDriver)
 #elif defined(SDL_VULKAN_ENABLED)
     s_renderWindow = s_pWindow;
 #elif defined(__linux__)
-    s_renderWindow = { info.info.x11.display, info.info.x11.window };
+    s_renderWindow = {
+        (Display*)SDL_GetPointerProperty(windowProperties, SDL_PROP_WINDOW_X11_DISPLAY_POINTER, nullptr),
+        (Window)SDL_GetNumberProperty(windowProperties, SDL_PROP_WINDOW_X11_WINDOW_NUMBER, 0) };
 #elif defined(__APPLE__)
-    s_renderWindow.window = info.info.cocoa.window;
+    s_renderWindow.window = SDL_GetPointerProperty(windowProperties, SDL_PROP_WINDOW_COCOA_WINDOW_POINTER, nullptr);
     s_renderWindow.view = SDL_Metal_GetLayer(SDL_Metal_CreateView(s_pWindow));
 #else
     static_assert(false, "Unknown platform.");
@@ -309,20 +313,20 @@ void GameWindow::SetTitleBarColour()
 
 bool GameWindow::IsFullscreen()
 {
-    return SDL_GetWindowFlags(s_pWindow) & SDL_WINDOW_FULLSCREEN_DESKTOP;
+    return (SDL_GetWindowFlags(s_pWindow) & SDL_WINDOW_FULLSCREEN) != 0;
 }
 
 bool GameWindow::SetFullscreen(bool isEnabled)
 {
     if (isEnabled)
     {
-        SDL_SetWindowFullscreen(s_pWindow, SDL_WINDOW_FULLSCREEN_DESKTOP);
-        SDL_ShowCursor(s_isFullscreenCursorVisible ? SDL_ENABLE : SDL_DISABLE);
+        SDL_SetWindowFullscreen(s_pWindow, true);
+        ApplyCursorVisibility(s_isFullscreenCursorVisible);
     }
     else
     {
-        SDL_SetWindowFullscreen(s_pWindow, 0);
-        SDL_ShowCursor(SDL_ENABLE);
+        SDL_SetWindowFullscreen(s_pWindow, false);
+        SDL_ShowCursor();
 
         SetDimensions(Config::WindowWidth, Config::WindowHeight, Config::WindowX, Config::WindowY);
     }
@@ -334,19 +338,20 @@ void GameWindow::SetFullscreenCursorVisibility(bool isVisible)
 {
     s_isFullscreenCursorVisible = isVisible;
 
-    if (IsFullscreen())
-    {
-        SDL_ShowCursor(s_isFullscreenCursorVisible ? SDL_ENABLE : SDL_DISABLE);
-    }
+    ApplyCursorVisibility(IsFullscreen() ? s_isFullscreenCursorVisible : true);
+}
+
+void GameWindow::ApplyCursorVisibility(bool isVisible)
+{
+    if (isVisible)
+        SDL_ShowCursor();
     else
-    {
-        SDL_ShowCursor(SDL_ENABLE);
-    }
+        SDL_HideCursor();
 }
 
 bool GameWindow::IsMaximised()
 {
-    return SDL_GetWindowFlags(s_pWindow) & SDL_WINDOW_MAXIMIZED;
+    return (SDL_GetWindowFlags(s_pWindow) & SDL_WINDOW_MAXIMIZED) != 0;
 }
 
 EWindowState GameWindow::SetMaximised(bool isEnabled)
@@ -407,15 +412,15 @@ void GameWindow::ResetDimensions()
     Config::WindowHeight = s_height;
 }
 
-uint32_t GameWindow::GetWindowFlags()
+SDL_WindowFlags GameWindow::GetWindowFlags()
 {
-    uint32_t flags = SDL_WINDOW_HIDDEN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI;
+    SDL_WindowFlags flags = SDL_WINDOW_HIDDEN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
 
     if (Config::WindowState == EWindowState::Maximised)
         flags |= SDL_WINDOW_MAXIMIZED;
 
     if (Config::Fullscreen)
-        flags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
+        flags |= SDL_WINDOW_FULLSCREEN;
 
 #ifdef SDL_VULKAN_ENABLED
     flags |= SDL_WINDOW_VULKAN;
@@ -424,22 +429,55 @@ uint32_t GameWindow::GetWindowFlags()
     return flags;
 }
 
-int GameWindow::GetDisplayCount()
+// SDL3 identifies displays by ID; the configuration and the menu keep using the index (as with SDL2).
+static std::vector<SDL_DisplayID> GetDisplayIDs()
 {
-    auto result = SDL_GetNumVideoDisplays();
+    int count = 0;
+    SDL_DisplayID* displays = SDL_GetDisplays(&count);
 
-    if (result < 0)
+    std::vector<SDL_DisplayID> result;
+
+    if (displays == nullptr)
     {
-        LOGF_ERROR("Failed to get display count: {}", SDL_GetError());
-        return 1;
+        LOGF_ERROR("Failed to get displays: {}", SDL_GetError());
+        return result;
     }
+
+    result.assign(displays, displays + count);
+    SDL_free(displays);
 
     return result;
 }
 
+static SDL_DisplayID GetDisplayID(int displayIndex)
+{
+    auto displays = GetDisplayIDs();
+
+    if (displayIndex < 0 || displayIndex >= (int)displays.size())
+        return 0;
+
+    return displays[displayIndex];
+}
+
+int GameWindow::GetDisplayCount()
+{
+    auto result = (int)GetDisplayIDs().size();
+
+    return result > 0 ? result : 1;
+}
+
 int GameWindow::GetDisplay()
 {
-    return SDL_GetWindowDisplayIndex(s_pWindow);
+    auto display = SDL_GetDisplayForWindow(s_pWindow);
+    auto displays = GetDisplayIDs();
+
+    for (int i = 0; i < (int)displays.size(); i++)
+    {
+        if (displays[i] == display)
+            return i;
+    }
+
+    return 0;
 }
 
 void GameWindow::SetDisplay(int displayIndex)
@@ -454,7 +492,7 @@ void GameWindow::SetDisplay(int displayIndex)
 
     SDL_Rect bounds;
 
-    if (SDL_GetDisplayBounds(displayIndex, &bounds) == 0)
+    if (SDL_GetDisplayBounds(GetDisplayID(displayIndex), &bounds))
     {
         SetFullscreen(false);
         SetDimensions(bounds.w, bounds.h, bounds.x, bounds.y);
@@ -470,48 +508,46 @@ std::vector<SDL_DisplayMode> GameWindow::GetDisplayModes(bool ignoreInvalidModes
 {
     auto result = std::vector<SDL_DisplayMode>();
     auto uniqueResolutions = std::set<std::pair<int, int>>();
-    auto displayIndex = GetDisplay();
-    auto modeCount = SDL_GetNumDisplayModes(displayIndex);
+    auto displayID = GetDisplayID(GetDisplay());
 
-    if (modeCount <= 0)
+    int modeCount = 0;
+    SDL_DisplayMode** modes = SDL_GetFullscreenDisplayModes(displayID, &modeCount);
+
+    if (modes == nullptr)
         return result;
+
+    const SDL_DisplayMode* desktopMode = SDL_GetDesktopDisplayMode(displayID);
 
     for (int i = modeCount - 1; i >= 0; i--)
     {
-        SDL_DisplayMode mode;
+        const SDL_DisplayMode& mode = *modes[i];
 
-        if (SDL_GetDisplayMode(displayIndex, i, &mode) == 0)
+        if (ignoreInvalidModes)
         {
-            if (ignoreInvalidModes)
+            if (mode.w < MIN_WIDTH || mode.h < MIN_HEIGHT)
+                continue;
+
+            if (desktopMode != nullptr && (mode.w >= desktopMode->w || mode.h >= desktopMode->h))
+                continue;
+        }
+
+        if (ignoreRefreshRates)
+        {
+            auto res = std::make_pair(mode.w, mode.h);
+
+            if (uniqueResolutions.find(res) == uniqueResolutions.end())
             {
-                if (mode.w < MIN_WIDTH || mode.h < MIN_HEIGHT)
-                    continue;
-
-                SDL_DisplayMode desktopMode;
-
-                if (SDL_GetDesktopDisplayMode(displayIndex, &desktopMode) == 0)
-                {
-                    if (mode.w >= desktopMode.w || mode.h >= desktopMode.h)
-                        continue;
-                }
-            }
-
-            if (ignoreRefreshRates)
-            {
-                auto res = std::make_pair(mode.w, mode.h);
-
-                if (uniqueResolutions.find(res) == uniqueResolutions.end())
-                {
-                    uniqueResolutions.insert(res);
-                    result.push_back(mode);
-                }
-            }
-            else
-            {
+                uniqueResolutions.insert(res);
                 result.push_back(mode);
             }
         }
+        else
+        {
+            result.push_back(mode);
+        }
     }
+
+    SDL_free(modes);
 
     return result;
 }
@@ -542,13 +578,13 @@ int GameWindow::FindNearestDisplayMode()
 
 bool GameWindow::IsPositionValid()
 {
-    auto displayCount = GetDisplayCount();
+    auto displays = GetDisplayIDs();
 
-    for (int i = 0; i < displayCount; i++)
+    for (auto display : displays)
     {
         SDL_Rect bounds;
 
-        if (SDL_GetDisplayBounds(i, &bounds) == 0)
+        if (SDL_GetDisplayBounds(display, &bounds))
         {
             auto x = s_x;
             auto y = s_y;
@@ -557,10 +593,10 @@ bool GameWindow::IsPositionValid()
             if (!Config::Fullscreen && s_width == bounds.w && s_height == bounds.h)
                 return false;
 
-            if (x == SDL_WINDOWPOS_CENTERED_DISPLAY(i))
+            if (SDL_WINDOWPOS_ISCENTERED(x))
                 x = bounds.w / 2 - s_width / 2;
 
-            if (y == SDL_WINDOWPOS_CENTERED_DISPLAY(i))
+            if (SDL_WINDOWPOS_ISCENTERED(y))
                 y = bounds.h / 2 - s_height / 2;
 
             if (x >= bounds.x && x < bounds.x + bounds.w &&

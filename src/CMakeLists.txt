@@ -59,7 +59,7 @@ set(RELIBERTY_CXX_SOURCES
     "apu/audio.cpp"
     "apu/xma_decoder.cpp"
     "apu/xma_hw.cpp"
-    "apu/driver/sdl2_driver.cpp"
+    "apu/driver/sdl_driver.cpp"
 
     "hid/hid.cpp"
     "hid/driver/sdl_hid.cpp"
@@ -83,7 +83,7 @@ set(RELIBERTY_CXX_SOURCES
 )
 
 set(RELIBERTY_THIRDPARTY_SOURCES
-    "${RELIBERTY_THIRDPARTY_ROOT}/imgui/backends/imgui_impl_sdl2.cpp"
+    "${RELIBERTY_THIRDPARTY_ROOT}/imgui/backends/imgui_impl_sdl3.cpp"
     "${RELIBERTY_THIRDPARTY_ROOT}/imgui/imgui.cpp"
     "${RELIBERTY_THIRDPARTY_ROOT}/imgui/imgui_demo.cpp"
     "${RELIBERTY_THIRDPARTY_ROOT}/imgui/imgui_draw.cpp"
@@ -143,7 +143,7 @@ target_link_libraries(reliberty PRIVATE
     libzstd_static
     o1heap
     XenonUtils
-    SDL2::SDL2-static
+    SDL3::SDL3-static
     tomlplusplus::tomlplusplus
     reliberty_recomp
     xxHash::xxhash

@@ -69,6 +69,7 @@ apply_patch() {
 apply_patch tools/XenonRecomp XenonRecomp.patch
 apply_patch tools/XenosRecomp XenosRecomp.patch
 apply_patch thirdparty/plume plume.patch
+apply_patch thirdparty/imgui imgui.patch
 
 # ---------------------------------------------------------------------------
 # Stage 1: native code-generation tools.
