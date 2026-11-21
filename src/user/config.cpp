@@ -799,6 +799,26 @@ void Config::Save()
         result += tomlDef + '\n';
     }
 
+    // Keep the [Debug] table (debug switches, docs/debugging.md): it has no definitions, so it
+    // was dropped on every save, which happens at startup.
+    try
+    {
+        std::ifstream previous(GetConfigPath());
+        if (previous.is_open())
+        {
+            toml::table existing = toml::parse(previous);
+            if (auto* debug = existing["Debug"].as_table(); debug != nullptr && !debug->empty())
+            {
+                std::ostringstream table;
+                table << *debug;
+                result += "\n[Debug]\n" + table.str() + '\n';
+            }
+        }
+    }
+    catch (const toml::parse_error&)
+    {
+    }
+
     std::ofstream out(GetConfigPath());
 
     if (out.is_open())
