@@ -3081,6 +3081,66 @@ void NtReadFileScatter()
     LOG_UTILITY("!!! STUB !!!");
 }
 
+// RELIBERTY_STREAM_LOG: one line per second in which files were read: how much, how long the
+// reads themselves took, the longest pause between two reads and the files read most. Shows how
+// fast the game's streaming gets its data while an area loads (issue #7); `t` is SDL_GetTicks(),
+// as in the texture log.
+// On with the switch, or while the live file `stream_log` exists (looked at once a second).
+static bool StreamLogEnabled()
+{
+    if (!Debug::kEnabled)
+        return false;
+    static const bool s_switch = Debug::Get("STREAM_LOG") != nullptr;
+    static std::atomic<bool> s_live{ false };
+    static std::atomic<uint64_t> s_checkedSecond{ ~0ull };
+    const uint64_t second = SDL_GetTicks() / 1000;
+    if (!s_switch && s_checkedSecond.exchange(second) != second)
+    {
+        std::error_code ec;
+        s_live = std::filesystem::exists(Debug::Live("stream_log"), ec);
+    }
+    return s_switch || s_live;
+}
+
+static void StreamLog(const std::filesystem::path& path, uint32_t bytes, std::chrono::steady_clock::duration duration)
+{
+    struct Second
+    {
+        uint64_t second = 0, bytes = 0, reads = 0;
+        std::chrono::steady_clock::duration busy{}, longestGap{};
+        std::unordered_map<std::string, uint64_t> files;
+    };
+    static std::mutex s_mutex;
+    static Second s_current;
+    static std::chrono::steady_clock::time_point s_lastEnd{};
+
+    const auto now = std::chrono::steady_clock::now();
+    const uint64_t second = SDL_GetTicks() / 1000;
+    std::lock_guard lock(s_mutex);
+    if (second != s_current.second && s_current.reads != 0)
+    {
+        std::vector<std::pair<std::string, uint64_t>> files(s_current.files.begin(), s_current.files.end());
+        std::sort(files.begin(), files.end(), [](auto& a, auto& b) { return a.second > b.second; });
+        std::string top;
+        for (size_t i = 0; i < files.size() && i < 3; i++)
+            top += fmt::format(" {} {} KB", files[i].first, files[i].second >> 10);
+        const double busyMs = std::chrono::duration<double, std::milli>(s_current.busy).count();
+        LOGF_IMPL(Utility, "Stream", "t{} {} reads {} KB, {:.1f} ms reading ({:.0f} MB/s), longest pause {:.0f} ms:{}",
+            s_current.second * 1000, s_current.reads, s_current.bytes >> 10, busyMs,
+            busyMs > 0.0 ? double(s_current.bytes) / 1048576.0 / (busyMs / 1000.0) : 0.0,
+            std::chrono::duration<double, std::milli>(s_current.longestGap).count(), top);
+        s_current = {};
+    }
+    s_current.second = second;
+    s_current.bytes += bytes;
+    s_current.reads++;
+    s_current.busy += duration;
+    if (s_lastEnd != std::chrono::steady_clock::time_point{} && s_current.reads > 1)
+        s_current.longestGap = std::max(s_current.longestGap, (now - duration) - s_lastEnd);
+    s_lastEnd = now;
+    s_current.files[path.filename().string()] += bytes;
+}
+
 uint32_t NtReadFile(
     uint32_t FileHandle,
     uint32_t Event,
@@ -3208,8 +3268,12 @@ uint32_t NtReadFile(
 
     const auto* overlay = hFile->isRpf ? RpfOverlay::Get(hFile->path) : nullptr;
     const std::streamoff readPosition = ByteOffset != nullptr ? std::streamoff(fileOffset) : std::streamoff(hFile->stream.tellg());
+    const bool streamLog = StreamLogEnabled();
+    const auto readStart = streamLog ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     hFile->stream.read(reinterpret_cast<char*>(Buffer), Length);
     uint32_t bytesRead = static_cast<uint32_t>(hFile->stream.gcount());
+    if (streamLog)
+        StreamLog(hFile->path, bytesRead, std::chrono::steady_clock::now() - readStart);
 
     // Files changed inside the archive (kernel/io/rpf_overlay.h); reads past the real end of the
     // file are served from the overlay.
