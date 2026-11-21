@@ -920,3 +920,36 @@ sets `SDL_STATIC`/`SDL_SHARED`). Things that behave differently from SDL2:
 - **Patches**: plume uses `SDL_Vulkan_CreateSurface(window, instance, nullptr, &surface)` and the
   window-less `SDL_Vulkan_GetInstanceExtensions`; imgui 1.91.0's SDL3 backend needs
   `SDL_CaptureMouse(bool)` (`tools/patches/imgui.patch`).
+
+## 4K: shadow edge through the followed car (2026-11-21, issue #3)
+
+- **Symptom:** at scale 3 only, a soft straight edge through the car the camera follows (roof and
+  ground), up to ~35 % darker on one side; it moves with the camera and with the sun. 1x and 2x are
+  clean.
+- **How it was found** (laptop, game parked at the spot, `time_scale` 0.05 to hold the sun):
+  - 3x/2x/1x sun pass outputs (`after deferred_lighting/21`) of the same view: the wedge is in the
+    sun pass output at 3x only.
+  - Caster A/B (`skip_casters` s, b1-b4): no change.
+  - Inputs at 3x and 1x: G-buffer, depth/stencil (`1AD7E001`) and the shadow map `1A733000` equal
+    within 0.01.
+  - Shader emulation of `deferred_lighting/21` (scratch `emu_sun.py`, on `hlslemu.py`) on 3x inputs
+    reproduces the wedge; swapping in the 1x shadow map alone removes it.
+  - The 3x map differs from the 1x one by a relative ramp of +-0.1-0.4 % whose sign flips across
+    the map's anti-diagonal. Fitted: the 3x depth sat one host pixel away from the position the
+    conversion pass computes its warp factor at.
+- **Cause:** `shadowsmartblit/10` stores `(1 - depth) * 2 / (1 - max(|x|, |y|))`, with x, y from its
+  own texel position. The caster geometry was offset by half a host pixel (the scaled D3D9
+  half-pixel rule), so its depth landed (scale - 1) / 2 host pixels away from where the guest
+  rasterises it and from where the warp is evaluated. The sun pass compares without a depth bias,
+  so receivers on one side of a sector diagonal (a straight line through the followed car, the map
+  is centred on the camera) shadowed themselves. At 2x the error is half as large and stays under
+  the normal-offset bias.
+- **Fix:** the sun shadow map geometry (sector markings and casters, square viewport) is offset by
+  half a guest pixel (`DrawArgs::guestHalfPixel`). The fitted content shift drops from 1/3 to
+  ~0.03 guest pixels and the wedge is gone in the measured frames; `host` brings it back.
+  `RELIBERTY_XENOS_SHADOW_HOST_HALF_PIXEL=1` or the live file `shadow_half_pixel` (host | guest |
+  mirror) switch it for A/B. Not useful: removing `g_InterpolantShift` from the conversion pass
+  (it moves the depth fetch and the warp position together).
+- **Open:** at some poses a softer edge on the roof and a generally darker car remain at 3x. The
+  emulation still points at the shadow map (the 1x map removes it), but no longer at a position
+  error: the car's own footprint in the 3x map is slightly lower than in the 1x map.
