@@ -750,6 +750,10 @@ namespace XenosBridge
         uint64_t sparseHash = 0;
         uint32_t checkedFrame = ~0u;
         uint32_t lastUsedFrame = 0;
+        // RELIBERTY_XENOS_TEXTURE_LOG (see TextureLog below).
+        uint64_t logTailHash = 0, logMipHash = 0;
+        uint32_t firstUploadFrame = 0, uploads = 0;
+        bool logHashed = false; // the two hashes above are of the uploaded data
     };
 
     static std::unordered_map<uint64_t, CachedTexture> g_textureCache;
@@ -1487,6 +1491,73 @@ namespace XenosBridge
         return atlas.texture;
     }
 
+    // RELIBERTY_XENOS_TEXTURE_LOG: one line per texture upload and per change the cache missed.
+    //   new      first use of this fetch constant (an upload)
+    //   changed  the content changed in place and was uploaded again; `age` is the number of
+    //            frames since the first upload, `by` what noticed (the per-frame sparse samples,
+    //            or the full hash, which large textures get only every 16th frame)
+    //   missed   the data the cache does not check changed (base level past 256 KB, mip levels):
+    //            the old upload stays on screen
+    // `zero` is the share of zero bytes in the checked part (memory not filled yet shows as ~100).
+    // Bytes of a stored level that its texels really use. Levels are laid out padded to 32x32
+    // blocks, but the padding past the last used block may belong to another allocation (a 64x64
+    // DXT1 texture's 32x32 mip uses 0.5 KB of an 8 KB layout), so the texture log must not hash it.
+    static size_t TextureLevelExtent(uint32_t blocksX, uint32_t blocksY, uint32_t pitchBlocks, uint32_t bytesPerBlock, bool tiled)
+    {
+        if (blocksX == 0 || blocksY == 0)
+            return 0;
+        if (!tiled)
+            return (size_t(blocksY - 1) * pitchBlocks + blocksX) * bytesPerBlock;
+        static std::unordered_map<uint64_t, size_t> s_extents;
+        auto [it, inserted] = s_extents.try_emplace((uint64_t(blocksX) << 40) ^ (uint64_t(blocksY) << 20) ^ (uint64_t(pitchBlocks) << 4) ^ bytesPerBlock);
+        if (inserted)
+        {
+            const uint32_t log2Bpp = std::countr_zero(bytesPerBlock);
+            uint32_t last = 0;
+            for (uint32_t y = 0; y < blocksY; y++)
+            {
+                const uint32_t rowOffset = TiledOffset2DOuter(y, pitchBlocks, log2Bpp);
+                for (uint32_t x = 0; x < blocksX; x++)
+                    last = std::max(last, TiledOffset2DInner(x, y, log2Bpp, rowOffset) >> log2Bpp);
+            }
+            it->second = (size_t(last) + 1) * bytesPerBlock;
+        }
+        return it->second;
+    }
+
+    // On with the switch, or while the live file `texture_log` exists (looked at every 32 frames),
+    // so it can be turned on in a running game.
+    static bool TextureLogEnabled()
+    {
+        if (!Debug::kEnabled)
+            return false;
+        static const bool s_switch = Debug::Get("XENOS_TEXTURE_LOG") != nullptr;
+        static bool s_live = false;
+        static uint32_t s_checkedFrame = ~0u;
+        if (!s_switch && g_frameIndex != s_checkedFrame && (g_frameIndex % 32) == 0)
+        {
+            s_checkedFrame = g_frameIndex;
+            std::error_code ec;
+            const bool live = std::filesystem::exists(Debug::Live("texture_log"), ec);
+            if (live != s_live)
+                LOGF_IMPL(Utility, "Xenos", "texlog f{} t{} {}", g_frameIndex, SDL_GetTicks(), live ? "on" : "off");
+            s_live = live;
+        }
+        return s_switch || s_live;
+    }
+
+    static void TextureLog(const char* what, const CachedTexture& cached, uint32_t slot, uint32_t address, uint32_t mipAddress, uint32_t width, uint32_t height,
+        uint32_t format, uint32_t mipLevels, size_t sourceSize, const char* by, const uint8_t* source, size_t checkedSize)
+    {
+        size_t zeros = 0;
+        for (size_t i = 0; i < checkedSize; i++)
+            zeros += source[i] == 0;
+        LOGF_IMPL(Utility, "Xenos", "texlog f{} t{} {} 0x{:08X} {}x{} fmt {} levels {} {} KB age {} uploads {} zero {}% by {} slot {} mips 0x{:08X}",
+            g_frameIndex, SDL_GetTicks(), what, address, width, height, format, mipLevels, sourceSize >> 10,
+            cached.texture != nullptr ? g_frameIndex - cached.firstUploadFrame : 0, cached.uploads,
+            checkedSize != 0 ? zeros * 100 / checkedSize : 0, by, slot, mipLevels > 1 ? mipAddress : 0);
+    }
+
     static GuestTexture* GetTexture(uint32_t slot)
     {
         uint32_t fetch[6];
@@ -1625,6 +1696,32 @@ namespace XenosBridge
 
         const uint8_t* source = g_memory.base + GpuCP::GpuToGuest(address);
         cached.checkedFrame = g_frameIndex;
+
+        // RELIBERTY_XENOS_TEXTURE_LOG: what the content check below does not look at (the base
+        // level past its first 256 KB and every mip level) is hashed as well, every frame, to
+        // find textures the game changed there while the cache kept the old upload (issue #7).
+        const bool textureLog = TextureLogEnabled();
+        uint64_t logTailHash = 0, logMipHash = 0;
+        if (textureLog)
+        {
+            const size_t checked = std::min<size_t>(sourceSize, 0x40000);
+            const size_t used = std::min(sourceSize, TextureLevelExtent(blocksX, blocksY, alignedPitch, info.bytesPerBlock, tiled));
+            if (used > checked)
+                logTailHash = XXH3_64bits(source + checked, used - checked);
+            const uint8_t* levelSource = g_memory.base + GpuCP::GpuToGuest(mipAddress);
+            for (uint32_t level = 1; level < mipLevels; level++)
+            {
+                // (The layout of the upload loop below.)
+                const uint32_t levelWidth = std::max(1u, width >> level), levelHeight = std::max(1u, height >> level);
+                const uint32_t storageWidth = std::max(1u, std::bit_ceil(width) >> level), storageHeight = std::max(1u, std::bit_ceil(height) >> level);
+                const uint32_t levelPitch = (((storageWidth + info.blockSize - 1) / info.blockSize) + 31) & ~31u;
+                const uint32_t levelRows = (((storageHeight + info.blockSize - 1) / info.blockSize) + 31) & ~31u;
+                const size_t levelUsed = TextureLevelExtent((levelWidth + info.blockSize - 1) / info.blockSize,
+                    (levelHeight + info.blockSize - 1) / info.blockSize, levelPitch, info.bytesPerBlock, tiled);
+                logMipHash = XXH3_64bits_withSeed(levelSource, levelUsed, logMipHash);
+                levelSource += size_t(levelPitch) * levelRows * info.bytesPerBlock;
+            }
+        }
         // Content check. Hashing every texture in view every frame cost ~6% of the CP thread, and
         // textures rarely change in place: large ones get a sparse check (64 spread samples, which
         // catches streaming reusing the memory for a new texture) every frame and the full hash
@@ -1646,12 +1743,36 @@ namespace XenosBridge
         // car drew with stale damage data for up to 16 frames. Always hash them fully.
         const bool fullCheck = cached.texture == nullptr || sparse == 0 || s_fullTextureHash || slot >= 16 ||
             ((g_frameIndex + uint32_t(key)) % 16) == 0 || sparse != cached.sparseHash;
-        if (cached.texture != nullptr && !fullCheck)
-            return cached.texture;
-        const uint64_t hash = XXH3_64bits(source, hashedSize) ^ sourceSize;
-        cached.sparseHash = sparse;
+        const bool sparseChanged = cached.texture != nullptr && sparse != cached.sparseHash;
+        const uint64_t hash = fullCheck ? (XXH3_64bits(source, hashedSize) ^ sourceSize) : cached.contentHash;
+        if (fullCheck)
+            cached.sparseHash = sparse;
         if (cached.texture != nullptr && cached.contentHash == hash)
+        {
+            // Unchanged as far as the cache looks (or not looked at this frame).
+            if (textureLog && (logTailHash != cached.logTailHash || logMipHash != cached.logMipHash))
+            {
+                // (A texture uploaded while the log was off has no hashes yet: nothing to compare.)
+                if (cached.logHashed)
+                    TextureLog("missed", cached, slot, address, mipAddress, width, height, format, mipLevels, sourceSize,
+                        logTailHash != cached.logTailHash ? (logMipHash != cached.logMipHash ? "tail+mips" : "tail") : "mips", source, hashedSize);
+                cached.logTailHash = logTailHash;
+                cached.logMipHash = logMipHash;
+            }
+            cached.logHashed = textureLog;
             return cached.texture;
+        }
+        if (textureLog)
+        {
+            if (cached.texture == nullptr)
+                cached.firstUploadFrame = g_frameIndex;
+            TextureLog(cached.texture == nullptr ? "new" : "changed", cached, slot, address, mipAddress, width, height, format, mipLevels, sourceSize,
+                cached.texture == nullptr ? "first use" : sparseChanged ? "sparse samples" : "full hash", source, hashedSize);
+            cached.logTailHash = logTailHash;
+            cached.logMipHash = logMipHash;
+            ++cached.uploads;
+        }
+        cached.logHashed = textureLog;
         cached.contentHash = hash;
 
         if (cached.texture == nullptr)
@@ -3979,6 +4100,42 @@ namespace XenosBridge
         // base pass, deferred_lighting/0 + /21 or /23) and every deferred light volume the game drew
         // (color pass of deferred_lighting/25, /27, /35: VS c208.x type, c209 position, c212.x
         // radius, c210 direction, c216.x cone angle), to check the game's light culling over time.
+        // Texture log: a `cut` line when the camera (VS c15 position and the c14 axis of the sun pass, see the
+        // light log below) jumps between two frames, so uploads and file reads can be counted from the
+        // first frame of a cutscene shot or a teleport.
+        static uint32_t s_cameraFrame = UINT32_MAX;
+        if (s_cameraFrame != g_frameIndex && psContainer != nullptr && TextureLogEnabled())
+        {
+            GuestShader* sunPs = GetShader(psContainer, ResourceType::PixelShader);
+            const std::string_view ps(sunPs != nullptr && sunPs->shaderCacheEntry != nullptr ? sunPs->shaderCacheEntry->filename : "");
+            if (ps == "shaders/deferred_lighting/21.xsh" || ps == "shaders/deferred_lighting/23.xsh")
+            {
+                static float s_camera[6]{};
+                static bool s_haveCamera = false;
+                const auto* aluRaw = reinterpret_cast<const uint32_t*>(g_memory.base + 0x7FC80000 + SHADER_CONSTANT_ALU * 4);
+                float camera[6];
+                for (uint32_t i = 0; i < 3; i++)
+                {
+                    camera[i] = std::bit_cast<float>(ByteSwap(aluRaw[15 * 4 + i]));
+                    camera[3 + i] = std::bit_cast<float>(ByteSwap(aluRaw[14 * 4 + i]));
+                }
+                const float moved = std::sqrt((camera[0] - s_camera[0]) * (camera[0] - s_camera[0]) + (camera[1] - s_camera[1]) * (camera[1] - s_camera[1]) +
+                    (camera[2] - s_camera[2]) * (camera[2] - s_camera[2]));
+                const float facing = camera[3] * s_camera[3] + camera[4] * s_camera[4] + camera[5] * s_camera[5];
+                // A jump between consecutive frames, or the first scene after frames without one (menus, fades).
+                if (s_haveCamera && s_cameraFrame + 1 == g_frameIndex && (moved > 3.0f || facing < 0.7f))
+                    LOGF_IMPL(Utility, "Xenos", "texlog f{} t{} cut moved {:.1f} m axis dot {:.2f} at {:.1f} {:.1f} {:.1f}", g_frameIndex, SDL_GetTicks(),
+                        moved, facing, camera[0], camera[1], camera[2]);
+                else if (!s_haveCamera)
+                    LOGF_IMPL(Utility, "Xenos", "texlog f{} t{} first scene at {:.1f} {:.1f} {:.1f}", g_frameIndex, SDL_GetTicks(), camera[0], camera[1], camera[2]);
+                else if (s_cameraFrame + 1 != g_frameIndex)
+                    LOGF_IMPL(Utility, "Xenos", "texlog f{} t{} cut after {} frames without a scene at {:.1f} {:.1f} {:.1f}", g_frameIndex, SDL_GetTicks(),
+                        g_frameIndex - s_cameraFrame - 1, camera[0], camera[1], camera[2]);
+                memcpy(s_camera, camera, sizeof(camera));
+                s_haveCamera = true;
+                s_cameraFrame = g_frameIndex;
+            }
+        }
         static const bool s_lightLog = Debug::Get("XENOS_LIGHT_LOG") != nullptr;
         if (s_lightLog && psContainer != nullptr && (Reg(RB_COLOR_MASK) & 0xF) != 0)
         {
