@@ -3568,6 +3568,16 @@ void KfAcquireSpinLock(uint32_t* spinLock)
     }
 }
 
+// RELIBERTY_TIMEBASE_SCALE=<k> (dev builds): runs the guest clock at k times real time (0.05 = 20x
+// slow motion, e.g. to hold the sun still while comparing frames). Read once at startup: the guest
+// reads the time base without a correction offset, so it cannot be changed while the game runs.
+static double GuestTimeScale()
+{
+    const char* value = Debug::Get("TIMEBASE_SCALE");
+    const double k = value != nullptr ? atof(value) : 1.0;
+    return k > 0.0 && k <= 1.0 ? k : 1.0;
+}
+
 #if defined(__aarch64__) || defined(_M_ARM64)
 // Scale from the ARM generic timer to the 49.875 MHz Xenon time base read by mftb (see
 // ppc_context.h). RELIBERTY_TIMEBASE_RAW=1 returns raw counter ticks instead (the old behaviour,
@@ -3579,7 +3589,7 @@ extern "C" uint64_t g_ppcTimeBaseScale = [] () -> uint64_t
     const char* raw = Debug::Get("TIMEBASE_RAW");
     if (freq == 0 || (raw != nullptr && atoi(raw) != 0))
         return 1ull << 32;
-    return uint64_t((unsigned __int128)49875000 << 32) / freq;
+    return uint64_t(((unsigned __int128)49875000 << 32) / freq * GuestTimeScale());
 }();
 #elif defined(__x86_64__) || defined(_M_X64)
 // Same for x86 (see PPC_MFTB in ppc_context.h): measure the TSC rate against the monotonic clock
@@ -3599,7 +3609,7 @@ extern "C" uint64_t g_ppcTimeBaseScale = [] () -> uint64_t
     if (freq < 1e6)
         return 1ull << 32;
     fprintf(stderr, "[Timebase] TSC %.1f MHz scaled to the 49.875 MHz Xenon time base\n", freq / 1e6);
-    return uint64_t(49875000.0 / freq * 4294967296.0);
+    return uint64_t(49875000.0 / freq * GuestTimeScale() * 4294967296.0);
 }();
 #endif
 

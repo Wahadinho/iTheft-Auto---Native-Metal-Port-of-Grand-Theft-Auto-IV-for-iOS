@@ -30,6 +30,7 @@ XENOS_FRAME_SUMMARY = true
 | `INPUT_RECORD=<file>` / `INPUT_REPLAY=<file>` | record / replay the gamepad, timed from gameplay start (see `test/replays`) |
 | `AUTOPRESS=<frames>`, `AUTOSTICK` | press A through the start screens / hold a stick |
 | `CAPTURE_AT=<s,...>` | capture (trace + screenshot + shadow and reflection maps) at these seconds |
+| `TIMEBASE_SCALE=<k>` | run the guest clock at k times real time (0 < k <= 1; `0.05` = 20x slow motion), read at startup only. Holds the sun (and every other game clock) nearly still while comparing frames or A/B toggles; the camera slows down too |
 | `XENOS_EXPOSURE_SCALE=<k>` | override `[Graphics] ExposureScale` |
 | `XENOS_FIXED_EXPOSURE=<lum>` | force the adapted luminance |
 | `DISPLAY_GAMMA_TYPE=<1-3>` | override `[Graphics] DisplayGammaType` |
