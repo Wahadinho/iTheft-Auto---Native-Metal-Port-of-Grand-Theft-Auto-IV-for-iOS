@@ -5954,6 +5954,28 @@ extern "C" void PPCUnresolvedIndirectCall(PPCContext& ctx, uint8_t* base, uint32
     // Diagnostics for a call/jump through a pointer to an address with no recompiled function:
     // either a missed function boundary (target looks like code) or a corrupt object/vtable.
     const uint32_t r3 = ctx.r3.u32;
+    // #region agent log
+    // sub_828DBFD0 finishes by calling the object at this+148. After a mission death that
+    // pointer is null, so the load reads the zero page and the slot at +12 is 0x10000.
+    // The caller ignores the return value.
+    if (r3 == 0 && uint32_t(ctx.lr) == 0x828DC348)
+    {
+        static std::atomic<int> s_logs{ 0 };
+        if (s_logs.fetch_add(1) < 20)
+        {
+            LOGF_IMPL(Utility, "PPCUnresolvedIndirectCall", "skip null callback lr=0x828DC348");
+            const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::system_clock::now().time_since_epoch()).count();
+            char line[256];
+            std::snprintf(line, sizeof line,
+                "{\"sessionId\":\"571f5a\",\"hypothesisId\":\"L\",\"location\":\"imports.cpp:PPCUnresolvedIndirectCall\","
+                "\"message\":\"skipped null callback after mission death\",\"timestamp\":%lld}\n",
+                static_cast<long long>(ms));
+            AgentCrashLog(line);
+        }
+        return;
+    }
+    // #endregion
     uint32_t vtable = 0;
     if (r3 >= 0x10000 && r3 < 0xFFFF0000)
         vtable = ByteSwap(*reinterpret_cast<uint32_t*>(base + r3));
