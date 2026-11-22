@@ -25,6 +25,9 @@ namespace
         { "RL_VSYNC",    "VSync",             "PREF_NETWORK_GAME_PARAM_3", 39, "MENU_DISPLAY_ON_OFF", 2 },
         { "RL_FPSLIM",   "Frame limit",       "PREF_DISPLAY_BLIPS",      65, "MENU_DISPLAY_EXTRA_3", 4 },
         { "RL_TEXFILT",  "Anisotropic filtering", "PREF_BASS",               28, "MENU_DISPLAY_EXTRA_4", 5 },
+        // Applied when IDE files load, so the label says a restart is required. PREF_NETWORK_GAME_PARAM_5
+        // is the same kind of unused multiplayer slot as 39 and 40; sub_82250378 ignores it.
+        { "RL_DRAWDIST", "Draw distance (needs restart)", "PREF_NETWORK_GAME_PARAM_5", 41, "MENU_DISPLAY_EXTRA_5", 4 },
     };
 
     constexpr const char* kDisplayModes[] = { "RL_FULLSCR", "RL_WINDOWED" };
@@ -32,6 +35,7 @@ namespace
     constexpr const char* kAspects[] = { "RL_KEEP169", "RL_STRETCH" };
     constexpr const char* kFrameLimits[] = { "RL_FPS30", "RL_FPS60", "RL_FPS120", "MO_OFF" };
     constexpr const char* kFilters[] = { "MO_OFF", "RL_ANISO2", "RL_ANISO4", "RL_ANISO8", "RL_ANISO16" };
+    constexpr const char* kDrawDistances[] = { "RL_DD1", "RL_DD2", "RL_DD4", "RL_DD8" };
 
     constexpr GameMenuSettings::ValueList kValueLists[] =
     {
@@ -40,6 +44,7 @@ namespace
         { "MENU_DISPLAY_EXTRA_2", kAspects, 2 },
         { "MENU_DISPLAY_EXTRA_3", kFrameLimits, 4 },
         { "MENU_DISPLAY_EXTRA_4", kFilters, 5 },
+        { "MENU_DISPLAY_EXTRA_5", kDrawDistances, 4 },
     };
 
     constexpr GameMenuSettings::Text kTexts[] =
@@ -51,11 +56,14 @@ namespace
         { "RL_KEEP169", "Keep 16:9" }, { "RL_STRETCH", "Stretch" },
         { "RL_FPS30", "30" }, { "RL_FPS60", "60" }, { "RL_FPS120", "120" },
         { "RL_ANISO2", "2x" }, { "RL_ANISO4", "4x" }, { "RL_ANISO8", "8x" }, { "RL_ANISO16", "16x" },
+        { "RL_DRAWDIST", "Draw distance (needs restart)" },
+        { "RL_DD1", "1x" }, { "RL_DD2", "2x" }, { "RL_DD4", "4x" }, { "RL_DD8", "8x" },
     };
 
     constexpr float kScales[] = { 1.0f, 1.5f, 2.0f, 3.0f };
     constexpr int32_t kFps[] = { 30, 60, 120, FPS_MAX };
     constexpr uint32_t kAnisotropy[] = { 0, 2, 4, 8, 16 }; // 0: the filtering the game asks for
+    constexpr int32_t kDrawDistance[] = { 1, 2, 4, 8 };
 
     template<typename T, size_t N>
     int32_t Nearest(const T (&values)[N], double value)
@@ -78,6 +86,7 @@ namespace
         case 3: return Config::VSync ? 1 : 0;
         case 4: return Config::FPS >= FPS_MAX ? 3 : Nearest(kFps, Config::FPS);
         case 5: return Nearest(kAnisotropy, Config::AnisotropicFiltering);
+        case 6: return Nearest(kDrawDistance, Config::DrawDistance);
         }
         return 0;
     }
@@ -122,6 +131,11 @@ namespace
             break;
         case 5:
             Config::AnisotropicFiltering = kAnisotropy[value];
+            break;
+        case 6:
+            // Read back at the next start (gta4_draw_distance.cpp). The running distances stay as loaded.
+            Config::DrawDistance = kDrawDistance[value];
+            LOGF_UTILITY("Pause menu: draw distance x{} takes effect on the next start", kDrawDistance[value]);
             break;
         }
         g_savePending = true;

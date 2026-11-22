@@ -93,3 +93,17 @@ invalid_instructions = [
 # address = 0x82XXXXXX
 # registers = ["r3", "r4"]
 
+
+# Issue #7: skip buildings the game already removed (model index -1) that are still in a list
+# (src/patches/gta4_draw_distance.cpp). Crashed with raised prop draw distances.
+[[midasm_hook]]
+name = "GTA4_SkipRemovedEntity"
+address = 0x824E1FD0           # sub_824E1F48: lwzx r28,r10,r26 (model info lookup)
+registers = ["r31"]
+jump_address_on_true = 0x824E21D8
+
+[[midasm_hook]]
+name = "GTA4_SkipRemovedEntity"
+address = 0x8222160C           # sub_82221530: lhz r11,46(r31) (model index)
+registers = ["r31"]
+jump_address_on_true = 0x82221A64

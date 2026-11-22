@@ -730,6 +730,16 @@ void Config::CreateCallbacks()
                 best = candidate;
         def->Value = best;
     };
+
+    Config::DrawDistance.Callback = [](ConfigDef<int32_t>* def)
+    {
+        static constexpr int32_t kScales[] = { 1, 2, 4, 8 };
+        int32_t best = 1;
+        for (int32_t candidate : kScales)
+            if (std::abs(candidate - def->Value) < std::abs(best - def->Value))
+                best = candidate;
+        def->Value = best;
+    };
 }
 
 void Config::Load()
@@ -797,6 +807,26 @@ void Config::Save()
             result += '\n';
 
         result += tomlDef + '\n';
+    }
+
+    // Keep the [Debug] table (debug switches, docs/debugging.md): it has no definitions, so it
+    // was dropped on every save, which happens at startup.
+    try
+    {
+        std::ifstream previous(GetConfigPath());
+        if (previous.is_open())
+        {
+            toml::table existing = toml::parse(previous);
+            if (auto* debug = existing["Debug"].as_table(); debug != nullptr && !debug->empty())
+            {
+                std::ostringstream table;
+                table << *debug;
+                result += "\n[Debug]\n" + table.str() + '\n';
+            }
+        }
+    }
+    catch (const toml::parse_error&)
+    {
     }
 
     std::ofstream out(GetConfigPath());

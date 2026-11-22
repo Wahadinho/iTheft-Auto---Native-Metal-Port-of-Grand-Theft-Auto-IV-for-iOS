@@ -70,6 +70,10 @@ CONFIG_DEFINE("Graphics", int32_t, DisplayGammaType, 2, true);
 // AdrenoGmemRendering: let Turnip (Adreno GPUs) render in tiles (GMEM). Off by default: direct
 // (sysmem) rendering is faster for GTA IV's many small draws.
 CONFIG_DEFINE("Graphics", bool, AdrenoGmemRendering, false, true);
+// DrawDistance: multiplier for ground clutter (procobj.ide) and street props (/maps/props/),
+// applied when those IDE files load. 1, 2, 4 or 8. Buildings are not scaled. Pause > Game >
+// Graphics shows it; a change takes effect on the next start.
+CONFIG_DEFINE("Graphics", int32_t, DrawDistance, 1, true);
 
 CONFIG_DEFINE_HIDDEN("Codes", bool, DisableDWMRoundedCorners, false, true);
 
