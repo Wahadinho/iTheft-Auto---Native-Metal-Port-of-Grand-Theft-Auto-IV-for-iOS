@@ -6147,6 +6147,55 @@ PPC_FUNC(sub_8218BE28)
 }
 
 
+// The small-block free (sub_827DA068) fills the user area with 0xDD using the size stored in the
+// header at ptr-16. A header whose first word is not its own address is not a block from this
+// heap: the retail error report is an empty return, and the free then paints the garbage size
+// (the 0xCD uninitialized fill) across live objects. The other thread crashes in that paint.
+// The same check the free already makes, except it does not continue.
+PPC_FUNC_IMPL(__imp__sub_827DA068);
+PPC_FUNC(sub_827DA068)
+{
+    // #region agent log
+    const uint32_t ptr = ctx.r4.u32;
+    if (ptr >= 0x10010 && ptr < 0xE0000000u)
+    {
+        const uint32_t header = ptr - 16;
+        const uint32_t self = ByteSwap(*reinterpret_cast<uint32_t*>(base + header));
+        if (self != header)
+        {
+            static std::atomic<int> s_logs{ 0 };
+            if (s_logs.fetch_add(1) < 20)
+            {
+                const uint32_t size = ByteSwap(*reinterpret_cast<uint32_t*>(base + header + 4));
+                std::string stack;
+                uint32_t sp = ctx.r1.u32;
+                for (int i = 0; i < 4; i++)
+                {
+                    if ((sp & 3) || sp < 0x10000 || sp > 0xDFFFFFFCu) break;
+                    const uint32_t next = ByteSwap(*reinterpret_cast<uint32_t*>(base + sp));
+                    if (next <= sp || (next & 3) || next > 0xDFFFFFFCu) break;
+                    stack += fmt::format(" 0x{:08X}", ByteSwap(*reinterpret_cast<uint32_t*>(base + next - 8)));
+                    sp = next;
+                }
+                LOGF_IMPL(Utility, "GuestFree", "skip bad header ptr=0x{:08X} self=0x{:08X} size=0x{:08X} lr=0x{:08X} stack{}",
+                    ptr, self, size, uint32_t(ctx.lr), stack);
+                const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::system_clock::now().time_since_epoch()).count();
+                char line[512];
+                std::snprintf(line, sizeof line,
+                    "{\"sessionId\":\"571f5a\",\"hypothesisId\":\"K\",\"location\":\"imports.cpp:sub_827DA068\","
+                    "\"message\":\"skipped free with a bad heap header\",\"data\":{\"ptr\":\"0x%08X\","
+                    "\"self\":\"0x%08X\",\"size\":\"0x%08X\",\"lr\":\"0x%08X\",\"stack\":\"%s\"},\"timestamp\":%lld}\n",
+                    ptr, self, size, uint32_t(ctx.lr), stack.c_str(), static_cast<long long>(ms));
+                AgentCrashLog(line);
+            }
+            return;
+        }
+    }
+    // #endregion
+    __imp__sub_827DA068(ctx, base);
+}
+
 // D3D's GPU wait loops (fence, ring space, frames in flight) call sub_829CFED0 once per check and
 // otherwise spin. On the Xbox that is cheap; here it burns a whole core and starves the audio
 // mixer, so give the CPU away briefly on every check.
