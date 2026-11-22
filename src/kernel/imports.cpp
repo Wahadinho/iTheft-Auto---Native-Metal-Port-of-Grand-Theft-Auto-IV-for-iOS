@@ -5957,8 +5957,9 @@ extern "C" void PPCUnresolvedIndirectCall(PPCContext& ctx, uint8_t* base, uint32
         const uint32_t obj = r3 - 576;
         const uint32_t at0 = guest32(obj);
         const uint32_t at576 = guest32(obj + 576);
-        LOGF_IMPL(Utility, "PPCUnresolvedIndirectCall", "stack{} global=0x{:08X} obj=0x{:08X} at0=0x{:08X} at576=0x{:08X}",
-            stack, global, obj, at0, at576);
+        const uint32_t child = guest32(global + 644);
+        LOGF_IMPL(Utility, "PPCUnresolvedIndirectCall", "stack{} global=0x{:08X} obj=0x{:08X} at0=0x{:08X} at576=0x{:08X} child=0x{:08X}",
+            stack, global, obj, at0, at576, child);
         const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::system_clock::now().time_since_epoch()).count();
         char line[768];
@@ -5966,8 +5967,8 @@ extern "C" void PPCUnresolvedIndirectCall(PPCContext& ctx, uint8_t* base, uint32
             "{\"sessionId\":\"571f5a\",\"hypothesisId\":\"A\",\"location\":\"imports.cpp:PPCUnresolvedIndirectCall\","
             "\"message\":\"indirect call through freed vtable\",\"data\":{\"target\":\"0x%08X\",\"lr\":\"0x%08X\","
             "\"r3\":\"0x%08X\",\"r4\":\"0x%08X\",\"vtable\":\"0x%08X\",\"global\":\"0x%08X\",\"obj\":\"0x%08X\","
-            "\"at0\":\"0x%08X\",\"at576\":\"0x%08X\",\"stack\":\"%s\"},\"timestamp\":%lld}\n",
-            target, uint32_t(ctx.lr), r3, ctx.r4.u32, vtable, global, obj, at0, at576, stack.c_str(),
+            "\"at0\":\"0x%08X\",\"at576\":\"0x%08X\",\"child\":\"0x%08X\",\"stack\":\"%s\"},\"timestamp\":%lld}\n",
+            target, uint32_t(ctx.lr), r3, ctx.r4.u32, vtable, global, obj, at0, at576, child, stack.c_str(),
             static_cast<long long>(ms));
         AgentCrashLog(line);
     }
@@ -5987,17 +5988,42 @@ PPC_FUNC(sub_8218BE78)
     if (ptr >= 0x10000 && ptr < 0xE0000000u)
     {
         const uint32_t global = ByteSwap(*reinterpret_cast<uint32_t*>(base + 0x82F9F230));
-        if (global != 0 && ptr >= global && ptr < global + 800)
+        uint32_t childSlot = 0;
+        if (global >= 0x10000 && global < 0xE0000000u - 648)
         {
-            LOGF_IMPL(Utility, "GuestFree", "singleton free ptr=0x{:08X} global=0x{:08X} lr=0x{:08X}", ptr, global, caller);
+            static const uint32_t kSlots[] = { 580, 588, 596, 604, 644 };
+            for (uint32_t off : kSlots)
+            {
+                const uint32_t slot = ByteSwap(*reinterpret_cast<uint32_t*>(base + global + off));
+                if (slot != 0 && ptr == slot)
+                {
+                    childSlot = off;
+                    break;
+                }
+            }
+        }
+        if ((global != 0 && ptr >= global && ptr < global + 800) || childSlot != 0)
+        {
+            std::string stack;
+            uint32_t sp = ctx.r1.u32;
+            for (int i = 0; i < 4; i++)
+            {
+                if ((sp & 3) || sp < 0x10000 || sp > 0xDFFFFFFCu) break;
+                const uint32_t next = ByteSwap(*reinterpret_cast<uint32_t*>(base + sp));
+                if (next <= sp || (next & 3) || next > 0xDFFFFFFCu) break;
+                stack += fmt::format(" 0x{:08X}", ByteSwap(*reinterpret_cast<uint32_t*>(base + next - 8)));
+                sp = next;
+            }
+            LOGF_IMPL(Utility, "GuestFree", "ptr=0x{:08X} global=0x{:08X} slot=+{} lr=0x{:08X} stack{}",
+                ptr, global, childSlot, caller, stack);
             const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                 std::chrono::system_clock::now().time_since_epoch()).count();
-            char line[384];
+            char line[512];
             std::snprintf(line, sizeof line,
-                "{\"sessionId\":\"571f5a\",\"hypothesisId\":\"A\",\"location\":\"imports.cpp:sub_8218BE78\","
-                "\"message\":\"free of singleton\",\"data\":{\"ptr\":\"0x%08X\",\"global\":\"0x%08X\",\"lr\":\"0x%08X\"},"
-                "\"timestamp\":%lld}\n",
-                ptr, global, caller, static_cast<long long>(ms));
+                "{\"sessionId\":\"571f5a\",\"hypothesisId\":\"G\",\"location\":\"imports.cpp:sub_8218BE78\","
+                "\"message\":\"free of tracked object\",\"data\":{\"ptr\":\"0x%08X\",\"global\":\"0x%08X\","
+                "\"slot\":%u,\"lr\":\"0x%08X\",\"stack\":\"%s\"},\"timestamp\":%lld}\n",
+                ptr, global, childSlot, caller, stack.c_str(), static_cast<long long>(ms));
             AgentCrashLog(line);
         }
     }
