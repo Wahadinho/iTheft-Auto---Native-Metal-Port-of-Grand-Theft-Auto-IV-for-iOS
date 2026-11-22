@@ -6002,7 +6002,10 @@ PPC_FUNC(sub_8218BE78)
                 }
             }
         }
-        if ((global != 0 && ptr >= global && ptr < global + 800) || childSlot != 0)
+        const bool inPool = ptr >= 0xA4F34000u && ptr < 0xA4F38000u;
+        static std::atomic<int> s_poolLogs{ 0 };
+        const bool logPool = inPool && s_poolLogs.fetch_add(1) < 40;
+        if ((global != 0 && ptr >= global && ptr < global + 800) || childSlot != 0 || logPool)
         {
             std::string stack;
             uint32_t sp = ctx.r1.u32;
