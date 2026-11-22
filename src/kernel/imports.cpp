@@ -5955,22 +5955,46 @@ extern "C" void PPCUnresolvedIndirectCall(PPCContext& ctx, uint8_t* base, uint32
     // either a missed function boundary (target looks like code) or a corrupt object/vtable.
     const uint32_t r3 = ctx.r3.u32;
     // #region agent log
-    // sub_828DBFD0 finishes by calling the object at this+148. After a mission death that
-    // pointer is null, so the load reads the zero page and the slot at +12 is 0x10000.
-    // The caller ignores the return value.
-    if (r3 == 0 && uint32_t(ctx.lr) == 0x828DC348)
+    // A virtual call on a null object reads the zero page and jumps at whatever word sits at
+    // the slot offset (the death-loading crash was slot +12, target 0x10000). Remember each
+    // call site and continue, so one session reports every site instead of dying on the first.
+    if (r3 == 0 && target < PPC_CODE_BASE)
     {
-        static std::atomic<int> s_logs{ 0 };
-        if (s_logs.fetch_add(1) < 20)
+        const uint32_t lr = uint32_t(ctx.lr);
+        static std::mutex s_mu;
+        static uint32_t s_seen[64];
+        static int s_count = 0;
+        bool fresh = false;
         {
-            LOGF_IMPL(Utility, "PPCUnresolvedIndirectCall", "skip null callback lr=0x828DC348");
+            std::lock_guard<std::mutex> lock(s_mu);
+            fresh = true;
+            for (int i = 0; i < s_count; i++)
+                if (s_seen[i] == lr) { fresh = false; break; }
+            if (fresh && s_count < 64)
+                s_seen[s_count++] = lr;
+        }
+        if (fresh)
+        {
+            std::string stack;
+            uint32_t sp = ctx.r1.u32;
+            for (int i = 0; i < 4; i++)
+            {
+                if ((sp & 3) || sp < 0x10000 || sp > 0xDFFFFFFCu) break;
+                const uint32_t next = ByteSwap(*reinterpret_cast<uint32_t*>(base + sp));
+                if (next <= sp || (next & 3) || next > 0xDFFFFFFCu) break;
+                stack += fmt::format(" 0x{:08X}", ByteSwap(*reinterpret_cast<uint32_t*>(base + next - 8)));
+                sp = next;
+            }
+            LOGF_IMPL(Utility, "PPCUnresolvedIndirectCall", "skip null call lr=0x{:08X} target=0x{:08X} stack{}",
+                lr, target, stack);
             const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                 std::chrono::system_clock::now().time_since_epoch()).count();
-            char line[256];
+            char line[384];
             std::snprintf(line, sizeof line,
                 "{\"sessionId\":\"571f5a\",\"hypothesisId\":\"L\",\"location\":\"imports.cpp:PPCUnresolvedIndirectCall\","
-                "\"message\":\"skipped null callback after mission death\",\"timestamp\":%lld}\n",
-                static_cast<long long>(ms));
+                "\"message\":\"skipped null virtual call\",\"data\":{\"lr\":\"0x%08X\",\"target\":\"0x%08X\","
+                "\"stack\":\"%s\"},\"timestamp\":%lld}\n",
+                lr, target, stack.c_str(), static_cast<long long>(ms));
             AgentCrashLog(line);
         }
         return;
