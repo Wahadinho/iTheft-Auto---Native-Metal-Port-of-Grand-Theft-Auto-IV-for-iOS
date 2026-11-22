@@ -1,7 +1,4 @@
 #include "stdafx.h"
-#include <atomic>
-#include <cstdio>
-#include <cstdlib>
 #include <kernel/function.h>
 #include <kernel/memory.h>
 #include <kernel/xdm.h>
@@ -61,44 +58,13 @@ GUEST_FUNCTION_HOOK(sub_826DF680, memcpy);
 // GUEST_FUNCTION_HOOK(sub_826DFAA0, memcpy);
 GUEST_FUNCTION_HOOK(sub_826DE940, memmove);
 // #region agent log
+extern void AgentNoteMemset(uint32_t guest, uint32_t size, uint32_t lr);
 static void GuestMemset(void* dest, int value, size_t size)
 {
-    if (dest != nullptr && (value & 0xFF) == 0xDD && g_memory.IsInMemoryRange(dest))
+    if (dest != nullptr && (value & 0xFF) == 0xDD && size > 0 && g_memory.IsInMemoryRange(dest))
     {
-        const uint32_t guest = g_memory.MapVirtual(dest);
-        const uint64_t end = uint64_t(guest) + size;
-        if (end > 0xA4F35000ull && guest < 0xA4F35800u)
-        {
-            static std::atomic<int> s_logs{ 0 };
-            if (s_logs.fetch_add(1) < 20)
-            {
-                const uint32_t lr = g_ppcContext ? uint32_t(g_ppcContext->lr) : 0;
-                LOGF_IMPL(Utility, "GuestMemset", "0xDD at 0x{:08X} size 0x{:X} lr=0x{:08X}", guest, size, lr);
-                const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-                    std::chrono::system_clock::now().time_since_epoch()).count();
-                char line[384];
-                std::snprintf(line, sizeof line,
-                    "{\"sessionId\":\"571f5a\",\"hypothesisId\":\"I\",\"location\":\"misc_impl.cpp:GuestMemset\","
-                    "\"message\":\"freed-fill overlaps child pool\",\"data\":{\"guest\":\"0x%08X\",\"size\":\"0x%llX\","
-                    "\"lr\":\"0x%08X\"},\"timestamp\":%lld}\n",
-                    guest, static_cast<unsigned long long>(size), lr, static_cast<long long>(ms));
-                if (FILE* f = std::fopen(".cursor/debug-571f5a.log", "a"))
-                {
-                    std::fputs(line, f);
-                    std::fclose(f);
-                }
-                if (const char* home = std::getenv("HOME"))
-                {
-                    char path[512];
-                    std::snprintf(path, sizeof path, "%s/.local/share/reliberty/debug/crash-571f5a.ndjson", home);
-                    if (FILE* f = std::fopen(path, "a"))
-                    {
-                        std::fputs(line, f);
-                        std::fclose(f);
-                    }
-                }
-            }
-        }
+        const uint32_t lr = g_ppcContext ? uint32_t(g_ppcContext->lr) : 0;
+        AgentNoteMemset(g_memory.MapVirtual(dest), size > 0xFFFFFFFFu ? 0xFFFFFFFFu : uint32_t(size), lr);
     }
     memset(dest, value, size);
 }

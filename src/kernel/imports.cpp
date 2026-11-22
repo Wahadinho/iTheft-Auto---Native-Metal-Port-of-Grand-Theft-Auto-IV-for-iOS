@@ -2,6 +2,8 @@
 #include <kernel/io/rpf_overlay.h>
 #include <cstdint>
 #include <cstdio>
+#include <mutex>
+#include <unordered_map>
 #include <unordered_set>
 #include <thread>
 #include <atomic>
@@ -5893,6 +5895,39 @@ GUEST_FUNCTION_HOOK(__imp__NetDll_XNetGetConnectStatus, NetDll_XNetGetConnectSta
 GUEST_FUNCTION_HOOK(__imp__NetDll_XNetUnregisterInAddr, NetDll_XNetUnregisterInAddr);
 
 // #region agent log
+// Frees in the small-object pool the aborts keep landing in. Keyed by address so a free
+// hours earlier is still there when the pointer is used. Reuse drops the entry.
+static constexpr uint32_t kAgentPoolLo = 0xA4E00000u;
+static constexpr uint32_t kAgentPoolHi = 0xA5000000u;
+struct AgentPoolFree { uint32_t lr; uint32_t stack0; };
+static std::mutex g_agentPoolMu;
+static std::unordered_map<uint32_t, AgentPoolFree> g_agentPoolFrees;
+struct AgentMemFill { uint32_t guest; uint32_t size; uint32_t lr; };
+static AgentMemFill g_agentFills[16];
+static std::atomic<uint32_t> g_agentFillSeq{ 0 };
+
+static void AgentPoolFreed(uint32_t ptr, uint32_t lr, uint32_t stack0)
+{
+    if (ptr < kAgentPoolLo || ptr >= kAgentPoolHi) return;
+    std::lock_guard<std::mutex> lock(g_agentPoolMu);
+    g_agentPoolFrees[ptr] = { lr, stack0 };
+}
+
+static void AgentPoolReused(uint32_t ptr)
+{
+    if (ptr < kAgentPoolLo || ptr >= kAgentPoolHi) return;
+    std::lock_guard<std::mutex> lock(g_agentPoolMu);
+    g_agentPoolFrees.erase(ptr);
+}
+
+void AgentNoteMemset(uint32_t guest, uint32_t size, uint32_t lr)
+{
+    const uint64_t end = uint64_t(guest) + size;
+    if (end <= kAgentPoolLo || guest >= kAgentPoolHi) return;
+    const uint32_t i = g_agentFillSeq.fetch_add(1);
+    g_agentFills[i % 16] = { guest, size, lr };
+}
+
 static void AgentCrashLog(const std::string& line)
 {
     if (FILE* f = std::fopen(".cursor/debug-571f5a.log", "a"))
@@ -5960,16 +5995,54 @@ extern "C" void PPCUnresolvedIndirectCall(PPCContext& ctx, uint8_t* base, uint32
         const uint32_t child = guest32(global + 644);
         LOGF_IMPL(Utility, "PPCUnresolvedIndirectCall", "stack{} global=0x{:08X} obj=0x{:08X} at0=0x{:08X} at576=0x{:08X} child=0x{:08X}",
             stack, global, obj, at0, at576, child);
+        uint32_t freeLr = 0, freeStack = 0, childFreeLr = 0, freeAt = 0;
+        {
+            std::lock_guard<std::mutex> lock(g_agentPoolMu);
+            if (auto it = g_agentPoolFrees.find(r3); it != g_agentPoolFrees.end())
+            {
+                freeAt = r3;
+                freeLr = it->second.lr;
+                freeStack = it->second.stack0;
+            }
+            if (auto it = g_agentPoolFrees.find(child); it != g_agentPoolFrees.end())
+                childFreeLr = it->second.lr;
+            if (freeLr == 0)
+            {
+                for (const auto& entry : g_agentPoolFrees)
+                {
+                    if (entry.first < r3 && r3 - entry.first <= 0x40 && entry.first >= freeAt)
+                    {
+                        freeAt = entry.first;
+                        freeLr = entry.second.lr;
+                        freeStack = entry.second.stack0;
+                    }
+                }
+            }
+        }
+        const uint32_t fillSeq = g_agentFillSeq.load();
+        LOGF_IMPL(Utility, "PPCUnresolvedIndirectCall", "pool free of r3 at=0x{:08X} lr=0x{:08X} stack0=0x{:08X} childFree=0x{:08X} fills={}",
+            freeAt, freeLr, freeStack, childFreeLr, fillSeq);
+        std::string fills;
+        const uint32_t fillCount = fillSeq < 16 ? fillSeq : 16;
+        const uint32_t fillBase = fillSeq > 16 ? fillSeq - 16 : 0;
+        for (uint32_t n = 0; n < fillCount; n++)
+        {
+            const AgentMemFill& f = g_agentFills[(fillBase + n) % 16];
+            fills += fmt::format(" 0x{:08X}+0x{:X}@0x{:08X}", f.guest, f.size, f.lr);
+        }
+        if (!fills.empty())
+            LOGF_IMPL(Utility, "PPCUnresolvedIndirectCall", "0xDD memsets{}", fills);
         const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::system_clock::now().time_since_epoch()).count();
         char line[768];
         std::snprintf(line, sizeof line,
-            "{\"sessionId\":\"571f5a\",\"hypothesisId\":\"A\",\"location\":\"imports.cpp:PPCUnresolvedIndirectCall\","
+            "{\"sessionId\":\"571f5a\",\"hypothesisId\":\"H\",\"location\":\"imports.cpp:PPCUnresolvedIndirectCall\","
             "\"message\":\"indirect call through freed vtable\",\"data\":{\"target\":\"0x%08X\",\"lr\":\"0x%08X\","
             "\"r3\":\"0x%08X\",\"r4\":\"0x%08X\",\"vtable\":\"0x%08X\",\"global\":\"0x%08X\",\"obj\":\"0x%08X\","
-            "\"at0\":\"0x%08X\",\"at576\":\"0x%08X\",\"child\":\"0x%08X\",\"stack\":\"%s\"},\"timestamp\":%lld}\n",
-            target, uint32_t(ctx.lr), r3, ctx.r4.u32, vtable, global, obj, at0, at576, child, stack.c_str(),
-            static_cast<long long>(ms));
+            "\"at0\":\"0x%08X\",\"at576\":\"0x%08X\",\"child\":\"0x%08X\",\"freeAt\":\"0x%08X\","
+            "\"freeLr\":\"0x%08X\",\"childFreeLr\":\"0x%08X\",\"fills\":%u,\"stack\":\"%s\"},\"timestamp\":%lld}\n",
+            target, uint32_t(ctx.lr), r3, ctx.r4.u32, vtable, global, obj, at0, at576, child,
+            freeAt, freeLr, childFreeLr, fillSeq, stack.c_str(), static_cast<long long>(ms));
         AgentCrashLog(line);
     }
     // #endregion
@@ -6002,10 +6075,19 @@ PPC_FUNC(sub_8218BE78)
                 }
             }
         }
-        const bool inPool = ptr >= 0xA4F34000u && ptr < 0xA4F38000u;
-        static std::atomic<int> s_poolLogs{ 0 };
-        const bool logPool = inPool && s_poolLogs.fetch_add(1) < 40;
-        if ((global != 0 && ptr >= global && ptr < global + 800) || childSlot != 0 || logPool)
+        if (ptr >= kAgentPoolLo && ptr < kAgentPoolHi)
+        {
+            uint32_t stack0 = 0;
+            const uint32_t sp = ctx.r1.u32;
+            if (!(sp & 3) && sp >= 0x10000 && sp <= 0xDFFFFFFCu)
+            {
+                const uint32_t next = ByteSwap(*reinterpret_cast<uint32_t*>(base + sp));
+                if (next > sp && !(next & 3) && next <= 0xDFFFFFFCu)
+                    stack0 = ByteSwap(*reinterpret_cast<uint32_t*>(base + next - 8));
+            }
+            AgentPoolFreed(ptr, caller, stack0);
+        }
+        if ((global != 0 && ptr >= global && ptr < global + 800) || childSlot != 0)
         {
             std::string stack;
             uint32_t sp = ctx.r1.u32;
@@ -6046,6 +6128,9 @@ PPC_FUNC(sub_8218BE28)
     const uint32_t callerLr = uint32_t(ctx.lr);
     __imp__sub_8218BE28(ctx, base);
     const uint32_t result = ctx.r3.u32;
+    // #region agent log
+    AgentPoolReused(result);
+    // #endregion
 
     const bool inHeap = (result >= 0x20000 && result < 0x7FC00000) || result >= 0xA0000000;
     if (!inHeap && result != 0)
