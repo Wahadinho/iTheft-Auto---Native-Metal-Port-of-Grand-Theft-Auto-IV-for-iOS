@@ -34,7 +34,9 @@ extern uint32_t g_executableImageBase, g_executableImageSize;
 #include "io/file_system.h"
 
 #include <cerrno>
+#include <chrono>
 #include <climits>
+#include <cstdlib>
 #include <linux/futex.h>
 #include <sys/syscall.h>
 #include <unistd.h>
@@ -5890,6 +5892,28 @@ GUEST_FUNCTION_HOOK(__imp__NetDll_XNetXnAddrToInAddr, NetDll_XNetXnAddrToInAddr)
 GUEST_FUNCTION_HOOK(__imp__NetDll_XNetGetConnectStatus, NetDll_XNetGetConnectStatus);
 GUEST_FUNCTION_HOOK(__imp__NetDll_XNetUnregisterInAddr, NetDll_XNetUnregisterInAddr);
 
+// #region agent log
+static void AgentCrashLog(const std::string& line)
+{
+    if (FILE* f = std::fopen(".cursor/debug-571f5a.log", "a"))
+    {
+        std::fputs(line.c_str(), f);
+        std::fclose(f);
+    }
+    // The crash happens in the HTPC process, which cannot see the path above.
+    if (const char* home = std::getenv("HOME"))
+    {
+        char path[512];
+        std::snprintf(path, sizeof path, "%s/.local/share/reliberty/debug/crash-571f5a.ndjson", home);
+        if (FILE* f = std::fopen(path, "a"))
+        {
+            std::fputs(line.c_str(), f);
+            std::fclose(f);
+        }
+    }
+}
+// #endregion
+
 extern "C" void PPCUnresolvedIndirectCall(PPCContext& ctx, uint8_t* base, uint32_t target)
 {
     // Diagnostics for a call/jump through a pointer to an address with no recompiled function:
@@ -5912,8 +5936,73 @@ extern "C" void PPCUnresolvedIndirectCall(PPCContext& ctx, uint8_t* base, uint32
 
     LOGF_IMPL(Utility, "PPCUnresolvedIndirectCall", "target=0x{:08X} lr=0x{:08X} r3=0x{:08X} r4=0x{:08X} vtable=0x{:08X}{}",
         target, uint32_t(ctx.lr), r3, ctx.r4.u32, vtable, entries);
+
+    // #region agent log
+    {
+        auto guest32 = [&](uint32_t addr) -> uint32_t {
+            if (addr < 0x10000 || addr > 0xDFFFFFFCu) return 0;
+            return ByteSwap(*reinterpret_cast<uint32_t*>(base + addr));
+        };
+        std::string stack;
+        uint32_t sp = ctx.r1.u32;
+        for (int i = 0; i < 6; i++)
+        {
+            if ((sp & 3) || sp < 0x10000 || sp > 0xDFFFFFFCu) break;
+            const uint32_t next = guest32(sp);
+            if (next <= sp || (next & 3) || next > 0xDFFFFFFCu) break;
+            stack += fmt::format(" 0x{:08X}", guest32(next - 8));
+            sp = next;
+        }
+        const uint32_t global = guest32(0x82F9F230);
+        const uint32_t obj = r3 - 576;
+        const uint32_t at0 = guest32(obj);
+        const uint32_t at576 = guest32(obj + 576);
+        LOGF_IMPL(Utility, "PPCUnresolvedIndirectCall", "stack{} global=0x{:08X} obj=0x{:08X} at0=0x{:08X} at576=0x{:08X}",
+            stack, global, obj, at0, at576);
+        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
+        char line[768];
+        std::snprintf(line, sizeof line,
+            "{\"sessionId\":\"571f5a\",\"hypothesisId\":\"A\",\"location\":\"imports.cpp:PPCUnresolvedIndirectCall\","
+            "\"message\":\"indirect call through freed vtable\",\"data\":{\"target\":\"0x%08X\",\"lr\":\"0x%08X\","
+            "\"r3\":\"0x%08X\",\"r4\":\"0x%08X\",\"vtable\":\"0x%08X\",\"global\":\"0x%08X\",\"obj\":\"0x%08X\","
+            "\"at0\":\"0x%08X\",\"at576\":\"0x%08X\",\"stack\":\"%s\"},\"timestamp\":%lld}\n",
+            target, uint32_t(ctx.lr), r3, ctx.r4.u32, vtable, global, obj, at0, at576, stack.c_str(),
+            static_cast<long long>(ms));
+        AgentCrashLog(line);
+    }
+    // #endregion
     std::fflush(stdout);
     std::abort();
+}
+
+// operator delete. The crash in sub_827504B8 reads a vtable of 0xDDDDDDDD from the singleton
+// allocated at global 0x82F9F230 (800 bytes, embedded object at +576). Log a free of that block.
+PPC_FUNC_IMPL(__imp__sub_8218BE78);
+PPC_FUNC(sub_8218BE78)
+{
+    // #region agent log
+    const uint32_t ptr = ctx.r3.u32;
+    const uint32_t caller = uint32_t(ctx.lr);
+    if (ptr >= 0x10000 && ptr < 0xE0000000u)
+    {
+        const uint32_t global = ByteSwap(*reinterpret_cast<uint32_t*>(base + 0x82F9F230));
+        if (global != 0 && ptr >= global && ptr < global + 800)
+        {
+            LOGF_IMPL(Utility, "GuestFree", "singleton free ptr=0x{:08X} global=0x{:08X} lr=0x{:08X}", ptr, global, caller);
+            const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::system_clock::now().time_since_epoch()).count();
+            char line[384];
+            std::snprintf(line, sizeof line,
+                "{\"sessionId\":\"571f5a\",\"hypothesisId\":\"A\",\"location\":\"imports.cpp:sub_8218BE78\","
+                "\"message\":\"free of singleton\",\"data\":{\"ptr\":\"0x%08X\",\"global\":\"0x%08X\",\"lr\":\"0x%08X\"},"
+                "\"timestamp\":%lld}\n",
+                ptr, global, caller, static_cast<long long>(ms));
+            AgentCrashLog(line);
+        }
+    }
+    // #endregion
+    __imp__sub_8218BE78(ctx, base);
 }
 
 // Diagnostics: RAGE's per-thread allocator entry (operator new). TLS+1676 holds the current
