@@ -976,3 +976,21 @@ sets `SDL_STATIC`/`SDL_SHARED`). Things that behave differently from SDL2:
   of the scene (outdoors, daylight); the guest's selects are now clamped to 4.
 - **Tools added for this:** live `time_scale` (slow motion without a time jump) to hold the sun
   still, `shadow_half_pixel` (host | guest | mirror) for A/B, and scratch `emu_sun.py`.
+
+## Draw distance: CPU frame time (2026-11-22)
+
+Raised prop draw distance, standing still outdoors at native 4K. The frame is ~20.5 ms
+(~49 fps) while the GPU finishes in ~13.1 ms; present does not wait on the render thread
+(0.2 ms) or the GPU fence. The command processor sits on a full core and the render thread
+is often waiting on it. One frame is ~9000 translated draws, ~10500 tiled replays skipped
+(dedup fallbacks stay 0), ~15000 shader loads and ~3 MB of vertex-buffer hashing.
+
+Two costs that grew with the draw count, both on the command processor:
+
+- Every `IM_LOAD` hashed the whole microcode even when the address was already matched
+  (the hash was only printed for the first few misses).
+- `GetTexture` ran the full lookup for all 20 slots of every draw. The fetch words of a
+  slot rarely change inside a frame, and a texture's contents are already rechecked only
+  once per frame. The slot now remembers that lookup until the frame changes or a resolve
+  replaces what an address fetches as (`g_resolveEpoch`). Traced frames and captures skip
+  the memo.

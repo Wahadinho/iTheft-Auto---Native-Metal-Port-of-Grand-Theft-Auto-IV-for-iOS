@@ -109,6 +109,7 @@ namespace XenosBridge
     // EDRAM aliasing bookkeeping (see ResolveDepthAliasing): order of writes to host surfaces.
     // RELIBERTY_XENOS_TRACE_FRAMES=<first>-<last>: log EDRAM aliasing, clear and restore events.
     static bool TraceFrame();
+    static bool g_traceThisFrame = false; // one frame, set from the live `trace` file
     static uint64_t g_writeSerial = 0;
     static std::unordered_map<GuestSurface*, uint64_t> g_surfaceWrites;
     static std::atomic<uint32_t> g_colorToDepthConversions{ 0 };
@@ -759,6 +760,10 @@ namespace XenosBridge
     static std::unordered_map<uint64_t, CachedTexture> g_textureCache;
     static uint64_t g_texturesEvicted = 0;
     static std::unordered_map<uint32_t, GuestTexture*> g_resolveByAddress;
+    // Bumped when a resolve replaces what an address fetches as. The per-slot fetch memo in
+    // GetTexture misses until then: the same fetch words mean the same texture for the rest of
+    // the frame (content is rechecked once per frame, which the first miss of the frame still does).
+    static uint32_t g_resolveEpoch = 0;
     static uint32_t g_frameIndex = 0;
     static const char* g_lastFinalPass = "none"; // the last tone mapping pass drawn (debug screenshots)
 
@@ -1558,7 +1563,7 @@ namespace XenosBridge
             checkedSize != 0 ? zeros * 100 / checkedSize : 0, by, slot, mipLevels > 1 ? mipAddress : 0);
     }
 
-    static GuestTexture* GetTexture(uint32_t slot)
+    static GuestTexture* GetTextureUncached(uint32_t slot)
     {
         uint32_t fetch[6];
         for (uint32_t i = 0; i < 6; i++)
@@ -1878,6 +1883,40 @@ namespace XenosBridge
             g_renderQueue.enqueue(levelCmd);
         }
         return cached.texture;
+    }
+
+    // The fetch words of one slot stay put for long runs of draws (empty slots, and a material
+    // shared by the props draw distance pulls in). Remember the lookup for this frame. A resolve
+    // can make the same words fetch a new texture, so the memo also carries g_resolveEpoch.
+    struct TextureSlotMemo
+    {
+        uint32_t fetch[6]{};
+        GuestTexture* texture = nullptr;
+        uint32_t frame = ~0u;
+        uint32_t epoch = ~0u;
+    };
+    static TextureSlotMemo g_textureSlotMemo[20]{};
+
+    static GuestTexture* GetTexture(uint32_t slot)
+    {
+        uint32_t fetch[6];
+        for (uint32_t i = 0; i < 6; i++)
+            fetch[i] = Reg(SHADER_CONSTANT_FETCH + slot * 6 + i);
+        // Traced frames log every bind, so they take the full lookup. The range list is fixed at
+        // startup; the live `trace` file sets g_traceThisFrame for one frame.
+        static const bool s_traceRanges = Debug::Get("XENOS_TRACE_FRAMES") != nullptr;
+        auto& memo = g_textureSlotMemo[slot];
+        // A capture also asks GetTexture to keep a depth-as-color copy of the shadow map.
+        if (!g_traceThisFrame && !s_traceRanges && !g_xenosCaptureActive.load(std::memory_order_relaxed) &&
+            memo.frame == g_frameIndex && memo.epoch == g_resolveEpoch &&
+            memcmp(memo.fetch, fetch, sizeof(fetch)) == 0)
+            return memo.texture;
+        GuestTexture* texture = GetTextureUncached(slot);
+        memcpy(memo.fetch, fetch, sizeof(fetch));
+        memo.texture = texture;
+        memo.frame = g_frameIndex;
+        memo.epoch = g_resolveEpoch;
+        return texture;
     }
 
     // Texture bound to each slot as far as the renderer knows. video.cpp's BeginCommandList resets
@@ -3465,6 +3504,7 @@ namespace XenosBridge
             ++g_resolveGenerations[destBase];
             g_resolveSources[destBase] = surface;
             g_resolveByAddress[destBase] = args.texture;
+            ++g_resolveEpoch;
             std::lock_guard lock(g_debugSurfacesMutex);
             g_debugSurfaces[destBase & 0x1FFFF000] = surface;
             g_debugTextures[destBase & 0x1FFFF000] = args.texture;
@@ -3677,7 +3717,6 @@ namespace XenosBridge
         g_dirtyStates.depthBias = true;
     }
 
-    static bool g_traceThisFrame = false;
     // Tone-mapping compensation, default 1 (it was 2 while the RB_COLOR_INFO exponent bias was
     // missing and the light buffer came out twice as bright).
     // Tone-mapping compensation (Config::ExposureScale; dev builds: RELIBERTY_XENOS_EXPOSURE_SCALE
@@ -5358,6 +5397,7 @@ namespace XenosBridge
         g_resolveTextures.clear();
         g_resolveSources.clear();
         g_resolveByAddress.clear();
+        ++g_resolveEpoch;
         g_resolveGenerations.clear();
         g_resolveRegions.clear();
         g_croppedResolves.clear();
