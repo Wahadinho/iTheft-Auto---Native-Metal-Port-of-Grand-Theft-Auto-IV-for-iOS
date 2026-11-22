@@ -2020,10 +2020,10 @@ namespace XenosBridge
     // ---------------------------------------------------------------------------------------
     // Vertex buffer cache: streams live in persistent GPU buffers, keyed by address, size, stride
     // and the packed-normal (2_10_10_10) element offsets converted on upload. Streams of 16 KB and
-    // up are checked once a frame (a sparse sample, full hash every 8th frame). Smaller ones are
-    // the props draw distance adds: copying and byte-swapping each of them on every draw was the
-    // rest of the command processor's frame. They are hashed in full on every draw (a few hundred
-    // bytes) and re-uploaded only when that changes, including a rewrite later in the same frame.
+    // up are checked once a frame (a sparse sample, full hash every 8th frame). Smaller static
+    // streams (the props draw distance adds) are hashed in full once a frame and kept on the GPU.
+    // A stream rewritten on consecutive frames is dynamic data: it leaves the cache and is copied
+    // per draw again, so skinning and particles do not upload a fresh GPU buffer every frame.
     // ---------------------------------------------------------------------------------------
     static constexpr uint32_t kCachedStreamMinSize = 0x40;
 
@@ -2060,6 +2060,9 @@ namespace XenosBridge
         uint64_t sparseHash = 0;
         uint32_t checkedFrame = ~0u;
         uint32_t lastUsedFrame = 0;
+        uint32_t changeFrame = 0;
+        uint8_t consecutiveChanges = 0;
+        bool volatileBuffer = false; // rewritten every frame; draws copy it instead of re-uploading
     };
     static std::unordered_map<uint64_t, CachedVertexBuffer> g_vertexBufferCache;
     static std::atomic<uint64_t> g_vertexBufferUploadBytes{ 0 };
@@ -2107,18 +2110,54 @@ namespace XenosBridge
         g_tempBuffers[g_frame].emplace_back(reinterpret_cast<RenderBuffer*>(const_cast<void*>(cmd.xenos.args)));
     }
 
+    static void ReleaseCachedBuffer(std::unique_ptr<RenderBuffer>& buffer)
+    {
+        if (buffer == nullptr)
+            return;
+        RenderCommand cmd;
+        cmd.type = RenderCommandType::XenosReleaseBuffer;
+        cmd.xenos.args = buffer.release();
+        g_renderQueue.enqueue(cmd);
+    }
+
+    // True when this buffer changed on two consecutive frames. The GPU copy is dropped and the
+    // caller copies the draw straight into the upload ring.
+    static bool AbandonIfRewritten(CachedVertexBuffer& entry)
+    {
+        if (entry.buffer == nullptr)
+            return false;
+        if (entry.changeFrame != g_frameIndex)
+        {
+            entry.consecutiveChanges = (entry.changeFrame + 1 == g_frameIndex)
+                ? uint8_t(std::min<int>(entry.consecutiveChanges + 1, 255))
+                : 1;
+            entry.changeFrame = g_frameIndex;
+        }
+        if (entry.consecutiveChanges < 2)
+            return false;
+        ReleaseCachedBuffer(entry.buffer);
+        entry.volatileBuffer = true;
+        entry.contentHash = 0;
+        entry.checkedFrame = ~0u;
+        return true;
+    }
+
     static RenderBuffer* GetCachedVertexBuffer(uint32_t address, uint32_t size, uint32_t stride, const uint32_t* dec3nOffsets, uint32_t dec3nCount)
     {
         uint32_t keyWords[4 + 16] = { address, size, stride, dec3nCount };
         for (uint32_t k = 0; k < dec3nCount && k < 16; k++)
             keyWords[4 + k] = dec3nOffsets[k];
+        if (g_vertexBufferCache.bucket_count() < 65536)
+            g_vertexBufferCache.reserve(65536);
         auto& entry = g_vertexBufferCache[XXH3_64bits(keyWords, (4 + std::min<uint32_t>(dec3nCount, 16)) * sizeof(uint32_t))];
         entry.lastUsedFrame = g_frameIndex;
-        // The sparse sample reads 4 KB spread over the buffer. Below that, hash the whole stream
-        // on every draw: the once-a-frame shortcut would keep a particle or UI rewrite stale.
+        if (entry.volatileBuffer)
+            return nullptr;
+        // The sparse sample reads 4 KB spread over the buffer. Below that the whole stream is
+        // hashed, once a frame once the contents have matched.
         constexpr size_t kSampleSize = 64, kSamples = 64;
         const bool small = size < kSampleSize * kSamples;
-        if (!small && entry.buffer != nullptr && entry.checkedFrame == g_frameIndex)
+        if (entry.buffer != nullptr && entry.checkedFrame == g_frameIndex)
             return entry.buffer.get();
 
         const uint8_t* source = g_memory.base + GpuCP::GpuToGuest(address);
@@ -2143,7 +2182,13 @@ namespace XenosBridge
         ++g_vertexBufferChecks;
         g_vertexBufferCheckBytes += size;
         if (entry.buffer != nullptr && entry.contentHash == hash)
+        {
+            entry.checkedFrame = g_frameIndex;
+            entry.consecutiveChanges = 0;
             return entry.buffer.get();
+        }
+        if (small && AbandonIfRewritten(entry))
+            return nullptr;
 
         if (entry.buffer == nullptr)
             entry.buffer = ::g_device->createBuffer(RenderBufferDesc::VertexBuffer(size, GetBufferHeapType(), RenderBufferFlag::INDEX));
@@ -2158,6 +2203,8 @@ namespace XenosBridge
         cmd.type = RenderCommandType::XenosUploadBuffer;
         cmd.xenos.args = g_intermediaryUploadAllocator.allocate(&args, sizeof(args));
         g_renderQueue.enqueue(cmd);
+        if (small)
+            entry.checkedFrame = g_frameIndex;
         return entry.buffer.get();
     }
 
@@ -2197,9 +2244,11 @@ namespace XenosBridge
         const uint32_t keyWords[5] = { address, size, endian, index32 ? 1u : 0u, 0x1DE8B0F5u };
         auto& entry = g_vertexBufferCache[XXH3_64bits(keyWords, sizeof(keyWords))];
         entry.lastUsedFrame = g_frameIndex;
+        if (entry.volatileBuffer)
+            return nullptr;
         constexpr size_t kSampleSize = 64, kSamples = 32;
         const bool small = size < kSampleSize * kSamples;
-        if (!small && entry.buffer != nullptr && entry.checkedFrame == g_frameIndex)
+        if (entry.buffer != nullptr && entry.checkedFrame == g_frameIndex)
             return entry.buffer.get();
 
         const uint8_t* source = g_memory.base + GpuCP::GpuToGuest(address);
@@ -2219,11 +2268,19 @@ namespace XenosBridge
         }
         const uint64_t hash = XXH3_64bits(source, size);
         if (entry.buffer != nullptr && entry.contentHash == hash)
+        {
+            entry.checkedFrame = g_frameIndex;
+            entry.consecutiveChanges = 0;
             return entry.buffer.get();
+        }
+        if (small && AbandonIfRewritten(entry))
+            return nullptr;
 
         if (entry.buffer == nullptr)
             entry.buffer = ::g_device->createBuffer(RenderBufferDesc::VertexBuffer(size, GetBufferHeapType(), RenderBufferFlag::INDEX));
         entry.contentHash = hash;
+        if (small)
+            entry.checkedFrame = g_frameIndex;
         void* data = g_intermediaryUploadAllocator.allocate(size);
         CopyIndices(data, source, count, endian, index32);
         ++g_indexBufferUploads;
@@ -2236,26 +2293,49 @@ namespace XenosBridge
         return entry.buffer.get();
     }
 
-    // Called at each swap: release buffers not used for a while (ring buffer chunks etc.).
+    // Called at each swap. Expiry used to run every 120 frames and destroy every stale buffer in
+    // that one present: after a drive that was thousands of Vulkan buffers and a long frame, and
+    // the same wave kept landing once the player stopped. A few hundred entries are visited each
+    // frame and only a handful are destroyed, so the cost stays spread out.
     static void TrimVertexBufferCache()
     {
-        if ((g_frameIndex % 120) != 0)
+        constexpr uint32_t kScan = 400;
+        constexpr uint32_t kMaxRelease = 24;
+        if (g_vertexBufferCache.empty())
             return;
-        for (auto it = g_vertexBufferCache.begin(); it != g_vertexBufferCache.end();)
+        static uint64_t s_key = 0;
+        static bool s_haveKey = false;
+        auto it = s_haveKey ? g_vertexBufferCache.find(s_key) : g_vertexBufferCache.end();
+        if (it == g_vertexBufferCache.end())
+            it = g_vertexBufferCache.begin();
+        uint32_t released = 0;
+        for (uint32_t n = 0; n < kScan && released < kMaxRelease; n++)
         {
-            if (g_frameIndex - it->second.lastUsedFrame > 240)
+            auto cur = it;
+            ++it;
+            const bool atEnd = it == g_vertexBufferCache.end();
+            if (g_frameIndex - cur->second.lastUsedFrame > 240)
             {
-                RenderCommand cmd;
-                cmd.type = RenderCommandType::XenosReleaseBuffer;
-                cmd.xenos.args = it->second.buffer.release();
-                g_renderQueue.enqueue(cmd);
-                it = g_vertexBufferCache.erase(it);
+                ReleaseCachedBuffer(cur->second.buffer);
+                g_vertexBufferCache.erase(cur);
+                ++released;
             }
-            else
+            if (atEnd || g_vertexBufferCache.empty())
             {
-                ++it;
+                if (g_vertexBufferCache.empty())
+                    break;
+                it = g_vertexBufferCache.begin();
             }
         }
+        if (g_vertexBufferCache.empty())
+        {
+            s_haveKey = false;
+            return;
+        }
+        if (it == g_vertexBufferCache.end())
+            it = g_vertexBufferCache.begin();
+        s_key = it->first;
+        s_haveKey = true;
     }
 
     // Half-pixel offset of the sun shadow map geometry: 0 host, 1 guest (default), 2 mirror (dev:
@@ -4750,10 +4830,13 @@ namespace XenosBridge
             args.streams[i].size = size;
             args.streams[i].stride = stride;
             static const bool s_expandIndicesEnv = Debug::Get("XENOS_EXPAND_INDICES") != nullptr;
+            RenderBuffer* cached = nullptr;
             if (size >= kCachedStreamMinSize && info.primitiveType != 8 && !s_noBufferCache && !s_expandIndicesEnv)
+                cached = GetCachedVertexBuffer(address, size, stride, dec3nOffsets, dec3nCount);
+            if (cached != nullptr)
             {
                 args.streams[i].data = nullptr;
-                args.streams[i].buffer = GetCachedVertexBuffer(address, size, stride, dec3nOffsets, dec3nCount);
+                args.streams[i].buffer = cached;
             }
             else
             {
@@ -4766,11 +4849,14 @@ namespace XenosBridge
 
         static const bool s_expandIndicesForCache = Debug::Get("XENOS_EXPAND_INDICES") != nullptr;
         static const bool s_noIndexCache = Debug::Get("XENOS_NO_INDEX_CACHE") != nullptr;
+        RenderBuffer* cachedIndex = nullptr;
         if (info.indexAddress != 0 && !s_expandIndicesForCache && !s_noIndexCache && info.primitiveType != 8 &&
             info.count * (info.index32 ? 4u : 2u) >= kCachedIndexMinSize)
+            cachedIndex = GetCachedIndexBuffer(info.indexAddress, info.count, info.indexEndian, info.index32);
+        if (cachedIndex != nullptr)
         {
             args.indexData = nullptr;
-            args.indexBuffer = GetCachedIndexBuffer(info.indexAddress, info.count, info.indexEndian, info.index32);
+            args.indexBuffer = cachedIndex;
             args.indexSize = info.index32 ? 4 : 2;
         }
         else if (info.indexAddress != 0)
@@ -5787,9 +5873,10 @@ void Video::XenosSwap()
             XenosBridge::g_depthOnlyNoPs.load(), XenosBridge::g_tileSkipped.load(), XenosBridge::g_tileFallbacks.load());
         LOGF_IMPL(Utility, "Xenos", "depth-only draws {}, indices {}, under 300 indices {}, depth-as-color updates {}",
             XenosBridge::g_depthOnlyDraws.load(), XenosBridge::g_depthOnlyIndices.load(), XenosBridge::g_depthOnlySmall.load(), XenosBridge::g_depthAsColorUpdates.load());
-        LOGF_IMPL(Utility, "Xenos", "vertex buffer cache: {} entries, {} checks ({} MB hashed), {} uploads ({} MB)",
+        LOGF_IMPL(Utility, "Xenos", "vertex buffer cache: {} entries, {} checks ({} MB hashed), {} uploads ({} MB), {} index uploads",
             XenosBridge::g_vertexBufferCache.size(), XenosBridge::g_vertexBufferChecks.load(), XenosBridge::g_vertexBufferCheckBytes.load() >> 20,
-            XenosBridge::g_vertexBufferUploads.load(), XenosBridge::g_vertexBufferUploadBytes.load() >> 20);
+            XenosBridge::g_vertexBufferUploads.load(), XenosBridge::g_vertexBufferUploadBytes.load() >> 20,
+            XenosBridge::g_indexBufferUploads.load());
         LOGF_IMPL(Utility, "Xenos", "clears {}, EDRAM color->depth {}, depth restores {}, downsample resolves {}, atlas copies {}, depth-only with stand-in PS {}, skipped: internal shaders {} (only VS internal {}, only PS internal {}), unknown shaders {}, vertex layout {}, streams {}, rect lists {}",
             XenosBridge::g_emulatedClears.load(), XenosBridge::g_colorToDepthConversions.load(), XenosBridge::g_depthRestores.load(), XenosBridge::g_downsampleResolves.load(), XenosBridge::g_atlasCopies.load(), XenosBridge::g_nullPixelShaderDraws.load(), XenosBridge::g_skipInternal.load(), XenosBridge::g_skipInternalVsOnly.load(), XenosBridge::g_skipInternalPsOnly.load(),
             XenosBridge::g_skipNoShader.load(), XenosBridge::g_skipLayout.load(),

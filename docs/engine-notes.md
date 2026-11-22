@@ -999,6 +999,13 @@ That build (still the same spot's kind of view, ~8200 draws) went from ~20.5 ms 
 The GPU was at ~11.5 ms, so the frame still missed 16.7 ms and a 60 Hz display repeats
 frames. The command processor was still full, inside `Draw`. Streams under 16 KB and index
 buffers under 4 KB were copied and byte-swapped on every draw: that is the litter and props
-draw distance adds. Both caches now keep anything from 64 / 32 bytes up. Buffers too small
-for the sparse sample (4 KB vertices, 2 KB indices) are hashed in full on every draw, so a
-rewrite later in the frame is still uploaded.
+draw distance adds.
+
+Caching every one of those streams (8ddf955) held the average at the 60 Hz cap but put long
+frames on the graph, including while standing still, and they grew after driving. The cache
+sat around 30,000 Vulkan buffers. About 180 of them changed every frame (skinning, particles)
+and were re-uploaded with a pair of memory barriers, and expiry ran every two seconds and
+destroyed thousands of buffers in one present. A buffer rewritten on two consecutive frames
+now drops its GPU copy and goes back to the per-draw upload. Stable small streams stay
+cached and are hashed once a frame. Expiry visits a few hundred entries a frame and destroys
+at most a couple of dozen.
