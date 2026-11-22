@@ -2018,11 +2018,14 @@ namespace XenosBridge
     };
 
     // ---------------------------------------------------------------------------------------
-    // Vertex buffer cache: streams of at least 16 KB live in persistent GPU buffers, keyed by
-    // address, size, stride and the packed-normal (2_10_10_10) element offsets converted on upload.
-    // Content is hashed at most once per frame and re-uploaded only when it changed.
+    // Vertex buffer cache: streams live in persistent GPU buffers, keyed by address, size, stride
+    // and the packed-normal (2_10_10_10) element offsets converted on upload. Streams of 16 KB and
+    // up are checked once a frame (a sparse sample, full hash every 8th frame). Smaller ones are
+    // the props draw distance adds: copying and byte-swapping each of them on every draw was the
+    // rest of the command processor's frame. They are hashed in full on every draw (a few hundred
+    // bytes) and re-uploaded only when that changes, including a rewrite later in the same frame.
     // ---------------------------------------------------------------------------------------
-    static constexpr uint32_t kCachedStreamMinSize = 0x4000;
+    static constexpr uint32_t kCachedStreamMinSize = 0x40;
 
     // Packed 2_10_10_10 attributes (normals, tangents) rewritten in a big endian stream copy as
     // signed bytes (same size and position, so strides and offsets stay valid).
@@ -2111,28 +2114,31 @@ namespace XenosBridge
             keyWords[4 + k] = dec3nOffsets[k];
         auto& entry = g_vertexBufferCache[XXH3_64bits(keyWords, (4 + std::min<uint32_t>(dec3nCount, 16)) * sizeof(uint32_t))];
         entry.lastUsedFrame = g_frameIndex;
-        if (entry.buffer != nullptr && entry.checkedFrame == g_frameIndex)
+        // The sparse sample reads 4 KB spread over the buffer. Below that, hash the whole stream
+        // on every draw: the once-a-frame shortcut would keep a particle or UI rewrite stale.
+        constexpr size_t kSampleSize = 64, kSamples = 64;
+        const bool small = size < kSampleSize * kSamples;
+        if (!small && entry.buffer != nullptr && entry.checkedFrame == g_frameIndex)
             return entry.buffer.get();
 
         const uint8_t* source = g_memory.base + GpuCP::GpuToGuest(address);
-        entry.checkedFrame = g_frameIndex;
         // Like textures: a sparse check every frame (catches streaming reusing the memory) and the
         // full hash every 8th frame, staggered (in-place edits such as vehicle damage show up within
         // 8 frames). Full hashing of every cached buffer was ~18 MB per frame outdoors.
         static const bool s_fullBufferHash = Debug::Get("XENOS_FULL_BUFFER_HASH") != nullptr;
-        constexpr size_t kSampleSize = 64, kSamples = 64;
-        uint64_t sparse = 0;
+        if (!small)
         {
+            entry.checkedFrame = g_frameIndex;
             uint8_t samples[kSampleSize * kSamples];
             const size_t step = (size - kSampleSize) / (kSamples - 1);
             for (size_t i = 0; i < kSamples; i++)
                 memcpy(samples + i * kSampleSize, source + i * step, kSampleSize);
-            sparse = XXH3_64bits(samples, sizeof(samples));
+            const uint64_t sparse = XXH3_64bits(samples, sizeof(samples));
+            if (entry.buffer != nullptr && !s_fullBufferHash && sparse == entry.sparseHash &&
+                ((g_frameIndex + (address >> 12)) % 8) != 0)
+                return entry.buffer.get();
+            entry.sparseHash = sparse;
         }
-        if (entry.buffer != nullptr && !s_fullBufferHash && sparse == entry.sparseHash &&
-            ((g_frameIndex + (address >> 12)) % 8) != 0)
-            return entry.buffer.get();
-        entry.sparseHash = sparse;
         const uint64_t hash = XXH3_64bits(source, size);
         ++g_vertexBufferChecks;
         g_vertexBufferCheckBytes += size;
@@ -2182,7 +2188,7 @@ namespace XenosBridge
         }
     }
 
-    static constexpr uint32_t kCachedIndexMinSize = 0x1000;
+    static constexpr uint32_t kCachedIndexMinSize = 0x20;
     static std::atomic<uint64_t> g_indexBufferUploads{ 0 };
 
     static RenderBuffer* GetCachedIndexBuffer(uint32_t address, uint32_t count, uint32_t endian, bool index32)
@@ -2191,25 +2197,26 @@ namespace XenosBridge
         const uint32_t keyWords[5] = { address, size, endian, index32 ? 1u : 0u, 0x1DE8B0F5u };
         auto& entry = g_vertexBufferCache[XXH3_64bits(keyWords, sizeof(keyWords))];
         entry.lastUsedFrame = g_frameIndex;
-        if (entry.buffer != nullptr && entry.checkedFrame == g_frameIndex)
+        constexpr size_t kSampleSize = 64, kSamples = 32;
+        const bool small = size < kSampleSize * kSamples;
+        if (!small && entry.buffer != nullptr && entry.checkedFrame == g_frameIndex)
             return entry.buffer.get();
 
         const uint8_t* source = g_memory.base + GpuCP::GpuToGuest(address);
-        entry.checkedFrame = g_frameIndex;
         static const bool s_fullBufferHash = Debug::Get("XENOS_FULL_BUFFER_HASH") != nullptr;
-        constexpr size_t kSampleSize = 64, kSamples = 32;
-        uint64_t sparse;
+        if (!small)
         {
+            entry.checkedFrame = g_frameIndex;
             uint8_t samples[kSampleSize * kSamples];
             const size_t step = (size - kSampleSize) / (kSamples - 1);
             for (size_t i = 0; i < kSamples; i++)
                 memcpy(samples + i * kSampleSize, source + i * step, kSampleSize);
-            sparse = XXH3_64bits(samples, sizeof(samples));
+            const uint64_t sparse = XXH3_64bits(samples, sizeof(samples));
+            if (entry.buffer != nullptr && !s_fullBufferHash && sparse == entry.sparseHash &&
+                ((g_frameIndex + (address >> 12)) % 8) != 0)
+                return entry.buffer.get();
+            entry.sparseHash = sparse;
         }
-        if (entry.buffer != nullptr && !s_fullBufferHash && sparse == entry.sparseHash &&
-            ((g_frameIndex + (address >> 12)) % 8) != 0)
-            return entry.buffer.get();
-        entry.sparseHash = sparse;
         const uint64_t hash = XXH3_64bits(source, size);
         if (entry.buffer != nullptr && entry.contentHash == hash)
             return entry.buffer.get();

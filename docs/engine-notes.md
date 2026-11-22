@@ -994,3 +994,11 @@ Two costs that grew with the draw count, both on the command processor:
   once per frame. The slot now remembers that lookup until the frame changes or a resolve
   replaces what an address fetches as (`g_resolveEpoch`). Traced frames and captures skip
   the memo.
+
+That build (still the same spot's kind of view, ~8200 draws) went from ~20.5 ms to ~17.6 ms.
+The GPU was at ~11.5 ms, so the frame still missed 16.7 ms and a 60 Hz display repeats
+frames. The command processor was still full, inside `Draw`. Streams under 16 KB and index
+buffers under 4 KB were copied and byte-swapped on every draw: that is the litter and props
+draw distance adds. Both caches now keep anything from 64 / 32 bytes up. Buffers too small
+for the sparse sample (4 KB vertices, 2 KB indices) are hashed in full on every draw, so a
+rewrite later in the frame is still uploaded.
