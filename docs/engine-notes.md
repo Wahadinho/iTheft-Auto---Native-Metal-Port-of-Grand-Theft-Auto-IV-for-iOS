@@ -1001,11 +1001,11 @@ frames. The command processor was still full, inside `Draw`. Streams under 16 KB
 buffers under 4 KB were copied and byte-swapped on every draw: that is the litter and props
 draw distance adds.
 
-Caching every one of those streams (8ddf955) held the average at the 60 Hz cap but put long
-frames on the graph, including while standing still, and they grew after driving. The cache
-sat around 30,000 Vulkan buffers. About 180 of them changed every frame (skinning, particles)
-and were re-uploaded with a pair of memory barriers, and expiry ran every two seconds and
-destroyed thousands of buffers in one present. A buffer rewritten on two consecutive frames
-now drops its GPU copy and goes back to the per-draw upload. Stable small streams stay
-cached and are hashed once a frame. Expiry visits a few hundred entries a frame and destroys
-at most a couple of dozen.
+Caching every stream from 64 bytes up (8ddf955) held the logged average on the 60 Hz cap
+and put long frames on the graph. The cache sat around 30,000 Vulkan buffers, about 180 of
+them rewritten and re-uploaded every frame. Slowing expiry (a7e83be) let streamed vertex
+windows, each its own key, run away: after a few minutes the map held 2.3 million entries,
+with hitches of 40–240 ms and stretches where the frame sat around 33 ms. The first minute
+of that build, before the map blew up, was actually inside the cap (p95 ~16.8 ms). A small
+stream now joins the cache only when the same bytes show up again on a later frame, so a
+window used once never becomes an entry, and the map stops admitting new keys at 32768.
