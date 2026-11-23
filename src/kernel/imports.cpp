@@ -5955,10 +5955,10 @@ extern "C" void PPCUnresolvedIndirectCall(PPCContext& ctx, uint8_t* base, uint32
     // either a missed function boundary (target looks like code) or a corrupt object/vtable.
     const uint32_t r3 = ctx.r3.u32;
     // #region agent log
-    // A virtual call on a null object reads the zero page and jumps at whatever word sits at
-    // the slot offset (the death-loading crash was slot +12, target 0x10000). Remember each
-    // call site and continue, so one session reports every site instead of dying on the first.
-    if (r3 == 0 && target < PPC_CODE_BASE)
+    // A target outside the executable is not a missed function. It is a null object (the zero
+    // page) or a first word that is not a vtable, as in sub_828E5A18 where *this was a pointer
+    // to floats and slot +12 was 0xFFC00000. Remember each site and continue.
+    if (target < PPC_CODE_BASE || target >= PPC_CODE_BASE + PPC_CODE_SIZE)
     {
         const uint32_t lr = uint32_t(ctx.lr);
         static std::mutex s_mu;
@@ -5985,16 +5985,18 @@ extern "C" void PPCUnresolvedIndirectCall(PPCContext& ctx, uint8_t* base, uint32
                 stack += fmt::format(" 0x{:08X}", ByteSwap(*reinterpret_cast<uint32_t*>(base + next - 8)));
                 sp = next;
             }
-            LOGF_IMPL(Utility, "PPCUnresolvedIndirectCall", "skip null call lr=0x{:08X} target=0x{:08X} stack{}",
-                lr, target, stack);
+            const uint32_t word0 = (r3 >= 0x10000 && r3 < 0xFFFF0000)
+                ? ByteSwap(*reinterpret_cast<uint32_t*>(base + r3)) : 0;
+            LOGF_IMPL(Utility, "PPCUnresolvedIndirectCall", "skip unresolved lr=0x{:08X} target=0x{:08X} r3=0x{:08X} word0=0x{:08X} stack{}",
+                lr, target, r3, word0, stack);
             const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                 std::chrono::system_clock::now().time_since_epoch()).count();
-            char line[384];
+            char line[512];
             std::snprintf(line, sizeof line,
-                "{\"sessionId\":\"571f5a\",\"hypothesisId\":\"L\",\"location\":\"imports.cpp:PPCUnresolvedIndirectCall\","
-                "\"message\":\"skipped null virtual call\",\"data\":{\"lr\":\"0x%08X\",\"target\":\"0x%08X\","
-                "\"stack\":\"%s\"},\"timestamp\":%lld}\n",
-                lr, target, stack.c_str(), static_cast<long long>(ms));
+                "{\"sessionId\":\"571f5a\",\"hypothesisId\":\"M\",\"location\":\"imports.cpp:PPCUnresolvedIndirectCall\","
+                "\"message\":\"skipped call outside the executable\",\"data\":{\"lr\":\"0x%08X\",\"target\":\"0x%08X\","
+                "\"r3\":\"0x%08X\",\"word0\":\"0x%08X\",\"stack\":\"%s\"},\"timestamp\":%lld}\n",
+                lr, target, r3, word0, stack.c_str(), static_cast<long long>(ms));
             AgentCrashLog(line);
         }
         return;
