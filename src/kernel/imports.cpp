@@ -6244,6 +6244,47 @@ PPC_FUNC(sub_827DA068)
     __imp__sub_827DA068(ctx, base);
 }
 
+// sub_828E29E8 scans two lists with an index it masks to 16 bits, then loops while the index is
+// below the count. A count above 65535 can never be reached, so the scan never returns. The hung
+// thread was in that loop: object 0xA44BB420, count at +64 was 0x828E0A58, index stuck at 0xA4DA.
+// A count that does not fit the index is not a list this scan can walk. Treat it as empty.
+PPC_FUNC_IMPL(__imp__sub_828E29E8);
+PPC_FUNC(sub_828E29E8)
+{
+    const uint32_t obj = ctx.r3.u32;
+    // #region agent log
+    if (obj >= 0x10000 && obj < 0xE0000000u - 68)
+    {
+        uint32_t* const at56 = reinterpret_cast<uint32_t*>(base + obj + 56);
+        uint32_t* const at64 = reinterpret_cast<uint32_t*>(base + obj + 64);
+        const uint32_t count56 = ByteSwap(*at56);
+        const uint32_t count64 = ByteSwap(*at64);
+        if (count56 > 0xFFFF || count64 > 0xFFFF)
+        {
+            if (count56 > 0xFFFF) *at56 = 0;
+            if (count64 > 0xFFFF) *at64 = 0;
+            static std::atomic<int> s_logs{ 0 };
+            if (s_logs.fetch_add(1) < 20)
+            {
+                LOGF_IMPL(Utility, "GuestList", "clamp runaway count obj=0x{:08X} at56=0x{:08X} at64=0x{:08X} lr=0x{:08X}",
+                    obj, count56, count64, uint32_t(ctx.lr));
+                const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::system_clock::now().time_since_epoch()).count();
+                char line[384];
+                std::snprintf(line, sizeof line,
+                    "{\"sessionId\":\"571f5a\",\"hypothesisId\":\"N\",\"location\":\"imports.cpp:sub_828E29E8\","
+                    "\"message\":\"clamped list count that the 16-bit scan cannot finish\","
+                    "\"data\":{\"obj\":\"0x%08X\",\"at56\":\"0x%08X\",\"at64\":\"0x%08X\",\"lr\":\"0x%08X\"},"
+                    "\"timestamp\":%lld}\n",
+                    obj, count56, count64, uint32_t(ctx.lr), static_cast<long long>(ms));
+                AgentCrashLog(line);
+            }
+        }
+    }
+    // #endregion
+    __imp__sub_828E29E8(ctx, base);
+}
+
 // D3D's GPU wait loops (fence, ring space, frames in flight) call sub_829CFED0 once per check and
 // otherwise spin. On the Xbox that is cheap; here it burns a whole core and starves the audio
 // mixer, so give the CPU away briefly on every check.
