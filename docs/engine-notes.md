@@ -976,3 +976,18 @@ sets `SDL_STATIC`/`SDL_SHARED`). Things that behave differently from SDL2:
   of the scene (outdoors, daylight); the guest's selects are now clamped to 4.
 - **Tools added for this:** live `time_scale` (slow motion without a time jump) to hold the sun
   still, `shadow_half_pixel` (host | guest | mirror) for A/B, and scratch `emu_sun.py`.
+
+## Tree crown shadows (2026-11-23)
+
+Outdoor tree shadows were missing. The solid blocks seen while chasing them were the full
+crown cards with the cutout forced off. A crown is not the tree mesh drawn into the sun map.
+The game renders `gta_trees` into an 80-wide color target, resolves a 64×64 rectangle of it,
+and later draws a camera-facing `rage_billboard_nobump` card into the shadow map with that
+texture as the mask.
+
+The card is a real 0–1 quad, and the leaf image the impostor samples is a DXT texture with
+data in it. The 80-wide pass clears depth to the far plane (0) and tests `GREATER_EQUAL`,
+but every fragment is still rejected, so the resolved card stays black and the sun map gets
+no crown. The cards are one layer of leaves. Skipping that depth test puts the crown into
+the texture; the card's own alpha test then keeps the holes. Confirmed under the trees on
+the laptop. The one-frame indoor darkening is a separate problem.
