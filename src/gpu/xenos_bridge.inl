@@ -5073,6 +5073,17 @@ namespace XenosBridge
         args.zEnable = (depthControl >> 1) & 1;
         args.zWriteEnable = (depthControl >> 2) & 1;
         args.zFunc = ConvertCompare(depthControl >> 4);
+        // Tree crown cards are drawn into an 80-wide target and tested GREATER_EQUAL against
+        // a far-plane clear of 0, but that test still rejects every fragment, so the texture
+        // the sun map samples stays black. The cards are one layer of leaves; skipping the
+        // test is what puts the crown into the shadow.
+        if ((Reg(RB_SURFACE_INFO) & 0x3FFF) == 80 && psContainer != nullptr)
+        {
+            GuestShader* treePs = GetShader(psContainer, ResourceType::PixelShader);
+            if (treePs != nullptr && treePs->shaderCacheEntry != nullptr &&
+                std::strstr(treePs->shaderCacheEntry->filename, "gta_trees") != nullptr)
+                args.zEnable = false;
+        }
         static const bool s_noDepthTest = Debug::Get("XENOS_NO_DEPTH_TEST") != nullptr;
         if (s_noDepthTest)
             args.zFunc = RenderComparisonFunction::ALWAYS;
