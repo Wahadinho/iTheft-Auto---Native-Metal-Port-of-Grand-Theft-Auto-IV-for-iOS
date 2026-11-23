@@ -977,6 +977,39 @@ sets `SDL_STATIC`/`SDL_SHARED`). Things that behave differently from SDL2:
 - **Tools added for this:** live `time_scale` (slow motion without a time jump) to hold the sun
   still, `shadow_half_pixel` (host | guest | mirror) for A/B, and scratch `emu_sun.py`.
 
+## Draw distance: CPU frame time (2026-11-22)
+
+Raised prop draw distance, standing still outdoors at native 4K. The frame is ~20.5 ms
+(~49 fps) while the GPU finishes in ~13.1 ms; present does not wait on the render thread
+(0.2 ms) or the GPU fence. The command processor sits on a full core and the render thread
+is often waiting on it. One frame is ~9000 translated draws, ~10500 tiled replays skipped
+(dedup fallbacks stay 0), ~15000 shader loads and ~3 MB of vertex-buffer hashing.
+
+Two costs that grew with the draw count, both on the command processor:
+
+- Every `IM_LOAD` hashed the whole microcode even when the address was already matched
+  (the hash was only printed for the first few misses).
+- `GetTexture` ran the full lookup for all 20 slots of every draw. The fetch words of a
+  slot rarely change inside a frame, and a texture's contents are already rechecked only
+  once per frame. The slot now remembers that lookup until the frame changes or a resolve
+  replaces what an address fetches as (`g_resolveEpoch`). Traced frames and captures skip
+  the memo.
+
+That build (still the same spot's kind of view, ~8200 draws) went from ~20.5 ms to ~17.6 ms.
+The GPU was at ~11.5 ms, so the frame still missed 16.7 ms and a 60 Hz display repeats
+frames. The command processor was still full, inside `Draw`. Streams under 16 KB and index
+buffers under 4 KB were copied and byte-swapped on every draw: that is the litter and props
+draw distance adds.
+
+Caching every stream from 64 bytes up (8ddf955) held the logged average on the 60 Hz cap
+and put long frames on the graph. The cache sat around 30,000 Vulkan buffers, about 180 of
+them rewritten and re-uploaded every frame. Slowing expiry (a7e83be) let streamed vertex
+windows, each its own key, run away: after a few minutes the map held 2.3 million entries,
+with hitches of 40–240 ms and stretches where the frame sat around 33 ms. The first minute
+of that build, before the map blew up, was actually inside the cap (p95 ~16.8 ms). A small
+stream now joins the cache only when the same bytes show up again on a later frame, so a
+window used once never becomes an entry, and the map stops admitting new keys at 32768.
+
 ## Tree crown shadows (2026-11-23)
 
 Outdoor tree shadows were missing. The solid blocks seen while chasing them were the full

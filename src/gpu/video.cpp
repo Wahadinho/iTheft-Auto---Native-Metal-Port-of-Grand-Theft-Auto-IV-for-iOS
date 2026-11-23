@@ -5,8 +5,10 @@
 
 #include <app.h>
 #include <cpu/guest_thread.h>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <decompressor.h>
 #include <kernel/function.h>
 #include <kernel/heap.h>
@@ -854,6 +856,55 @@ static void DestructTempResources()
     }
 
     g_tempResources[g_frame].clear();
+    // #region agent log
+    // Retired GPU buffers die here, two frames after release. A draw in the new frame rebinds
+    // whatever index view the previous frame left behind, so drop a view that points at one of them.
+    {
+        const RenderBuffer* dyingIndex = g_indexBufferView.buffer.ref;
+        bool dropIndex = false;
+        for (const auto& held : g_tempBuffers[g_frame])
+        {
+            const RenderBuffer* raw = held.get();
+            if (raw == nullptr)
+                continue;
+            if (raw == dyingIndex)
+                dropIndex = true;
+            for (auto& view : g_vertexBufferViews)
+            {
+                if (view.buffer.ref == raw)
+                    view.buffer = {};
+            }
+        }
+        if (dropIndex)
+        {
+            g_indexBufferView.buffer = {};
+            g_dirtyStates.indices = false;
+            LOGF_IMPL(Utility, "Video", "dropped destroyed index buffer {}", static_cast<const void*>(dyingIndex));
+            const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::system_clock::now().time_since_epoch()).count();
+            char line[256];
+            std::snprintf(line, sizeof line,
+                "{\"sessionId\":\"571f5a\",\"runId\":\"post-fix\",\"hypothesisId\":\"F\",\"location\":\"video.cpp:DestructTempResources\","
+                "\"message\":\"dropped destroyed index buffer\",\"data\":{\"buffer\":\"%p\"},\"timestamp\":%lld}\n",
+                static_cast<const void*>(dyingIndex), static_cast<long long>(ms));
+            if (FILE* f = std::fopen(".cursor/debug-571f5a.log", "a"))
+            {
+                std::fputs(line, f);
+                std::fclose(f);
+            }
+            if (const char* home = std::getenv("HOME"))
+            {
+                char path[512];
+                std::snprintf(path, sizeof path, "%s/.local/share/reliberty/debug/crash-571f5a.ndjson", home);
+                if (FILE* f = std::fopen(path, "a"))
+                {
+                    std::fputs(line, f);
+                    std::fclose(f);
+                }
+            }
+        }
+    }
+    // #endregion
     g_tempBuffers[g_frame].clear();
     g_tempFramebuffers[g_frame].clear();
     for (uint32_t descriptor : g_tempDescriptors[g_frame])

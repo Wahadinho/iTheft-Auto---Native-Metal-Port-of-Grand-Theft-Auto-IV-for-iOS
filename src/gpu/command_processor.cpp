@@ -556,13 +556,17 @@ namespace
 
                 if (microcode != nullptr && sizeDwords != 0)
                 {
-                    const uint64_t hash = XXH3_64bits(microcode, sizeDwords * 4);
+                    // The address map already decided a hit. Hashing the microcode here was only for
+                    // the miss log, and a draw-distance view reloads ~15k shaders a frame.
                     const bool hit = opcode == PM4_IM_LOAD && FindShaderContainer(addressType & 0x1FFFFFFC) != nullptr;
                     const uint32_t n = hit ? ++g_shaderLoadHits : ++g_shaderLoadMisses;
                     if (!hit && n <= 10)
+                    {
+                        const uint64_t hash = XXH3_64bits(microcode, sizeDwords * 4);
                         LOGF_IMPL(Utility, "GpuCP", "{} {} microcode not matched: addr=0x{:08X} size={} dwords hash=0x{:016X}",
                             opcode == PM4_IM_LOAD ? "IM_LOAD" : "IM_LOAD_IMMEDIATE", (addressType & 3) ? "PS" : "VS",
                             addressType & ~3u, sizeDwords, hash);
+                    }
                 }
                 break;
             }
