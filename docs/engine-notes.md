@@ -1099,8 +1099,9 @@ the 16-bit node indices (`sub_828DC5A0`, `sub_828DC650`). At 8x in the apartment
 node or manager field points at memory that was already freed by the double destroy.
 
 The new instrumentation in the same PR logs `[BoundsStore]` slot loads/destroys (resource,
-array, caller and stack), a second destroy of the same child (`destroyed twice`), a reload of a
-live slot, and `[ChainPools]` node/entry high-water marks. The guards
+array, caller and stack), a second destroy of the same child (`destroyed twice`), a child
+destroyed while its slot is still loaded, a reload of a live slot, and `[ChainPools]`
+node/entry high-water marks. The guards
 `BOUNDS_NO_SLOT_GUARD` / `BOUNDS_NO_CHILD_GUARD` keep the old behaviour; by default a repeat
 slot destroy and a repeat child destroy are skipped so the next long session can survive long
 enough to log the first one.

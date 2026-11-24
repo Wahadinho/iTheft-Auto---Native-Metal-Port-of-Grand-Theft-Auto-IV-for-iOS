@@ -48,11 +48,19 @@ namespace
     std::atomic<uint32_t> g_slotLiveReloads{ 0 };
     std::atomic<uint32_t> g_slotDuplicates{ 0 };
 
+    struct ChildRecord
+    {
+        uint32_t vtable;
+        uint32_t slot;
+    };
+
     std::mutex g_childMutex;
-    std::unordered_map<uint32_t, uint32_t> g_destroyedChildren;
+    std::unordered_map<uint32_t, ChildRecord> g_destroyedChildren;
+    std::unordered_map<uint32_t, uint32_t> g_liveChildren;
     std::atomic<uint32_t> g_childAllocations{ 0 };
     std::atomic<uint32_t> g_childDestroys{ 0 };
     std::atomic<uint32_t> g_childDuplicates{ 0 };
+    std::atomic<uint32_t> g_childDestroyedWhileLoaded{ 0 };
 
     bool SlotGuard()
     {
@@ -115,6 +123,25 @@ namespace
         element = base + slot * stride;
         return GuestReadable(element, 56);
     }
+
+    void RecordChildren(uint32_t slot, uint32_t data, uint32_t array)
+    {
+        if (!GuestReadable(data, 148) || array == 0)
+            return;
+        const uint32_t type = GuestU32(data + 4) & 0xFF;
+        uint32_t count = 1;
+        if (type == 12)
+            count = GuestU16(data + 146);
+        if (count > 4096 || !GuestReadable(array, count * 4))
+            return;
+        std::lock_guard lock(g_childMutex);
+        for (uint32_t i = 0; i < count; i++)
+        {
+            const uint32_t child = GuestU32(array + i * 4);
+            if (child != 0)
+                g_liveChildren[child] = slot;
+        }
+    }
 }
 
 extern "C" PPC_FUNC(__imp__sub_82644AE8);
@@ -154,6 +181,8 @@ PPC_FUNC(sub_82644AE8)
         const uint32_t count = ++g_slotLoads;
         if ((count & (count - 1)) == 0)
             LOGF_IMPL(Utility, "BoundsStore", "slot {} load {} ({} slots tracked)", slot, count, g_slots.size());
+        if (state.alive)
+            RecordChildren(slot, state.data, state.array);
         if (state.alive && GuestReadable(state.data, 148))
         {
             const uint32_t type = GuestU32(state.data + 4) & 0xFF;
@@ -239,7 +268,7 @@ PPC_FUNC(sub_82643D58)
 {
     const uint32_t address = ctx.r3.u32;
     bool repeated = false;
-    uint32_t vtable = 0, type = 0, index = 0, child = 0;
+    uint32_t vtable = 0, type = 0, index = 0, child = 0, slot = 0xFFFFFFFF;
 
     if (GuestReadable(address, 16))
     {
@@ -249,21 +278,41 @@ PPC_FUNC(sub_82643D58)
         child = GuestU32(address + 12);
 
         std::lock_guard lock(g_childMutex);
+        auto live = g_liveChildren.find(address);
+        if (live != g_liveChildren.end())
+        {
+            slot = live->second;
+            g_liveChildren.erase(live);
+        }
         auto it = g_destroyedChildren.find(address);
         if (it != g_destroyedChildren.end())
         {
             repeated = true;
+            slot = it->second.slot;
             const uint32_t count = ++g_childDuplicates;
             if (count <= 20 || (count & (count - 1)) == 0)
-                LOGF_IMPL(Utility, "BoundsStore", "bound 0x{:08X} destroyed twice: vtable 0x{:08X} index {} child 0x{:08X} t={} lr 0x{:08X}{} ({} so far)",
-                    address, vtable, index, child, ThreadId(), uint32_t(ctx.lr), GuestStack(ctx), count);
+                LOGF_IMPL(Utility, "BoundsStore", "bound 0x{:08X} destroyed twice: slot {} vtable 0x{:08X} index {} child 0x{:08X} t={} lr 0x{:08X}{} ({} so far)",
+                    address, slot, vtable, index, child, ThreadId(), uint32_t(ctx.lr), GuestStack(ctx), count);
         }
         else
         {
-            g_destroyedChildren.emplace(address, vtable);
+            g_destroyedChildren.emplace(address, ChildRecord{ vtable, slot });
             const uint32_t count = ++g_childDestroys;
             if ((count & (count - 1)) == 0)
-                LOGF_IMPL(Utility, "BoundsStore", "bound destroy {} (0x{:08X} vtable 0x{:08X} type {})", count, address, vtable, type);
+                LOGF_IMPL(Utility, "BoundsStore", "bound destroy {} (0x{:08X} slot {} vtable 0x{:08X})", count, address, slot, vtable);
+        }
+    }
+
+    if (slot != 0xFFFFFFFF)
+    {
+        std::lock_guard lock(g_slotMutex);
+        auto state = g_slots.find(slot);
+        if (state != g_slots.end() && state->second.alive)
+        {
+            const uint32_t count = ++g_childDestroyedWhileLoaded;
+            if (count <= 20 || (count & (count - 1)) == 0)
+                LOGF_IMPL(Utility, "BoundsStore", "bound 0x{:08X} destroyed while slot {} is still loaded (t={} lr 0x{:08X}{})",
+                    address, slot, ThreadId(), uint32_t(ctx.lr), GuestStack(ctx));
         }
     }
 
