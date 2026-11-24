@@ -68,8 +68,12 @@ apply_patch() {
 }
 apply_patch tools/XenonRecomp XenonRecomp.patch
 apply_patch tools/XenosRecomp XenosRecomp.patch
-apply_patch thirdparty/plume plume.patch
-apply_patch thirdparty/imgui imgui.patch
+if [ "${RELIBERTY_SHARED_THIRDPARTY:-0}" = 1 ]; then
+    echo "Shared thirdparty: assuming the plume/imgui patches are already applied there"
+else
+    apply_patch thirdparty/plume plume.patch
+    apply_patch thirdparty/imgui imgui.patch
+fi
 
 # ---------------------------------------------------------------------------
 # Stage 1: native code-generation tools.
