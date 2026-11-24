@@ -1050,3 +1050,57 @@ The patch now unlinks `model == -1` nodes before `sub_824E1F48` runs (switch
 repeated index or unreadable node with `chain stop ...` (switch `DRAWDIST_NO_CHAIN_GUARD`).
 The chain stop is a stopgap; the root is the stale entry, so the removed-entity path in the
 chain needs the same unlink/clear treatment if the logs show the guard firing.
+
+### Follow-up: the removed-entity chain is not the fall pit (2026-11-24)
+
+The diagnostic build (PR #22) was installed and played at 8x. The capture taken 29 minutes into
+that session (`20261124-022447`) contains **no** `removed`/`unlinked` lines: the removed-entity
+skip never fired before the fall at 03:03, so the 262144 counter from the first report belonged
+to a different (building-scaled) session and is not part of this path. The user's new observation
+fits a session-accumulation bug: the fall starts after 1-2 h and a game restart clears it, while
+loading a save in the same process does not.
+
+The 03:03 append-only crash log has the same shape as issue #20, now with a named class:
+
+- two skipped frees at `lr=0x827DAA60`, stack `0x827D8BEC 0x8279A3FC 0x82643DD0 0x82643FA0`,
+  `self=6`, `size=0xCDCDCDCD`, pointers `0xA4397050` and `0xA4397110` (0xC0 apart);
+- `sub_82643DD0` is the virtual self-delete in `sub_82643D58`, reached from the bounds loop in
+  `sub_82643F20`; `0x8279A3FC` is the deleting destructor that reaches `operator delete`;
+- `sub_82643D58` destroys one 0xC0-byte child bound (vtable `0x82023104`) of one BoundsStore
+  slot; `0x82643FA0` is the loop after it, so the same children were destroyed twice;
+- the same minutes have `sub_828DBFD0` calling through `[manager+148]` with `r3=0x5CF82CE0`
+  (target `0xCDCDCDCD`) and `sub_828E5A18` calling a data word as a function on the manager at
+  `0xA44BB420`. The streaming manager memory is already corrupt, not just a chain index.
+
+The BoundsStore pool is at `0x8302D63C`: 500 slots of 64 bytes, created with the name
+`BoundsStore` in `sub_82644EE0(500, 64)`. A slot is `{resource, ..., child array}` with the
+resource at +0 and the array at +48; the bounds module is `0x82A3D6FC` (id 7 in this build).
+`sub_82644AE8` stores a loaded composite bound in slot+0 and calls `sub_826443E0`, which
+allocates the child pointer array for slot+48 and builds one 0xC0 child per composite child with
+`sub_82644278`. `sub_82643F20` destroys those children (`sub_82643D58`) and frees the array;
+`sub_826441D0` then releases the resource and clears slot+0. **The array pointer at +48 is not
+cleared**: a second destroy of the same slot still sees the old array, and it reads the child
+count from the resource anyway. The user's log shows exactly such already-freed children being
+destroyed again, which matches the crash: the second pass unregisters/frees stale bounds, the
+streaming manager's lists and vtable get written through freed memory, and the missing collision
+of the same bounds is the fall pit.
+
+`sub_82643F20` has no lock. The suspect is a second unload of a slot that is still marked in use
+(streaming runs unloads from more than one path: `sub_825BDC10` and `sub_82644800`, the latter
+from the remove-all walk `sub_82645170`), or a reload of a slot while its old array is still
+alive. A reload is visible: `sub_82644AE8` overwrites slot+0 without destroying a previous
+resource, and `sub_826443E0` overwrites slot+48 without freeing the old array or its children.
+
+The chain manager that spins is at `0x8312F1C4` (160 bytes, `sub_828D9758`): 6000 node slots
+(+38 capacity, +42 is the used/free-stack top, +116 the free index stack) and 1500 group entries
+(+128 capacity, +130 the used/free-stack top, +140 the free index stack). The chain walkers use
+the 16-bit node indices (`sub_828DC5A0`, `sub_828DC650`). At 8x in the apartment about 950 of
+6000 nodes are used; a fresh session is not near exhaustion. The chain hang is downstream: a
+node or manager field points at memory that was already freed by the double destroy.
+
+The new instrumentation in the same PR logs `[BoundsStore]` slot loads/destroys (resource,
+array, caller and stack), a second destroy of the same child (`destroyed twice`), a reload of a
+live slot, and `[ChainPools]` node/entry high-water marks. The guards
+`BOUNDS_NO_SLOT_GUARD` / `BOUNDS_NO_CHILD_GUARD` keep the old behaviour; by default a repeat
+slot destroy and a repeat child destroy are skipped so the next long session can survive long
+enough to log the first one.
