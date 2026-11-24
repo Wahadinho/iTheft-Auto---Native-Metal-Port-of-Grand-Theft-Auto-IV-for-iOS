@@ -1024,3 +1024,29 @@ but every fragment is still rejected, so the resolved card stays black and the s
 no crown. The cards are one layer of leaves. Skipping that depth test puts the crown into
 the texture; the card's own alpha test then keeps the holes. Confirmed under the trees on
 the laptop. The one-frame indoor darkening is a separate problem.
+
+## Removed map entities at raised draw distance (2026-11-24, issue #21)
+
+With `[Graphics] DrawDistance = 8` at 4K (ResolutionScale 2), after about two hours and two
+missions the world opened a hole under a bridge: Niko and the peds fell forever, then the
+loading screen hung while the render and audio threads kept running. Fresh boot at the same
+spot did not reproduce; the session had accumulated something.
+
+The main walker `sub_824E1F48` has a midasm skip (issue #7) for entities whose model index is
+-1, but its skip target `0x824E21D8` only advances to the next node; the removed node stays in
+the linked list and is skipped again every walk. The worker `sub_82221530` target `0x82221A64`
+does `stw r27,0(r28)`, i.e. it compacts the entry away. At 8x far more props are created and
+removed, so the stale entries are paid repeatedly and the dirty set can grow.
+
+The 16-bit LOD chain scanner `sub_828DC5A0` walks `array +112` from the `u16` head at entry
+`+26`; it has the same "next index until `0xFFFF`" shape as `sub_828DC650` (issue #17) but is
+a different function. It was stopped in that loop at `0x828DC5F4` on the hung loading screen.
+A removed entity left in the chain can give a repeated index and the scan never returns; the
+missing collision for the same entity is the fall pit.
+
+The patch now unlinks `model == -1` nodes before `sub_824E1F48` runs (switch
+`DRAWDIST_NO_UNLINK` keeps the old behaviour), logs `removed skips N (M unique entities)` and
+`removed entity ... still in a game list (skipped N times)`, and stops `sub_828DC5A0` on a
+repeated index or unreadable node with `chain stop ...` (switch `DRAWDIST_NO_CHAIN_GUARD`).
+The chain stop is a stopgap; the root is the stale entry, so the removed-entity path in the
+chain needs the same unlink/clear treatment if the logs show the guard firing.
