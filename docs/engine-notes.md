@@ -1054,11 +1054,11 @@ chain needs the same unlink/clear treatment if the logs show the guard firing.
 ### Follow-up: the removed-entity chain is not the fall pit (2026-11-24)
 
 The diagnostic build (PR #22) was installed and played at 8x. The capture taken 29 minutes into
-that session (`20261124-022447`) contains **no** `removed`/`unlinked` lines: the removed-entity
-skip never fired before the fall at 03:03, so the 262144 counter from the first report belonged
-to a different (building-scaled) session and is not part of this path. The user's new observation
-fits a session-accumulation bug: the fall starts after 1-2 h and a game restart clears it, while
-loading a save in the same process does not.
+that session (`20261124-022447`) contains **no** `removed`/`unlinked` lines, so no removed entity
+had been skipped by then. The log from 02:24 to the fall at 03:03 was overwritten when the game
+restarted, so this does not rule out the removed-entity accumulation; the first 8x report did
+reach 262144 skips. The user's new observation fits a session-accumulation bug: the fall starts
+after 1-2 h and a game restart clears it, while loading a save in the same process does not.
 
 The 03:03 append-only crash log has the same shape as issue #20, now with a named class:
 
