@@ -1,5 +1,8 @@
 #include <stdafx.h>
 #include "gta4_bounds_store.h"
+
+#ifdef RELIBERTY_DEBUG_TOOLS
+
 #include <cpu/ppc_context.h>
 #include <kernel/memory.h>
 #include <os/logger.h>
@@ -347,3 +350,11 @@ void BoundsStore::Poll()
         size, used, active, tracked, invalid, module, g_slotLoads.load(), g_slotDestroys.load(), g_slotLiveReloads.load(),
         g_slotDuplicates.load(), g_childAllocations.load(), g_childDestroys.load(), g_childDuplicates.load());
 }
+
+#else
+
+void BoundsStore::Poll()
+{
+}
+
+#endif
