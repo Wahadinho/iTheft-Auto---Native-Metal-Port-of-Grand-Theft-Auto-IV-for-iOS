@@ -1101,7 +1101,9 @@ node or manager field points at memory that was already freed by the double dest
 The new instrumentation in the same PR logs `[BoundsStore]` slot loads/destroys (resource,
 array, caller and stack), a second destroy of the same child (`destroyed twice`), a child
 destroyed while its slot is still loaded, a reload of a live slot, and `[ChainPools]`
-node/entry high-water marks. The guards
+node/entry high-water marks. A 60 s HTPC headless `walk-out2` at 8x (`7d19ea6`) ended with
+nodes 1300/6000, entries 276/1500, 391/500 bounds slots used, 19 slot loads, 3 destroys and
+16 child destroys, with no guard or chain stop: a fresh session is not near the pool limits. The guards
 `BOUNDS_NO_SLOT_GUARD` / `BOUNDS_NO_CHILD_GUARD` keep the old behaviour; by default a repeat
 slot destroy and a repeat child destroy are skipped so the next long session can survive long
 enough to log the first one.
