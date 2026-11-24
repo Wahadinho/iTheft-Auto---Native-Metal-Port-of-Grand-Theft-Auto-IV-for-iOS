@@ -7,6 +7,7 @@
 #include <atomic>
 #include <cstdint>
 #include <mutex>
+#include <thread>
 #include <unordered_map>
 
 namespace
@@ -60,6 +61,11 @@ namespace
     {
         static const bool enabled = Debug::kEnabled && Debug::Get("BOUNDS_NO_CHILD_GUARD") == nullptr;
         return enabled;
+    }
+
+    uint32_t ThreadId()
+    {
+        return uint32_t(std::hash<std::thread::id>{}(std::this_thread::get_id()) & 0xFFFF);
     }
 
     std::string GuestStack(PPCContext& ctx)
@@ -165,7 +171,13 @@ PPC_FUNC(sub_82643F20)
     uint32_t data = 0, array = 0;
     bool repeated = false;
 
-    if (PoolElement(slot, element))
+    if (!PoolElement(slot, element))
+    {
+        static std::atomic<uint32_t> s_badSlot{ 0 };
+        if (s_badSlot.fetch_add(1) < 10)
+            LOGF_IMPL(Warning, "BoundsStore", "destroy with out-of-range slot {} t={} lr 0x{:08X}", slot, ThreadId(), uint32_t(ctx.lr));
+    }
+    else
     {
         std::lock_guard lock(g_slotMutex);
         data = GuestU32(element);
@@ -176,8 +188,8 @@ PPC_FUNC(sub_82643F20)
             repeated = true;
             const uint32_t count = ++g_slotDuplicates;
             if (count <= 20 || (count & (count - 1)) == 0)
-                LOGF_IMPL(Utility, "BoundsStore", "slot {} destroyed twice: data 0x{:08X} array 0x{:08X} lr 0x{:08X}{} ({} so far)",
-                    slot, data, array, uint32_t(ctx.lr), GuestStack(ctx), count);
+                LOGF_IMPL(Utility, "BoundsStore", "slot {} destroyed twice: data 0x{:08X} array 0x{:08X} t={} lr 0x{:08X}{} ({} so far)",
+                    slot, data, array, ThreadId(), uint32_t(ctx.lr), GuestStack(ctx), count);
         }
         else
         {
@@ -206,8 +218,8 @@ PPC_FUNC(sub_82643F20)
         std::lock_guard lock(g_slotMutex);
         const uint32_t count = ++g_slotDestroys;
         if ((count & (count - 1)) == 0 || count <= 8)
-            LOGF_IMPL(Utility, "BoundsStore", "slot {} destroy {} (data 0x{:08X}, array 0x{:08X}, lr 0x{:08X}{})",
-                slot, count, data, array, uint32_t(ctx.lr), GuestStack(ctx));
+            LOGF_IMPL(Utility, "BoundsStore", "slot {} destroy {} (data 0x{:08X}, array 0x{:08X}, t={}, lr 0x{:08X}{})",
+                slot, count, data, array, ThreadId(), uint32_t(ctx.lr), GuestStack(ctx));
     }
 }
 
@@ -232,8 +244,8 @@ PPC_FUNC(sub_82643D58)
             repeated = true;
             const uint32_t count = ++g_childDuplicates;
             if (count <= 20 || (count & (count - 1)) == 0)
-                LOGF_IMPL(Utility, "BoundsStore", "bound 0x{:08X} destroyed twice: vtable 0x{:08X} index {} child 0x{:08X} lr 0x{:08X}{} ({} so far)",
-                    address, vtable, index, child, uint32_t(ctx.lr), GuestStack(ctx), count);
+                LOGF_IMPL(Utility, "BoundsStore", "bound 0x{:08X} destroyed twice: vtable 0x{:08X} index {} child 0x{:08X} t={} lr 0x{:08X}{} ({} so far)",
+                    address, vtable, index, child, ThreadId(), uint32_t(ctx.lr), GuestStack(ctx), count);
         }
         else
         {
