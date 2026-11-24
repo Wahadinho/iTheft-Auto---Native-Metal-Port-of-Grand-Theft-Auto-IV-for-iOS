@@ -30,6 +30,7 @@ XENOS_FRAME_SUMMARY = true
 | `DRAWDIST_NO_CHAIN_GUARD` | disable the repeated-index stop in the `sub_828DC5A0` 16-bit LOD chain; the guard logs `chain stop` and returns distance 0 instead of spinning (A/B for issue #21) |
 | `BOUNDS_NO_SLOT_GUARD` | do not skip a second destroy of the same BoundsStore slot and child array (the `[BoundsStore] slot ... destroyed twice` path; A/B for issue #21) |
 | `BOUNDS_NO_CHILD_GUARD` | do not skip a second destroy of the same 0xC0 collision bound (the `[BoundsStore] bound ... destroyed twice` path; A/B for issue #21) |
+| `BOUNDS_NO_CLEAR_ARRAY` | keep the freed child array pointer in the BoundsStore slot (old behaviour; the patched path clears slot+48 after the destroy, so a repeated unload cannot walk the freed array; A/B for issue #21) |
 | `NO_TRAFFIC[=all]` | no moving cars or pedestrians (the game's density multipliers forced to 0 every frame), so recorded drives replay the same way; parked cars stay unless `all`. Live: `no_traffic` (content `all` for parked cars too) |
 | `XENOS_NO_TEXTURE_EVICTION` | keep every fetched texture cached forever (old behaviour; overflows the 32768-entry descriptor table after ~20 minutes) |
 | `XENOS_QUAD_QUARTER` | old quad-list / triangle-fan index count (only the first quarter of every quad list drawn), A/B |

@@ -63,6 +63,12 @@ namespace
         return enabled;
     }
 
+    bool ClearArray()
+    {
+        static const bool enabled = Debug::kEnabled && Debug::Get("BOUNDS_NO_CLEAR_ARRAY") == nullptr;
+        return enabled;
+    }
+
     uint32_t ThreadId()
     {
         return uint32_t(std::hash<std::thread::id>{}(std::this_thread::get_id()) & 0xFFFF);
@@ -216,6 +222,8 @@ PPC_FUNC(sub_82643F20)
     if (PoolElement(slot, element))
     {
         std::lock_guard lock(g_slotMutex);
+        if (ClearArray() && array != 0 && data != 0 && GuestU32(element) == data && GuestU32(element + 48) == array)
+            *reinterpret_cast<be<uint32_t>*>(g_memory.base + element + 48) = 0;
         const uint32_t count = ++g_slotDestroys;
         if ((count & (count - 1)) == 0 || count <= 8)
             LOGF_IMPL(Utility, "BoundsStore", "slot {} destroy {} (data 0x{:08X}, array 0x{:08X}, t={}, lr 0x{:08X}{})",
