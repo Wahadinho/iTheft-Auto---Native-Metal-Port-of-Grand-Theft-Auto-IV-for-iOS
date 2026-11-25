@@ -3,6 +3,7 @@
 
 #include <cstdio>
 #include <mutex>
+#include <system_error>
 
 // Dev builds also keep the log in <debug dir>/reliberty.log (rewritten each run), so captures
 // ("=" key) can include it even when stdout is a terminal.
@@ -25,20 +26,32 @@ void os::logger::Init()
     setvbuf(stdout, nullptr, _IOLBF, 0);
 }
 
+// fmt throws when a write fails. Under Steam stdout is a non-blocking pipe: a burst of lines
+// (a capture's full trace) fills it, the write fails with EAGAIN and the exception aborted the
+// game. Drop the line instead (reliberty.log still has it) and clear the error for the next one.
+static void PrintLine(FILE* file, const std::string_view str, const char* func)
+{
+    try
+    {
+        if (func)
+            fmt::println(file, "[{}] {}", func, str);
+        else
+            fmt::println(file, "{}", str);
+    }
+    catch (const std::system_error&)
+    {
+        clearerr(file);
+    }
+}
+
 void os::logger::Log(const std::string_view str, ELogType type, const char* func)
 {
-    if (func)
-        fmt::println("[{}] {}", func, str);
-    else
-        fmt::println("{}", str);
+    PrintLine(stdout, str, func);
 
     if (FILE* file = LogFile())
     {
         static std::mutex s_mutex;
         std::lock_guard lock(s_mutex);
-        if (func)
-            fmt::println(file, "[{}] {}", func, str);
-        else
-            fmt::println(file, "{}", str);
+        PrintLine(file, str, func);
     }
 }
