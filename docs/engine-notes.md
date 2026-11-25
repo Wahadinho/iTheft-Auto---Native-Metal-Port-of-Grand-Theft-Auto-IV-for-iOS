@@ -1025,6 +1025,73 @@ no crown. The cards are one layer of leaves. Skipping that depth test puts the c
 the texture; the card's own alpha test then keeps the holes. Confirmed under the trees on
 the laptop. The one-frame indoor darkening is a separate problem.
 
+## Indoor light drops for one frame (issue #15, fixed 2026-11-25)
+
+Symptom (user footage `test/game-footage/indoor-lightning-glitch.mp4`): in interiors (the South
+Bohan safehouse's kitchen and corridor, the hospital, the dealer's crib) a lit wall goes dark for
+exactly one frame while the camera pans, at the same camera angles every time, at 40-60 fps.
+Headless: `REPLAY=indoor-light-pop` (save SGTA412, `VSync = false`) with `XENOS_LUM_PROBE`, where
+one third of the scene luminance drops (1.45 -> 0.99) for one frame.
+
+How those frames are built (the parts that mattered):
+
+- The base ambient/reflection pass (`deferred_lighting/23`) is stencil-masked. Its marking draw
+  (`deferred_lighting/2` VS, colour mask 0, an 8400-vertex volume per light) is a two-sided z-fail
+  volume (front DECR_WRAP, back INCR_WRAP, `GREATER_EQUAL`); pixels it does not mark keep the
+  cleared HDR value, so a wrong mark is dark before any light (`/33` in the kitchen) is added.
+- `deferred_lighting/2` is the local lights' volume VS. Per vertex it maps the direction from the
+  light into a dual paraboloid (light space through `dShadowMatrix` c211-c214; channel R or G by
+  hemisphere), fetches the light's 256x256 tile of the 2048x2048 `k_16_16_FLOAT` shadow atlas
+  (fetch constant 16; tile offset c210.xy = `dShadowOffsetScale`, size c210.w = 1/8) and pulls
+  the vertex in to the occluder distance (fetched value times the radius, `-1/c208.w`); clipped
+  vertices are refined with 12 neighbouring taps (`vol_offsets`, c223+) and a 0.2 margin. No
+  camera constant is involved: the volume's world-space shape depends only on the light and its
+  tile. (`r0.x == c253.x/y` in the recompiled HLSL is the tap counter, not a threshold.)
+- The game assigns the atlas tiles per frame and swaps two lights' tiles when the view changes
+  (the kitchen light between (2, 7) and (3, 7): c210.x 0.25 <-> 0.375), at some resting camera
+  angles every few frames. On the swap frame the constants point at the new tile, and the game
+  resolves that light's shadow map into it during the same frame's shadow pass
+  (`shadowsmartblit` + `shadowz` per tile, resolves to `1A53B000`, `1A543000`, `1A54B000`, ...).
+
+**Root cause:** the port composed the atlas (its resolve regions into one host texture,
+`GetAtlas`) once per frame, at the first fetch. The bridge looks up all 20 fetch slots for every
+draw, and the slots still hold last frame's fetch constants, so that first fetch was the
+frame's first draw (`shadowsmartblit`), before the tiles are resolved: the light volumes sampled
+last frame's tiles (6 tiles behind on every frame). Invisible while the tile assignment holds;
+on a swap frame the kitchen light read the other light's shadow map, its volume collapsed (the
+marking coverage went from a disc to a small jagged shape), the stencil missed the kitchen and
+the base pass left it dark. `GetMippedResolve` had the same pattern: the reflection paraboloid
+(`0x19471000` + mips) is looked up from the first draw, resolved mid-frame and sampled by `/23`
+after that, so the base pass reflected the previous frame's paraboloid.
+
+**Fix:** both composites follow the resolves within the frame, like guest memory: they
+recompose when `g_resolveEpoch` moved since their last composition (still copying only the
+regions whose generation changed). `XENOS_COMPOSE_PER_FRAME` restores the old behaviour.
+
+- Evidence: in a logged slowpan6 run, all 37 dips were the first frame after a c210.x switch.
+  Headless A/B on one binary: the old behaviour dipped on its 0.375 -> 0.25 swap; with the fix
+  four runs passed that swap without a dip. On the HTPC the user saw no glitch left, in the
+  kitchen or in the corridor of the same building.
+- General lesson: a host-side cache of data the GPU writes during the frame (resolve-built
+  composites, derived copies) has to be keyed by the resolve epoch or generations, not by frame.
+  Fetch constants persist across frames, so the first lookup of a frame comes before that
+  frame's resolves.
+
+Ruled out on the way (the probes are on branch `archive/15-investigation`: HDR, depth and atlas
+rings, marking depth targets, marking input and GPU constant readback logs):
+
+- the light submission (same volumes, positions, constants, scissor and stream hashes at the dark
+  frame), VS/PS constants against their GPU upload and readback, the vertex stream and buffer
+  caches, raster state and dynamic viewport, barriers and render pass dependencies, predicated
+  tile dedup, the synthesised lighting stencil, sun and time of day (day and night saves pop
+  alike);
+- float24 (20e4) depth precision: an emulation of the guest's depth quantisation (restore
+  decoding the 20e4 word, pixel shader variants writing a truncated `SV_Depth`) was built and
+  removed again. The dip counts that seemed to favour it varied with where a run's camera came
+  to rest, and with the atlas fixed it makes no difference;
+- Xenia as the reference: its Vulkan traces have no EDRAM snapshots (a jumped seek starts with
+  an empty EDRAM; replay sequentially), and the indoor trace has no atlas content.
+
 ## Removed map entities at raised draw distance (2026-11-24, issue #21)
 
 With `[Graphics] DrawDistance = 8` at 4K (ResolutionScale 2), after about two hours and two

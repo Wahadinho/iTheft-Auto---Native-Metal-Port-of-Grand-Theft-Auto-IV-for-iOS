@@ -1147,7 +1147,18 @@ namespace XenosBridge
     // Atlases: GTA IV renders shadow cascades separately and resolves each into its place inside
     // one larger texture (base address inside it, destination pitch = atlas width). A fetch of
     // the whole region gets a host texture composed from those resolves.
+    // The composite follows the resolves within the frame, like guest memory does: the local
+    // lights' shadow atlas (2048x2048 k_16_16_FLOAT, one dual-paraboloid tile per light) is
+    // fetched by the shadow pass's first draws (shadowsmartblit) before the game resolves this
+    // frame's light tiles into it, and by the light volumes (deferred_lighting/2) after. Composed
+    // once per frame, the volumes read the previous frame's tiles; when the game swapped two
+    // lights' tiles, a light marched against the other light's shadow map for that frame and
+    // its stencil volume collapsed (issue #15).
     // ---------------------------------------------------------------------------------------
+    // RELIBERTY_XENOS_COMPOSE_PER_FRAME: the old once-per-frame composition of atlases and mip
+    // chains, for A/B tests.
+    static const bool g_composePerFrame = Debug::Get("XENOS_COMPOSE_PER_FRAME") != nullptr;
+
     struct ResolveRegion
     {
         GuestTexture* texture;
@@ -1162,7 +1173,7 @@ namespace XenosBridge
     struct Atlas
     {
         GuestTexture* texture = nullptr;
-        uint32_t checkedFrame = ~0u;
+        uint32_t checkpoint = ~0u; // g_resolveEpoch of the last composition (frame index with XENOS_COMPOSE_PER_FRAME)
         std::unordered_map<uint32_t, uint32_t> copiedGenerations; // region base -> generation
         std::unordered_map<uint32_t, std::pair<uint32_t, uint32_t>> positions; // region base -> texel position
     };
@@ -1330,6 +1341,10 @@ namespace XenosBridge
 
         auto region = g_resolveRegions.find(address);
         const uint32_t generation = region != g_resolveRegions.end() ? region->second.generation : 0;
+        // Debug: rebuild the derived copy on every fetch, to A/B a stale copy.
+        static const bool s_everyFetch = Debug::Get("XENOS_DEPTH_AS_COLOR_EVERY_FRAME") != nullptr;
+        if (s_everyFetch)
+            entry.generation = ~0u;
         if (generation != entry.generation)
         {
             entry.generation = generation;
@@ -1347,12 +1362,15 @@ namespace XenosBridge
     // level separately and resolves it to the fetch constant's mip address (levels stored one
     // after another, padded to 32x32 tiles). Sampling only the base level gave rough surfaces
     // mirror-sharp reflections (a wet look on pavement); compose the levels into one texture.
+    // Like the atlases, the chain follows the resolves within the frame: the reflection map is
+    // looked up from the frame's first draw on (a fetch constant left from the last frame) but
+    // resolved later, before deferred_lighting/23 samples it.
     struct MippedResolve
     {
         GuestTexture* texture = nullptr;
         uint32_t levels = 0;
         uint32_t generations[16]{};
-        uint32_t checkedFrame = ~0u;
+        uint32_t checkpoint = ~0u; // as Atlas::checkpoint
     };
     static std::unordered_map<uint64_t, MippedResolve> g_mippedResolves;
     static std::mutex g_debugMippedMutex;
@@ -1361,9 +1379,10 @@ namespace XenosBridge
     static GuestTexture* GetMippedResolve(uint32_t address, uint32_t mipAddress, uint32_t mipMax, uint32_t width, uint32_t height, const TextureFormatInfo& info)
     {
         auto& mipped = g_mippedResolves[(uint64_t(address) << 32) ^ (uint64_t(mipAddress) << 4) ^ mipMax];
-        if (mipped.texture != nullptr && mipped.checkedFrame == g_frameIndex)
+        const uint32_t checkpoint = g_composePerFrame ? g_frameIndex : g_resolveEpoch;
+        if (mipped.texture != nullptr && mipped.checkpoint == checkpoint)
             return mipped.texture;
-        mipped.checkedFrame = g_frameIndex;
+        mipped.checkpoint = checkpoint;
 
         // Levels that have a resolve: 0 at the base address, 1.. at the mip address.
         const ResolveRegion* regions[16]{};
@@ -1437,9 +1456,10 @@ namespace XenosBridge
             return nullptr;
         const uint64_t bytes = uint64_t(width) * height * info.bytesPerBlock;
         auto& atlas = g_atlases[(uint64_t(address) << 32) ^ (uint64_t(width) << 16) ^ height ^ (uint64_t(info.format) << 56)];
-        if (atlas.checkedFrame == g_frameIndex)
+        const uint32_t checkpoint = g_composePerFrame ? g_frameIndex : g_resolveEpoch;
+        if (atlas.checkpoint == checkpoint)
             return atlas.texture;
-        atlas.checkedFrame = g_frameIndex;
+        atlas.checkpoint = checkpoint;
 
         for (auto& [base, region] : g_resolveRegions)
         {
@@ -3018,6 +3038,7 @@ namespace XenosBridge
     {
         GuestSurface* surface;
         uint32_t width, height; // presented region (top left) of the surface
+        uint32_t frameIndex;    // g_frameIndex this present ends (the lum probe's f<n>, as in the other logs)
     };
 
     static void ProcPresentSurface(const RenderCommand& cmd)
@@ -3044,6 +3065,9 @@ namespace XenosBridge
                 if (slot.pending)
                 {
                     float values[7]{};
+                    // Thirds of the 320x180 scene luminance: a light that drops for one frame only
+                    // covers part of the screen, so the whole-scene mean can hide it.
+                    float thirds[3]{};
                     for (uint32_t i = 0; i < 7; i++)
                     {
                         if (slot.buffers[i] == nullptr)
@@ -3052,12 +3076,47 @@ namespace XenosBridge
                         if (data != nullptr)
                         {
                             if (i == 6) { const uint32_t n = ScaledSize(5, std::max(1.0f, slot.scales[i])); double sum = 0; for (uint32_t y = 0; y < n; y++) for (uint32_t x = 0; x < n; x++) sum += data[y * slot.widths[i] + x]; values[i] = float(sum / (n * n)); }
-                            else if (i == 0 || i >= 4) { double sum = 0; for (uint32_t t = 0; t < slot.texels[i]; t++) sum += data[t]; values[i] = float(sum / std::max(1u, slot.texels[i])); }
+                            else if (i == 0)
+                            {
+                                const uint32_t width = std::max(1u, slot.widths[i]);
+                                double sum = 0, third[3]{};
+                                uint32_t thirdCount[3]{};
+                                for (uint32_t t = 0; t < slot.texels[i]; t++)
+                                {
+                                    sum += data[t];
+                                    const uint32_t column = std::min(2u, (t % width) * 3 / width);
+                                    third[column] += data[t];
+                                    ++thirdCount[column];
+                                }
+                                values[i] = float(sum / std::max(1u, slot.texels[i]));
+                                for (uint32_t c = 0; c < 3; c++)
+                                    thirds[c] = float(third[c] / std::max(1u, thirdCount[c]));
+                            }
+                            else if (i >= 4) { double sum = 0; for (uint32_t t = 0; t < slot.texels[i]; t++) sum += data[t]; values[i] = float(sum / std::max(1u, slot.texels[i])); }
                             else values[i] = data[0];
                         }
                         slot.buffers[i]->unmap();
                     }
-                    LOGF_IMPL(Utility, "Xenos", "lum probe f{}: scene {:.3f} current {:.3f} adaptedDF {:.3f} adaptedE0 {:.3f} s160 {:.3f} s80 {:.3f} s5 {:.3f}", slot.frame, values[0], values[1], values[2], values[3], values[4], values[5], values[6]);
+                    LOGF_IMPL(Utility, "Xenos", "lum probe f{}: scene {:.3f} current {:.3f} adaptedDF {:.3f} adaptedE0 {:.3f} s160 {:.3f} s80 {:.3f} s5 {:.3f} thirds {:.3f} {:.3f} {:.3f}", slot.frame, values[0], values[1], values[2], values[3], values[4], values[5], values[6], thirds[0], thirds[1], thirds[2]);
+                    // Flag a third that falls below its recent median while the scene goes on: the
+                    // shape of a light dropping out for one frame (loading screens show up too).
+                    static float s_history[3][5]{};
+                    static uint32_t s_historyCount = 0;
+                    if (thirds[0] > 0.0f && thirds[1] > 0.0f && thirds[2] > 0.0f)
+                    {
+                        static constexpr const char* kThirds[3] = { "left", "center", "right" };
+                        for (uint32_t c = 0; c < 3 && s_historyCount >= 5; c++)
+                        {
+                            float sorted[5];
+                            std::copy(std::begin(s_history[c]), std::end(s_history[c]), sorted);
+                            std::sort(sorted, sorted + 5);
+                            if (sorted[2] > 0.05f && thirds[c] < sorted[2] * 0.85f)
+                                LOGF_IMPL(Utility, "Xenos", "lum dip f{}: {} third {:.3f}, median of the last 5 frames {:.3f}", slot.frame, kThirds[c], thirds[c], sorted[2]);
+                        }
+                        for (uint32_t c = 0; c < 3; c++)
+                            s_history[c][s_historyCount % 5] = thirds[c];
+                        ++s_historyCount;
+                    }
                     slot.pending = false;
                 }
                 std::lock_guard lock(g_debugSurfacesMutex);
@@ -3085,7 +3144,7 @@ namespace XenosBridge
                         RenderTextureCopyLocation::Subresource(texture->texture, 0));
                     slot.pending = true;
                 }
-                slot.frame = s_probeFrame;
+                slot.frame = presentArgs.frameIndex;
             }
         }
 
@@ -3701,6 +3760,22 @@ namespace XenosBridge
             return;
         GuestSurface* color = it->second;
         GuestSurface* depth = GetDepthSurface();
+        // RELIBERTY_XENOS_ALIAS_LOG: the first main-scene depth use of each frame: whether the
+        // frame's depth is restored from its resolve texture or converted from the 8888 colour the
+        // game drew over the EDRAM.
+        static const bool s_aliasLog = Debug::Get("XENOS_ALIAS_LOG") != nullptr;
+        if (s_aliasLog && pitch >= 1000 && LastSurfaceWrite(color) > LastSurfaceWrite(depth))
+        {
+            static uint32_t s_aliasFrame = UINT32_MAX;
+            if (s_aliasFrame != g_frameIndex)
+            {
+                s_aliasFrame = g_frameIndex;
+                const bool hasRestore = g_pendingDepthRestores.count(color) != 0;
+                const char* action = hasRestore ? "restore" : (((depthInfo >> 16) & 1) ? "color2depth" : "unimplemented");
+                LOGF_IMPL(Utility, "Xenos", "alias f{} edram 0x{:X} pitch {} color {} depth {} pending {} depthmode {} action {}", g_frameIndex,
+                    depthInfo & 0xFFF, pitch, LastSurfaceWrite(color), LastSurfaceWrite(depth), g_pendingDepthRestores.count(color), (depthInfo >> 16) & 1, action);
+            }
+        }
         if (TraceFrame())
             LOGF_IMPL(Utility, "Xenos", "trace f{} depth use edram 0x{:X} pitch {}: color write {} depth write {} pending restore {}", g_frameIndex,
                 depthInfo & 0xFFF, pitch, LastSurfaceWrite(color), LastSurfaceWrite(depth), g_pendingDepthRestores.count(color));
@@ -4300,9 +4375,11 @@ namespace XenosBridge
         // Shaders and declaration.
         GuestShader* vs = GetShader(vsContainer, ResourceType::VertexShader);
         // RELIBERTY_XENOS_LIGHT_LOG: one line per frame with the camera (VS c12-c15 of the deferred
-        // base pass, deferred_lighting/0 + /21 or /23) and every deferred light volume the game drew
-        // (color pass of deferred_lighting/25, /27, /35: VS c208.x type, c209 position, c212.x
-        // radius, c210 direction, c216.x cone angle), to check the game's light culling over time.
+        // base pass, deferred_lighting/0 + /21 or /23) and every deferred light volume draw, the
+        // stencil-marking draws (colour mask 0) included (deferred_lighting/25, /26, /27, /30, /33,
+        // /35, /49: VS c208.x type, c209 position, c212.x radius, c210 direction, c216.x cone angle,
+        // plus scissor, depth control and hashes of the volume's vertex stream and constants), to
+        // check the game's light culling over time.
         // Texture log: a `cut` line when the camera (VS c15 position and the c14 axis of the sun pass, see the
         // light log below) jumps between two frames, so uploads and file reads can be counted from the
         // first frame of a cutscene shot or a teleport.
@@ -4340,7 +4417,7 @@ namespace XenosBridge
             }
         }
         static const bool s_lightLog = Debug::Get("XENOS_LIGHT_LOG") != nullptr;
-        if (s_lightLog && psContainer != nullptr && (Reg(RB_COLOR_MASK) & 0xF) != 0)
+        if (s_lightLog && psContainer != nullptr)
         {
             static std::string s_line;
             static uint32_t s_lineFrame = UINT32_MAX;
@@ -4362,10 +4439,33 @@ namespace XenosBridge
                     s_line += fmt::format(" cam {:.4f} {:.4f} {:.4f} {:.4f} {:.4f} {:.4f} {:.4f} {:.4f} {:.4f} {:.3f} {:.3f} {:.3f} |",
                         c(12, 0), c(12, 1), c(12, 2), c(13, 0), c(13, 1), c(13, 2), c(14, 0), c(14, 1), c(14, 2), c(15, 0), c(15, 1), c(15, 2));
             }
-            else if (ps == "shaders/deferred_lighting/25.xsh" || ps == "shaders/deferred_lighting/27.xsh" || ps == "shaders/deferred_lighting/35.xsh")
+            else if (ps == "shaders/deferred_lighting/25.xsh" || ps == "shaders/deferred_lighting/26.xsh" || ps == "shaders/deferred_lighting/27.xsh" ||
+                ps == "shaders/deferred_lighting/30.xsh" || ps == "shaders/deferred_lighting/33.xsh" || ps == "shaders/deferred_lighting/35.xsh" ||
+                ps == "shaders/deferred_lighting/49.xsh")
             {
-                s_line += fmt::format(" {} {:g} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.3f} {:.2f} {:.2f} {:.2f} {:.2f};", ps.substr(26, 2),
-                    c(208, 0), c(209, 0), c(209, 1), c(209, 2), c(212, 0), c(210, 0), c(210, 1), c(210, 2), c(216, 0), c(219, 0), c(219, 1), c(219, 2), c(219, 3));
+                const uint32_t tl = Reg(PA_SC_WINDOW_SCISSOR_TL), br = Reg(PA_SC_WINDOW_SCISSOR_BR);
+                // Hash the volume's vertex stream: the lights are static, so it should not change.
+                uint64_t streamHash = 0;
+                uint32_t streamVerts = 0;
+                if (const VertexLayout* vl = GetVertexLayout(vsContainer, info.vertexShaderAddress);
+                    vl != nullptr && vl->streamCount > 0 && vl->streams[0].fetchConstant != kConstantFetch)
+                {
+                    const uint32_t fetch0 = Reg(SHADER_CONSTANT_FETCH + vl->streams[0].fetchConstant * 2);
+                    const uint32_t fetch1 = Reg(SHADER_CONSTANT_FETCH + vl->streams[0].fetchConstant * 2 + 1);
+                    const uint32_t size = fetch1 & 0x03FFFFFC;
+                    const uint32_t stride = vl->streams[0].stride;
+                    if (stride != 0 && size != 0 && size <= 0x200000)
+                    {
+                        const uint8_t* data = g_memory.base + GpuCP::GpuToGuest(fetch0 & 0x1FFFFFFC);
+                        streamHash = XXH3_64bits(data, size);
+                        streamVerts = size / stride;
+                    }
+                }
+                const uint64_t constantsHash = XXH3_64bits(aluRaw + 208 * 4, (222 - 208) * 4 * sizeof(uint32_t));
+                s_line += fmt::format(" {} {:g} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.3f} {:.2f} {:.2f} {:.2f} {:.2f} sc{},{}-{},{}.{:08X} cm{:X} h{:016X}v{} ch{:016X};",
+                    ps.substr(26, 2), c(208, 0), c(209, 0), c(209, 1), c(209, 2), c(212, 0), c(210, 0), c(210, 1), c(210, 2), c(216, 0),
+                    c(219, 0), c(219, 1), c(219, 2), c(219, 3), tl & 0x7FFF, (tl >> 16) & 0x7FFF, br & 0x7FFF, (br >> 16) & 0x7FFF, Reg(RB_DEPTHCONTROL), Reg(RB_COLOR_MASK),
+                    streamHash, streamVerts, constantsHash);
             }
         }
         if (TraceFrame())
@@ -5815,6 +5915,10 @@ void Video::XenosSwap()
                     mask = 0;
                 fclose(f);
             }
+            // RELIBERTY_XENOS_PASS_BARRIER=<mask>: the same bits from the start (the headless runner
+            // recreates the live directory, so a prepared file would be gone).
+            if (const char* env = Debug::Get("XENOS_PASS_BARRIER"))
+                mask |= uint32_t(strtoul(env, nullptr, 0));
             std::error_code ec;
             XenosBridge::g_barrierSplitOnly = std::filesystem::exists(Debug::Live("barrier_split"), ec);
             XenosBridge::g_barrierRebind = std::filesystem::exists(Debug::Live("barrier_rebind"), ec);
@@ -5934,7 +6038,7 @@ void Video::XenosSwap()
     }
 
     // The frontbuffer's real size comes from its resolve (host surfaces are square).
-    XenosBridge::PresentArgs presentArgs{ surface, 0, 0 };
+    XenosBridge::PresentArgs presentArgs{ surface, 0, 0, XenosBridge::g_frameIndex };
     if (surface != nullptr)
     {
         presentArgs.width = surface->width;

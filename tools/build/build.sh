@@ -14,8 +14,6 @@
 #   ${XDG_DATA_HOME:-~/.local/share}/reliberty/gamefiles
 #
 # Environment: JOBS (parallel jobs, default: number of CPUs).
-#              RELIBERTY_THIRDPARTY (shared thirdparty directory for a scratch clone; it is
-#              mounted at /src/thirdparty inside the container).
 # Output: build/<preset>/dist/reliberty (plus everything generated from the game in build/generated).
 set -euo pipefail
 
@@ -49,18 +47,6 @@ GAMEFILES="$(find_gamefiles)" || {
     GAMEFILES=""
 }
 
-# A scratch clone can use another checkout's thirdparty (submodules, vcpkg) without copying it.
-# It cannot be a symlink inside the clone: the container only mounts $ROOT and its symlink
-# target would not exist at /src/thirdparty. Mount the shared directory over it instead.
-THIRDPARTY_MOUNTS=()
-if [ -n "${RELIBERTY_THIRDPARTY:-}" ]; then
-    THIRDPARTY="$(realpath "$RELIBERTY_THIRDPARTY")" || {
-        echo "RELIBERTY_THIRDPARTY is not a directory: $RELIBERTY_THIRDPARTY" >&2
-        exit 1
-    }
-    THIRDPARTY_MOUNTS=(-v "$THIRDPARTY:/src/thirdparty:z")
-fi
-
 CROSS_IMAGE=localhost/reliberty-cross:latest
 X64_IMAGE=localhost/reliberty-x64:latest
 podman image exists "$CROSS_IMAGE" || podman build -t "$CROSS_IMAGE" -f "$ROOT/tools/build/Containerfile" "$ROOT/tools/build"
@@ -76,18 +62,21 @@ mkdir -p "$ROOT/build/.home" "$ROOT/build/.vcpkg-downloads"
 TTY=(); [ -t 0 ] && TTY=(-it)
 MOUNTS=(-v "$ROOT:/src:z" -v "$ROOT/build/.vcpkg-downloads:/tmp/vcpkg-downloads:z")
 [ -n "$GAMEFILES" ] && MOUNTS+=(-v "$GAMEFILES:/gamefiles:ro,z")
-MOUNTS+=("${THIRDPARTY_MOUNTS[@]}")
+# RELIBERTY_THIRDPARTY: build in a scratch clone without initializing the ~1.2 GB thirdparty
+# submodules locally; a shared checkout that has been built already has its plume/imgui patches
+# applied (container-build.sh's apply_patch is then a no-op) and its vcpkg baseline files in
+# place. A symlink inside the clone does not work: the container only mounts the clone.
+if [ -n "${RELIBERTY_THIRDPARTY:-}" ] && [ -f "$RELIBERTY_THIRDPARTY/vcpkg/scripts/vcpkg-tool-metadata.txt" ]; then
+    MOUNTS+=(-v "$RELIBERTY_THIRDPARTY:/src/thirdparty:z")
+fi
 CMD=(/src/tools/build/container-build.sh "$PRESET")
 [ "$SHELL_MODE" = 1 ] && CMD=(bash)
-ENVS=()
-[ "${#THIRDPARTY_MOUNTS[@]}" -gt 0 ] && ENVS+=(-e RELIBERTY_SHARED_THIRDPARTY=1)
 
 echo "reliberty: preset $PRESET, game files from ${GAMEFILES:-<none>}"
 podman run --rm "${TTY[@]}" \
     --userns=keep-id \
     -e HOME=/src/build/.home \
     -e JOBS="${JOBS:-$(( $(nproc) > 1 ? $(nproc) - 1 : 1 ))}" \
-    "${ENVS[@]}" \
     "${MOUNTS[@]}" \
     -w /src \
     "$IMAGE" "${CMD[@]}"
