@@ -44,16 +44,19 @@ bool Window_OnSDLEvent(void*, SDL_Event* event)
         case SDL_EVENT_KEY_DOWN:
         {
 
-            // Dev builds: the capture key (default "=", [Debug] CAPTURE_KEY = "<SDL key name>").
+            // Dev builds with [Debug] TRACE_KEYBINDINGS = true: the capture key (default "=",
+            // [Debug] CAPTURE_KEY = "<SDL key name>").
             if constexpr (Debug::kEnabled)
             {
                 static const SDL_Keycode s_captureKey = []
                 {
+                    if (Debug::Get("TRACE_KEYBINDINGS") == nullptr)
+                        return SDLK_UNKNOWN;
                     const char* name = Debug::Get("CAPTURE_KEY");
                     const SDL_Keycode key = name != nullptr ? SDL_GetKeyFromName(name) : SDLK_UNKNOWN;
                     return key != SDLK_UNKNOWN ? key : SDLK_EQUALS;
                 }();
-                if (event->key.key == s_captureKey && !event->key.repeat)
+                if (s_captureKey != SDLK_UNKNOWN && event->key.key == s_captureKey && !event->key.repeat)
                     g_captureRequested = true;
             }
 
