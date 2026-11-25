@@ -15,6 +15,7 @@ timed from the start of gameplay and begin in Niko's apartment with the save in 
 | `walk-spin` | walks out, then spins the camera at full stick (motion blur tone map) |
 | `phone` | opens the phone (d-pad up) a few seconds in |
 | `walk-rot3`, `walk-rot5` | variations of `walk-rot4` |
+| `indoor-light-pop` | slow camera pans towards the kitchen of the South Bohan safehouse (save SGTA412; `VSync = false` in the run config, the virtual display otherwise pins 20 fps). Issue #15 check: with `RELIBERTY_XENOS_LUM_PROBE=1` no `lum dip` line after the loading fade |
 
 ## Desktop (`desktop/`)
 

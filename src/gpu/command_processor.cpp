@@ -456,6 +456,10 @@ namespace
             if ((packet & 1) && (g_binSelect & g_binMask) == 0)
             {
                 ++g_predicatedSkips;
+                static const bool s_predLog = Debug::Get("XENOS_PRED_LOG") != nullptr;
+                if (s_predLog)
+                    LOGF_IMPL(Utility, "GpuCP", "predskip swap {} ps 0x{:08X} vs 0x{:08X} sel {:016X} mask {:016X} @0x{:08X}", g_swapCounter.load(),
+                        g_pixelShaderAddress, g_vertexShaderAddress, g_binSelect, g_binMask, packetAddress);
                 reader.Skip(count);
                 return true;
             }
