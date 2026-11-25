@@ -1208,3 +1208,14 @@ free part of the stack and drops an index that is already free, logging `node ..
 already free` with the caller stack (`DRAWDIST_NO_NODE_GUARD` logs only). `sub_828D9DF0` gets the
 seen-index stop of the other walkers (`entity chain stop`, returns -1 as at the end of the chain).
 The first logged repeat names the caller that releases twice; that is the next thing to fix.
+
+A second freeze (2026-11-25 15:14, main e825ee1 without the pool guard; radio and engine sound
+kept going, no frame after swap 102898) had the main thread in `sub_828DC4F8` (81% of samples).
+It unlinks node r5 from slot r4's chain (64-byte slots at manager `+132`, first index at `+26`,
+count byte at `+25`; called from `sub_828DEBA0` and `sub_828DF390`) and walks until the next
+index is r5, without stopping at `0xFFFF` or a repeat, so a node missing from the chain spins.
+The wrapper walks the chain under the pool lock first and skips the unlink when r5 is not in it
+(`unlink stop: node ... not in slot ...` with end/repeat/out of range and the caller stack).
+The only skipped null call in that log came just before the freeze: `lr=0x828E4584` calls a
+functor copied from `obj+576 +72`, the member earlier sessions logged as freed (`0xDDDDDDDD` at
+`+576`); possibly the use-after-free that leaves the chains inconsistent.

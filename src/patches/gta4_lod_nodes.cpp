@@ -11,7 +11,8 @@
 //
 // The release wrappers take the same lock, check the index against the free part of the stack and
 // drop a repeated release with its caller stack in the log (DRAWDIST_NO_NODE_GUARD: log only).
-// sub_828D9DF0 also gets the seen-index stop of the other walkers (DRAWDIST_NO_CHAIN_GUARD).
+// sub_828D9DF0 also gets the seen-index stop of the other walkers, and sub_828DC4F8 (unlink from
+// a slot's chain) skips a node it cannot find (both DRAWDIST_NO_CHAIN_GUARD).
 
 #include <stdafx.h>
 #include <cpu/ppc_context.h>
@@ -33,6 +34,11 @@ namespace
     uint16_t GuestU16(uint32_t address)
     {
         return ByteSwap(*reinterpret_cast<const uint16_t*>(g_memory.base + address));
+    }
+
+    uint32_t GuestU8(uint32_t address)
+    {
+        return g_memory.base[address];
     }
 
     uint32_t GuestU32(uint32_t address)
@@ -243,4 +249,69 @@ PPC_FUNC(sub_828D9DF0)
         }
     }
     __imp__sub_828D9DF0(ctx, base);
+}
+
+// sub_828DC4F8 (r3 = manager, r4 = slot, r5 = node) unlinks a node from a slot's chain: the
+// slots are 64 bytes at manager +132 with the first index at +26 and a count byte at +25. It
+// walks until the next index is r5 and checks neither 0xFFFF nor a repeat, so a node that is not
+// in the chain spins forever (the 2026-11-25 15:14 freeze). Under the pool lock, walk the chain
+// first; if r5 is not in it, skip the unlink and log it (DRAWDIST_NO_CHAIN_GUARD: off).
+extern "C" PPC_FUNC(__imp__sub_828DC4F8);
+PPC_FUNC(sub_828DC4F8)
+{
+    if (!ChainGuard())
+    {
+        __imp__sub_828DC4F8(ctx, base);
+        return;
+    }
+    const uint32_t manager = ctx.r3.u32;
+    const uint32_t slotIndex = ctx.r4.u32;
+    const uint32_t target = ctx.r5.u32 & 0xFFFF;
+    WithPoolLock(ctx, base, [&]
+    {
+        if (!GuestReadable(manager, 136))
+        {
+            __imp__sub_828DC4F8(ctx, base);
+            return;
+        }
+        const uint32_t array = GuestU32(manager + 112);
+        const uint32_t capacity = GuestU16(manager + 38);
+        const uint64_t slot = uint64_t(GuestU32(manager + 132)) + uint64_t(slotIndex & 0x3FFFFFF) * 64;
+        if (slot + 64 > 0x100000000ull || !GuestReadable(uint32_t(slot), 64) || capacity == 0 || !GuestReadable(array, capacity * 8))
+        {
+            __imp__sub_828DC4F8(ctx, base);
+            return;
+        }
+
+        thread_local std::array<uint32_t, 65536> seen{};
+        thread_local uint32_t generation = 0;
+        if (++generation == 0)
+        {
+            seen.fill(0);
+            generation = 1;
+        }
+        uint32_t index = GuestU16(uint32_t(slot) + 26);
+        uint32_t length = 0;
+        while (index != target)
+        {
+            if (index >= capacity || seen[index] == generation)
+                break;
+            seen[index] = generation;
+            ++length;
+            index = GuestU16(array + index * 8);
+        }
+        if (index == target)
+        {
+            __imp__sub_828DC4F8(ctx, base);
+            return;
+        }
+
+        static std::atomic<uint32_t> s_stops{ 0 };
+        const uint32_t count = ++s_stops;
+        if (count <= 20 || (count & (count - 1)) == 0)
+            LOGF_IMPL(Utility, "DrawDistance", "unlink stop: node 0x{:X} not in slot {} of manager 0x{:08X} (start 0x{:X}, {} nodes, then 0x{:X}{}; count {}, t={} lr 0x{:08X}{}; {} so far)",
+                target, slotIndex, manager, GuestU16(uint32_t(slot) + 26), length, index,
+                index == 0xFFFF ? " end" : index >= capacity ? " out of range" : " repeat", GuestU8(uint32_t(slot) + 25),
+                ThreadId(), uint32_t(ctx.lr), GuestStack(ctx), count);
+    });
 }
