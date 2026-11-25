@@ -70,6 +70,7 @@ set(RELIBERTY_CXX_SOURCES
     "patches/audio_patches.cpp"
     "patches/memcpy_patches.cpp"   # native memcpy (the recompiled one has broken control flow)
     "patches/gta4_draw_distance.cpp" # draw distance of procedural ground objects (issue #7)
+    "patches/gta4_bounds_store.cpp" # bounds/collision store diagnostics (issue #21)
     "patches/gta4_test_switches.cpp" # switches for reproducible tests (no traffic)
 
     "ui/game_window.cpp"
