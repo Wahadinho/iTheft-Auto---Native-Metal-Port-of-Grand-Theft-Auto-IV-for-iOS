@@ -41,6 +41,7 @@ XENOS_FRAME_SUMMARY = true
 | `XENOS_SHADER_OVERRIDE_DIR=<dir>` | replace game shaders that have `<dir>/<pass>_<n>.spv` (see Shader probes) |
 | `XENOS_DEBUG_PS_SHADER=<name>` | draw magenta (alpha 1, every target) instead of pixel shaders whose file name contains this, to see where and whether a pass writes |
 | `XENOS_DEBUG` | verbose Xenos bridge log |
+| `RENDERDOC_FRAME=<n>[,<n>]` | dev builds: trigger a RenderDoc capture at the given render frame (the layer captures the next frame; captures go to `<debug dir>/renderdoc/`). Needs the RenderDoc Vulkan layer (`librenderdoc.so`); its Arch build has no Wayland support, so run the game through Xwayland (`SDL_VIDEODRIVER=x11`) |
 | `INPUT_RECORD=<file>` / `INPUT_REPLAY=<file>` | record / replay the gamepad, timed from gameplay start (see `test/replays`) |
 | `AUTOPRESS=<frames>`, `AUTOSTICK` | press A through the start screens / hold a stick |
 | `CAPTURE_AT=<s,...>` | capture (trace + screenshot + shadow and reflection maps) at these seconds |

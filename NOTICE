@@ -27,3 +27,6 @@ Third-party components (git submodules, under their own licenses):
   thirdparty/ffmpeg-core                 LGPL (FFmpeg), sonicnext-dev build
   thirdparty/vcpkg                       MIT, Microsoft
   thirdparty/o1heap                      MIT, Pavel Kirienko
+
+Vendored files (under their own licenses):
+  src/gpu/renderdoc_app.h                 MIT, Baldur Karlsson (RenderDoc in-application API header)
