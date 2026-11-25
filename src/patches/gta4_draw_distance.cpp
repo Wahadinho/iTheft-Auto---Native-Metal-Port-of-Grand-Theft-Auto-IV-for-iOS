@@ -9,9 +9,11 @@
 // rewriting model info + 44 later (the live file) does not change what is on screen.
 //
 // Pause > Game > Graphics > "Draw distance (needs restart)" stores [Graphics] DrawDistance
-// (1, 2, 4 or 8; default 1). It is applied at the next start to procobj.ide and to IDE files
-// under /maps/props/. Buildings stay at their own distances: scaling those (8,all and 8,/maps/)
-// makes Niko fall through the map.
+// (1 or 2; default 1). It is applied at the next start to procobj.ide and to IDE files under
+// /maps/props/. 4x and 8x are no longer offered: long 8x sessions ended in a fall pit and a
+// loading-screen hang (issue #21); RELIBERTY_DRAW_DIST_SCALE still reaches them for tests.
+// Buildings stay at their own distances: scaling those (8,all and 8,/maps/) makes Niko fall
+// through the map.
 //
 // Experiments (dev builds), overriding the menu:
 //   RELIBERTY_DRAW_DIST_SCALE=<k>[,all|,<text>]   scale at load: procobj.ide, every IDE file
@@ -128,8 +130,6 @@ PPC_FUNC(sub_825BF1C0)
         switch (int32_t(Config::DrawDistance))
         {
         case 2: g_scale = 2.0f; break;
-        case 4: g_scale = 4.0f; break;
-        case 8: g_scale = 8.0f; break;
         default: g_scale = 1.0f; break;
         }
         if (g_scale != 1.0f)

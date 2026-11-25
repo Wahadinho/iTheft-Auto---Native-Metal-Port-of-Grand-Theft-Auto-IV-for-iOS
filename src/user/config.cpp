@@ -733,7 +733,7 @@ void Config::CreateCallbacks()
 
     Config::DrawDistance.Callback = [](ConfigDef<int32_t>* def)
     {
-        static constexpr int32_t kScales[] = { 1, 2, 4, 8 };
+        static constexpr int32_t kScales[] = { 1, 2 }; // 4x and 8x: issue #21
         int32_t best = 1;
         for (int32_t candidate : kScales)
             if (std::abs(candidate - def->Value) < std::abs(best - def->Value))
