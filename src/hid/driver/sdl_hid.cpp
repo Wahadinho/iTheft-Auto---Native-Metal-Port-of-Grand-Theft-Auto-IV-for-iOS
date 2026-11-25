@@ -6,6 +6,7 @@
 #include <ui/game_window.h>
 #include <kernel/xdm.h>
 #include <app.h>
+#include <debugging/debug_options.h>
 
 #define TRANSLATE_INPUT(S, X) SDL_GetGamepadButton(controller, S) << FirstBitLow(X)
 #define VIBRATION_TIMEOUT_MS 5000
@@ -274,6 +275,20 @@ bool HID_OnSDLEvent(void*, SDL_Event* event)
         case SDL_EVENT_MOUSE_BUTTON_DOWN:
         case SDL_EVENT_MOUSE_BUTTON_UP:
         {
+            // RELIBERTY_MOUSE_LOOK=<radians per count>: relative mouse motion turns the camera 1:1
+            // (issue #26). For now a test switch; capturing and releasing the mouse in menus is #6.
+            static const float s_mouseLook = [] { const char* v = Debug::Get("MOUSE_LOOK"); return v ? float(atof(v)) : 0.0f; }();
+            if (s_mouseLook != 0.0f && GameWindow::s_pWindow && GameWindow::s_isFocused)
+            {
+                if (!SDL_GetWindowRelativeMouseMode(GameWindow::s_pWindow))
+                    SDL_SetWindowRelativeMouseMode(GameWindow::s_pWindow, true);
+
+                if (event->type == SDL_EVENT_MOUSE_MOTION)
+                    hid::AddLookDelta(event->motion.xrel * s_mouseLook, -event->motion.yrel * s_mouseLook);
+
+                break;
+            }
+
             if (!GameWindow::IsFullscreen() || GameWindow::s_isFullscreenCursorVisible)
                 SDL_ShowCursor();
 

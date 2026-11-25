@@ -1219,3 +1219,37 @@ The wrapper walks the chain under the pool lock first and skips the unlink when 
 The only skipped null call in that log came just before the freeze: `lr=0x828E4584` calls a
 functor copied from `obj+576 +72`, the member earlier sessions logged as freed (`0xDDDDDDDD` at
 `+576`); possibly the use-after-free that leaves the chains inconsistent.
+
+## Camera look input and 1:1 look (2026-11-25, issue #26)
+
+- **Pad path.** `rage::ioPad::Update` (`0x828690C8`) keeps the top byte of each stick axis
+  (`>>8, +128`) at `ioPad+12..15` (pads at `0x83127890`, 56 bytes). `rage::ioMapper::Update`
+  (`0x82863E68`) maps pad, keyboard and RAGE mouse-delta sources to 8-bit `ioValue`s.
+- **Look axes.** The cameras get the player's controls (`0x82ACC138`, 4220 bytes) through
+  `0x82326678`; `0x821EECE0` / `0x821EED38` return the look X / Y `ioValue`. `0x821EE5C8` turns one
+  into an int in -128..128 (`(v - 127.5) / 127.5`, clamp, 0.25 per-axis deadzone via `0x8285DBE8`,
+  `x128`); `0x821EE678` applies invert look. 14 call sites in about 10 camera functions.
+- **CCamFollowPed** (on foot; vtable `0x8202445C`, update `sub_824F7F40`, camera in r31):
+  - `sub_824F13E0` writes the look axes as floats (X negated). Yaw rate = `x|x| * 3.06e-6`
+    (`0x820244B0`), pitch rate = `y|y| * 1.84e-6`.
+  - Pitch `+772`, heading `+776` (wrapped to +-pi by `sub_82326498`), heading / pitch velocity
+    `+780` / `+784`. Velocity = lerp(velocity, target rate) clamped to +-`[tuning+36]`, then
+    `angle += velocity * dt`. Pitch limits: f19 (max, `[tuning+52]`) / f24 (min, `-[tuning+56]`),
+    -1.484..1.047 on foot.
+  - Heading target rate `f29 = (desired - heading) / dt` (`0x824F857C`): desired is the heading
+    from the camera's last position to the ped, swung behind a moving ped by `sub_824F41E8`
+    (whenever the gap is under 2.97 rad). The stick's rate is added on top. This is a chase
+    camera: while the ped walks it turns the camera after him, against the stick too.
+  - The desired pitch for the next frame is f31 at `0x824F8928`; the direction at `+64` (and the
+    position) is built from it and the heading right after.
+- **1:1 look** (`patches/gta4_camera_look.cpp`, `hid::AddLookDelta`): at `0x824F8928` the look
+  delta is added to `+776`, `+772` and f31 (clamped to f24..f19). For 2 s after look input f29 is
+  zeroed, so the camera orbits the ped at the heading it was given. Measured headless:
+  `AUTOLOOK` of exactly 2pi returns the heading to the same value (6 digits); +0.5 / -1.0 rad of
+  pitch move it by exactly that; stick and look delta add up; a 1 rad turn while walking stays
+  (0.02 rad of leftover velocity from the frame before). Without f31, pitch settled at a balance
+  point (~+0.045 of +0.5); without the f29 hold, walking undid 0.95 of a 1 rad turn.
+- **Not done yet:** aiming (`CCamAimWeapon`, `sub_82502268`), sniper / first person
+  (`CCamFpsWeapon`, `sub_824F8D60`), vehicles (`CCamFollowVehicle`, `sub_824EFC80`), the other
+  cameras; native gyro (SDL sensor events into the same `hid::AddLookDelta`).
+

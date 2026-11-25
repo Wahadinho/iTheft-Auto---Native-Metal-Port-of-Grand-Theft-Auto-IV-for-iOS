@@ -920,6 +920,41 @@ uint32_t XamInputGetState(uint32_t userIndex, uint32_t flags, XAMINPUT_STATE* st
         }
     }
 
+    // Testing aid: RELIBERTY_AUTOLOOK=<start s>,<end s>,<yaw rad/s>,<pitch rad/s>[;...] turns the
+    // camera 1:1 through the same path as the mouse (hid::AddLookDelta; positive = right/up),
+    // timed from gameplay start like the input replays. Each segment adds exactly
+    // rate x (end - start), however the frames fall.
+    static const auto s_autoLook = [] {
+        std::vector<std::array<float, 4>> segments;
+        if (const char* value = Debug::Get("AUTOLOOK"))
+        {
+            std::array<float, 4> v{};
+            int consumed = 0;
+            while (sscanf(value, "%f,%f,%f,%f%n", &v[0], &v[1], &v[2], &v[3], &consumed) == 4)
+            {
+                segments.push_back(v);
+                value += consumed;
+                if (*value != ';')
+                    break;
+                ++value;
+            }
+        }
+        return segments;
+    }();
+    if (const int64_t start = g_gameplayStartNs.load(std::memory_order_relaxed); !s_autoLook.empty() && start != 0)
+    {
+        static float s_previous = 0.0f;
+        const int64_t nowNs = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        const float seconds = float(double(nowNs - start) * 1e-9);
+        for (const auto& v : s_autoLook)
+        {
+            const float overlap = std::min(seconds, v[1]) - std::max(s_previous, v[0]);
+            if (overlap > 0.0f)
+                hid::AddLookDelta(v[2] * overlap, v[3] * overlap);
+        }
+        s_previous = seconds;
+    }
+
     // Input recording/replay, timed from gameplay start (first 3D frames, see xenos_bridge.inl):
     //   RELIBERTY_INPUT_RECORD=<file>  writes "<ms> <buttons> <LT> <RT> <LX> <LY> <RX> <RY>" on every change
     //   RELIBERTY_INPUT_REPLAY=<file>  replaces the pad state with the recording (buttons included)

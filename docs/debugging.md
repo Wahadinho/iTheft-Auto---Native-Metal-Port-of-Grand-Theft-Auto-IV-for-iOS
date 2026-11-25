@@ -51,6 +51,9 @@ XENOS_FRAME_SUMMARY = true
 | `RENDERDOC_FRAME=<n>[,<n>]` | dev builds: trigger a RenderDoc capture at the given render frame (the layer captures the next frame; captures go to `<debug dir>/renderdoc/`). Needs the RenderDoc Vulkan layer (`librenderdoc.so`); its Arch build has no Wayland support, so run the game through Xwayland (`SDL_VIDEODRIVER=x11`) |
 | `INPUT_RECORD=<file>` / `INPUT_REPLAY=<file>` | record / replay the gamepad, timed from gameplay start (see `test/replays`) |
 | `AUTOPRESS=<frames>`, `AUTOSTICK` | press A through the start screens / hold a stick |
+| `AUTOLOOK=<start s>,<end s>,<yaw rad/s>,<pitch rad/s>[;...]` | turn the camera 1:1 like the mouse (positive = right / up), timed from gameplay start; each segment adds exactly rate x duration (issue #26) |
+| `MOUSE_LOOK=<rad per count>` | relative mouse motion turns the camera 1:1 (e.g. `0.002`; captures the mouse while the window has focus) |
+| `CAMERA_LOOK_LOG` | log heading / pitch for every camera update that took a look delta (`[CameraLook]`) |
 | `CAPTURE_AT=<s,...>` | capture (trace + screenshot + shadow and reflection maps) at these seconds |
 | `TIMEBASE_SCALE=<k>` | start with the guest clock at k times real time (0.001 <= k <= 1; `0.05` = 20x slow motion). The live file `time_scale` (below) does the same while the game runs |
 | `XENOS_EXPOSURE_SCALE=<k>` | override `[Graphics] ExposureScale` |
