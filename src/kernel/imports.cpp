@@ -1525,9 +1525,11 @@ uint32_t XMsgStartIORequest(uint32_t App, uint32_t Message, XXOVERLAPPED* lpOver
     return STATUS_SUCCESS;
 }
 
+// Only user 0 is signed in (locally), like the other XamUser* stubs: with every slot signed in the
+// game asks at startup which of the gamer profiles to use (issue #19).
 uint32_t XamUserGetSigninState(uint32_t userIndex)
 {
-    return true;
+    return userIndex == 0 ? 1 : 0; // eXUserSigninState_SignedInLocally : eXUserSigninState_NotSignedIn
 }
 
 uint32_t XamGetSystemVersion()

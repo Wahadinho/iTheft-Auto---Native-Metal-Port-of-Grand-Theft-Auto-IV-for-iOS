@@ -155,6 +155,10 @@ Debugging aids (environment variables / files on the device):
 - **Saves/profile:** overwritten saves keep the new display name; `NtWriteFile` handles NT special
   offsets and reports failures; `NtSetInformationFile` is implemented; profile settings persist in
   `~/.config/LibertyRecomp/profile_settings.bin`.
+- **Startup (issue #19):** only user 0 is signed in (`XamUserGetSigninState`); with all four slots
+  signed in the game stopped on "More than one gamer profile is signed in" until a button was
+  pressed. User 0's pad always reports as connected (`hid::GetCapabilities`, the keyboard when no
+  controller is attached), so the game boots into gameplay without any input or controller.
 - **Test tooling:** `RELIBERTY_INPUT_RECORD=<file>` / `RELIBERTY_INPUT_REPLAY=<file>` record/replay
   the pad from gameplay start; `RELIBERTY_FUNC_TRACE=1` counts guest function/branch execution per
   button press; `RELIBERTY_XENOS_TRACE_FRAMES=a-b` logs every draw, resolve and render-target fetch.
