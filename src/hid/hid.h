@@ -53,4 +53,11 @@ namespace hid
     // input. Deltas that no camera takes (menus, cutscenes) are dropped instead of piling up.
     void AddLookDelta(float yaw, float pitch);
     bool TakeLookDelta(float& yaw, float& pitch);
+
+    // Mouse wheel notches (positive: up) for the wheel bindings (patches/gta4_controls.cpp).
+    void AddWheel(int notches);
+
+    // Main thread: captures the mouse for mouse look while the window has focus in gameplay outside
+    // the pause menu, and releases it otherwise.
+    void UpdateMouseCapture();
 }

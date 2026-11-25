@@ -28,6 +28,7 @@ extern uint32_t g_executableImageBase, g_executableImageSize;
 #include "xdm.h"
 #include <user/config.h>
 #include <user/game_menu_settings.h>
+#include <hid/hid.h>
 #include <user/paths.h>
 #include <os/logger.h>
 #include <gpu/command_processor.h>
@@ -108,6 +109,7 @@ void PumpSdlEventsIfNeeded()
                 App::RequestExit(); // (already requested by the window's event watch)
         }
         GameWindow::Update();
+        hid::UpdateMouseCapture();
         GameMenuSettings::ApplyOnMainThread();
     }
 }

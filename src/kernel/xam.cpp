@@ -669,61 +669,7 @@ uint32_t XamInputGetState(uint32_t userIndex, uint32_t flags, XAMINPUT_STATE* st
     if (hid::IsInputAllowed())
         hid::GetState(userIndex, state);
 
-    auto keyboardState = SDL_GetKeyboardState(NULL);
-
-    if (GameWindow::s_isFocused && !keyboardState[SDL_SCANCODE_LALT])
-    {
-        if (keyboardState[Config::Key_LeftStickUp])
-            state->Gamepad.sThumbLY = 32767;
-        if (keyboardState[Config::Key_LeftStickDown])
-            state->Gamepad.sThumbLY = -32768;
-        if (keyboardState[Config::Key_LeftStickLeft])
-            state->Gamepad.sThumbLX = -32768;
-        if (keyboardState[Config::Key_LeftStickRight])
-            state->Gamepad.sThumbLX = 32767;
-
-        if (keyboardState[Config::Key_RightStickUp])
-            state->Gamepad.sThumbRY = 32767;
-        if (keyboardState[Config::Key_RightStickDown])
-            state->Gamepad.sThumbRY = -32768;
-        if (keyboardState[Config::Key_RightStickLeft])
-            state->Gamepad.sThumbRX = -32768;
-        if (keyboardState[Config::Key_RightStickRight])
-            state->Gamepad.sThumbRX = 32767;
-
-        if (keyboardState[Config::Key_LeftTrigger])
-            state->Gamepad.bLeftTrigger = 0xFF;
-        if (keyboardState[Config::Key_RightTrigger])
-            state->Gamepad.bRightTrigger = 0xFF;
-
-        if (keyboardState[Config::Key_DPadUp])
-            state->Gamepad.wButtons |= XAMINPUT_GAMEPAD_DPAD_UP;
-        if (keyboardState[Config::Key_DPadDown])
-            state->Gamepad.wButtons |= XAMINPUT_GAMEPAD_DPAD_DOWN;
-        if (keyboardState[Config::Key_DPadLeft])
-            state->Gamepad.wButtons |= XAMINPUT_GAMEPAD_DPAD_LEFT;
-        if (keyboardState[Config::Key_DPadRight])
-            state->Gamepad.wButtons |= XAMINPUT_GAMEPAD_DPAD_RIGHT;
-
-        if (keyboardState[Config::Key_Start])
-            state->Gamepad.wButtons |= XAMINPUT_GAMEPAD_START;
-        if (keyboardState[Config::Key_Back])
-            state->Gamepad.wButtons |= XAMINPUT_GAMEPAD_BACK;
-
-        if (keyboardState[Config::Key_LeftBumper])
-            state->Gamepad.wButtons |= XAMINPUT_GAMEPAD_LEFT_SHOULDER;
-        if (keyboardState[Config::Key_RightBumper])
-            state->Gamepad.wButtons |= XAMINPUT_GAMEPAD_RIGHT_SHOULDER;
-
-        if (keyboardState[Config::Key_A])
-            state->Gamepad.wButtons |= XAMINPUT_GAMEPAD_A;
-        if (keyboardState[Config::Key_B])
-            state->Gamepad.wButtons |= XAMINPUT_GAMEPAD_B;
-        if (keyboardState[Config::Key_X])
-            state->Gamepad.wButtons |= XAMINPUT_GAMEPAD_X;
-        if (keyboardState[Config::Key_Y])
-            state->Gamepad.wButtons |= XAMINPUT_GAMEPAD_Y;
-    }
+    // The keyboard and mouse drive the game's actions directly (patches/gta4_controls.cpp), not the pad.
 
     // Pause menu > Game > "Exit to <platform>" (kernel/io/rpf_overlay.cpp): the option jumps from the
     // Game screen to a screen single player never shows; seeing that switch, exit cleanly.

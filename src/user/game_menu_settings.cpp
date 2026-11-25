@@ -28,6 +28,11 @@ namespace
         // Applied when IDE files load, so the label says a restart is required. PREF_NETWORK_GAME_PARAM_5
         // is the same kind of unused multiplayer slot as 39 and 40; sub_82250378 ignores it.
         { "RL_DRAWDIST", "Draw distance (needs restart)", "PREF_NETWORK_GAME_PARAM_5", 41, "MENU_DISPLAY_EXTRA_5", 2 },
+        // Mouse look (patches/gta4_controls.cpp). PREF_NETWORK_GAME_PARAM_6 is another unused multiplayer
+        // slot; the game's own PREF_INVERT_MOUSE is only read by a script command on the 360. (On the
+        // Controls tab these rows would run into the controller diagram.)
+        { "RL_MSENS",    "Mouse sensitivity", "PREF_NETWORK_GAME_PARAM_6", 42, "MENU_DISPLAY_SLIDERBAR", 11 },
+        { "RL_MINV",     "Invert mouse",      "PREF_INVERT_MOUSE",         6,  "MENU_DISPLAY_ON_OFF", 2 },
     };
 
     constexpr const char* kDisplayModes[] = { "RL_FULLSCR", "RL_WINDOWED" };
@@ -50,7 +55,7 @@ namespace
 
     constexpr GameMenuSettings::Text kTexts[] =
     {
-        { "RL_GFX", "Graphics" }, { "RL_DISPMODE", "Display mode" }, { "RL_RENDRES", "Render resolution" }, { "RL_ASPECT", "Aspect ratio" },
+        { "RL_GFX", "PC settings" }, { "RL_DISPMODE", "Display mode" }, { "RL_RENDRES", "Render resolution" }, { "RL_ASPECT", "Aspect ratio" },
         { "RL_VSYNC", "VSync" }, { "RL_FPSLIM", "Frame limit" }, { "RL_TEXFILT", "Anisotropic filtering" },
         { "RL_FULLSCR", "Fullscreen" }, { "RL_WINDOWED", "Windowed" },
         { "RL_R720", "1280x720" }, { "RL_R1080", "1920x1080" }, { "RL_R1440", "2560x1440" }, { "RL_R2160", "3840x2160" },
@@ -59,6 +64,7 @@ namespace
         { "RL_ANISO2", "2x" }, { "RL_ANISO4", "4x" }, { "RL_ANISO8", "8x" }, { "RL_ANISO16", "16x" },
         { "RL_DRAWDIST", "Draw distance (needs restart)" },
         { "RL_DD1", "1x" }, { "RL_DD2", "2x" },
+        { "RL_MSENS", "Mouse sensitivity" }, { "RL_MINV", "Invert mouse" },
     };
 
     constexpr float kScales[] = { 1.0f, 1.5f, 2.0f, 3.0f };
@@ -88,6 +94,8 @@ namespace
         case 4: return Config::FPS >= FPS_MAX ? 3 : Nearest(kFps, Config::FPS);
         case 5: return Nearest(kAnisotropy, Config::AnisotropicFiltering);
         case 6: return Nearest(kDrawDistance, Config::DrawDistance);
+        case 7: return int32_t(std::lround(std::clamp(float(Config::MouseSensitivity), 0.0f, 10.0f)));
+        case 8: return Config::InvertMouse ? 1 : 0;
         }
         return 0;
     }
@@ -137,6 +145,12 @@ namespace
             // Read back at the next start (gta4_draw_distance.cpp). The running distances stay as loaded.
             Config::DrawDistance = kDrawDistance[value];
             LOGF_UTILITY("Pause menu: draw distance x{} takes effect on the next start", kDrawDistance[value]);
+            break;
+        case 7:
+            Config::MouseSensitivity = float(value);
+            break;
+        case 8:
+            Config::InvertMouse = value == 1;
             break;
         }
         g_savePending = true;

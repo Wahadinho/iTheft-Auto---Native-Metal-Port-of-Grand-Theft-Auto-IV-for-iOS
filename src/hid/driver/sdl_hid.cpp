@@ -6,7 +6,8 @@
 #include <ui/game_window.h>
 #include <kernel/xdm.h>
 #include <app.h>
-#include <debugging/debug_options.h>
+#include <patches/gta4_controls.h>
+#include <kernel/memory.h>
 
 #define TRANSLATE_INPUT(S, X) SDL_GetGamepadButton(controller, S) << FirstBitLow(X)
 #define VIBRATION_TIMEOUT_MS 5000
@@ -275,17 +276,16 @@ bool HID_OnSDLEvent(void*, SDL_Event* event)
         case SDL_EVENT_MOUSE_BUTTON_DOWN:
         case SDL_EVENT_MOUSE_BUTTON_UP:
         {
-            // RELIBERTY_MOUSE_LOOK=<radians per count>: relative mouse motion turns the camera 1:1
-            // (issue #26). For now a test switch; capturing and releasing the mouse in menus is #6.
-            static const float s_mouseLook = [] { const char* v = Debug::Get("MOUSE_LOOK"); return v ? float(atof(v)) : 0.0f; }();
-            if (s_mouseLook != 0.0f && GameWindow::s_pWindow && GameWindow::s_isFocused)
+            // Mouse look (patches/gta4_controls.cpp): while captured, motion turns the camera 1:1.
+            if (GameWindow::s_pWindow && SDL_GetWindowRelativeMouseMode(GameWindow::s_pWindow))
             {
-                if (!SDL_GetWindowRelativeMouseMode(GameWindow::s_pWindow))
-                    SDL_SetWindowRelativeMouseMode(GameWindow::s_pWindow, true);
-
                 if (event->type == SDL_EVENT_MOUSE_MOTION)
-                    hid::AddLookDelta(event->motion.xrel * s_mouseLook, -event->motion.yrel * s_mouseLook);
+                {
+                    const float scale = GTA4Controls::MouseRadiansPerCount();
+                    hid::AddLookDelta(event->motion.xrel * scale, (Config::InvertMouse ? 1.0f : -1.0f) * event->motion.yrel * scale);
+                }
 
+                hid::g_inputDevice = hid::EInputDevice::Mouse;
                 break;
             }
 
@@ -296,6 +296,10 @@ bool HID_OnSDLEvent(void*, SDL_Event* event)
 
             break;
         }
+
+        case SDL_EVENT_MOUSE_WHEEL:
+            hid::AddWheel(event->wheel.integer_y * (event->wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -1 : 1));
+            break;
 
         case SDL_EVENT_WINDOW_FOCUS_LOST:
         {
@@ -428,4 +432,17 @@ uint32_t hid::GetCapabilities(uint32_t dwUserIndex, XAMINPUT_CAPABILITIES* pCaps
     }
 
     return ERROR_SUCCESS;
+}
+
+extern std::atomic<int64_t> g_gameplayStartNs; // kernel/xam.cpp
+
+void hid::UpdateMouseCapture()
+{
+    if (!GameWindow::s_pWindow)
+        return;
+
+    const bool capture = Config::MouseLook && GameWindow::s_isFocused &&
+        g_gameplayStartNs.load(std::memory_order_relaxed) != 0 && !GTA4Controls::IsPauseMenuActive();
+    if (SDL_GetWindowRelativeMouseMode(GameWindow::s_pWindow) != capture)
+        SDL_SetWindowRelativeMouseMode(GameWindow::s_pWindow, capture);
 }

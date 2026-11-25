@@ -128,6 +128,19 @@ address = 0x824F8928           # sub_824F7F40: mr r3,r31 before bl 0x824F3658
 registers = ["r31", "f19", "f24", "f31"]
 
 [[midasm_hook]]
+name = "GTA4_AimWeaponLook"
+address = 0x82502158           # sub_82501D88 (CCamAimWeapon look): addi r3,r1,96 before the view direction
+registers = ["r31", "r28"]
+
+[[midasm_hook]]
 name = "GTA4_FollowPedHoldHeading"
 address = 0x824F857C           # sub_824F7F40: after fdivs f29 (heading rate towards the ped)
 registers = ["f29"]
+
+# Keyboard and mouse controls (issue #6, patches/gta4_controls.cpp): CControl::Update after its four
+# ioMapper updates, before it stamps the last input time.
+[[midasm_hook]]
+name = "GTA4_InjectControls"
+address = 0x821EEB20           # sub_821EEA40: li r29,0
+registers = ["r31"]
+

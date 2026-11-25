@@ -8,7 +8,7 @@
 // the distances can be scaled at load. The game copies the distance during sub_825B97D8, so
 // rewriting model info + 44 later (the live file) does not change what is on screen.
 //
-// Pause > Game > Graphics > "Draw distance (needs restart)" stores [Graphics] DrawDistance
+// Pause > Game > PC settings > "Draw distance (needs restart)" stores [Graphics] DrawDistance
 // (1 or 2; default 1). It is applied at the next start to procobj.ide and to IDE files under
 // /maps/props/. 4x and 8x are no longer offered: long 8x sessions ended in a fall pit and a
 // loading-screen hang (issue #21); RELIBERTY_DRAW_DIST_SCALE still reaches them for tests.
