@@ -1147,7 +1147,18 @@ namespace XenosBridge
     // Atlases: GTA IV renders shadow cascades separately and resolves each into its place inside
     // one larger texture (base address inside it, destination pitch = atlas width). A fetch of
     // the whole region gets a host texture composed from those resolves.
+    // The composite follows the resolves within the frame, like guest memory does: the local
+    // lights' shadow atlas (2048x2048 k_16_16_FLOAT, one dual-paraboloid tile per light) is
+    // fetched by the shadow pass's first draws (shadowsmartblit) before the game resolves this
+    // frame's light tiles into it, and by the light volumes (deferred_lighting/2) after. Composed
+    // once per frame, the volumes read the previous frame's tiles; when the game swapped two
+    // lights' tiles, a light marched against the other light's shadow map for that frame and
+    // its stencil volume collapsed (issue #15).
     // ---------------------------------------------------------------------------------------
+    // RELIBERTY_XENOS_COMPOSE_PER_FRAME: the old once-per-frame composition of atlases and mip
+    // chains, for A/B tests.
+    static const bool g_composePerFrame = Debug::Get("XENOS_COMPOSE_PER_FRAME") != nullptr;
+
     struct ResolveRegion
     {
         GuestTexture* texture;
@@ -1162,7 +1173,7 @@ namespace XenosBridge
     struct Atlas
     {
         GuestTexture* texture = nullptr;
-        uint32_t checkedFrame = ~0u;
+        uint32_t checkpoint = ~0u; // g_resolveEpoch of the last composition (frame index with XENOS_COMPOSE_PER_FRAME)
         std::unordered_map<uint32_t, uint32_t> copiedGenerations; // region base -> generation
         std::unordered_map<uint32_t, std::pair<uint32_t, uint32_t>> positions; // region base -> texel position
     };
@@ -1347,12 +1358,15 @@ namespace XenosBridge
     // level separately and resolves it to the fetch constant's mip address (levels stored one
     // after another, padded to 32x32 tiles). Sampling only the base level gave rough surfaces
     // mirror-sharp reflections (a wet look on pavement); compose the levels into one texture.
+    // Like the atlases, the chain follows the resolves within the frame: the reflection map is
+    // looked up from the frame's first draw on (a fetch constant left from the last frame) but
+    // resolved later, before deferred_lighting/23 samples it.
     struct MippedResolve
     {
         GuestTexture* texture = nullptr;
         uint32_t levels = 0;
         uint32_t generations[16]{};
-        uint32_t checkedFrame = ~0u;
+        uint32_t checkpoint = ~0u; // as Atlas::checkpoint
     };
     static std::unordered_map<uint64_t, MippedResolve> g_mippedResolves;
     static std::mutex g_debugMippedMutex;
@@ -1361,9 +1375,10 @@ namespace XenosBridge
     static GuestTexture* GetMippedResolve(uint32_t address, uint32_t mipAddress, uint32_t mipMax, uint32_t width, uint32_t height, const TextureFormatInfo& info)
     {
         auto& mipped = g_mippedResolves[(uint64_t(address) << 32) ^ (uint64_t(mipAddress) << 4) ^ mipMax];
-        if (mipped.texture != nullptr && mipped.checkedFrame == g_frameIndex)
+        const uint32_t checkpoint = g_composePerFrame ? g_frameIndex : g_resolveEpoch;
+        if (mipped.texture != nullptr && mipped.checkpoint == checkpoint)
             return mipped.texture;
-        mipped.checkedFrame = g_frameIndex;
+        mipped.checkpoint = checkpoint;
 
         // Levels that have a resolve: 0 at the base address, 1.. at the mip address.
         const ResolveRegion* regions[16]{};
@@ -1437,9 +1452,10 @@ namespace XenosBridge
             return nullptr;
         const uint64_t bytes = uint64_t(width) * height * info.bytesPerBlock;
         auto& atlas = g_atlases[(uint64_t(address) << 32) ^ (uint64_t(width) << 16) ^ height ^ (uint64_t(info.format) << 56)];
-        if (atlas.checkedFrame == g_frameIndex)
+        const uint32_t checkpoint = g_composePerFrame ? g_frameIndex : g_resolveEpoch;
+        if (atlas.checkpoint == checkpoint)
             return atlas.texture;
-        atlas.checkedFrame = g_frameIndex;
+        atlas.checkpoint = checkpoint;
 
         for (auto& [base, region] : g_resolveRegions)
         {

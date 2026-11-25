@@ -30,6 +30,7 @@ XENOS_FRAME_SUMMARY = true
 | `XENOS_NO_TEXTURE_EVICTION` | keep every fetched texture cached forever (old behaviour; overflows the 32768-entry descriptor table after ~20 minutes) |
 | `XENOS_QUAD_QUARTER` | old quad-list / triangle-fan index count (only the first quarter of every quad list drawn), A/B |
 | `XENOS_KEEP_BOUND_TEXTURES` | old texture binding cache: slots unchanged since an earlier frame stay null (reflections black while still), A/B |
+| `XENOS_COMPOSE_PER_FRAME` | old composition of resolve atlases (the local-light shadow atlas) and mip chains (the reflection paraboloid): once per frame, at the first fetch, so they lag the resolves the game makes later in the frame (issue #15) |
 | `XENOS_SHADER_OVERRIDE_DIR=<dir>` | replace game shaders that have `<dir>/<pass>_<n>.spv` (see Shader probes) |
 | `XENOS_DEBUG_PS_SHADER=<name>` | draw magenta (alpha 1, every target) instead of pixel shaders whose file name contains this, to see where and whether a pass writes |
 | `XENOS_DEBUG` | verbose Xenos bridge log |
