@@ -9,6 +9,10 @@
 // final for the frame; the view direction is built from them right after. f31 is the desired
 // pitch the camera keeps for the next frame.
 //
+// CCamAimWeapon (aiming), look input in sub_82501D88, camera in r31: pitch +504, heading +508, their
+// velocities +512 / +516, smoothed with an acceleration ramp (+520). At 0x82502158 both angles are
+// final; when locked on a target (r28) the camera aims at it instead and the look delta is left out.
+//
 // The heading also chases the ped: each frame the camera aims at the heading from its last
 // position to the ped (adjusted by sub_824F41E8, which swings it behind a moving ped), as the
 // rate f29 = (desired - heading) / dt (0x824F857C), on top of the stick's rate. While the ped
@@ -22,6 +26,7 @@
 #include <hid/hid.h>
 #include <os/logger.h>
 #include <debugging/debug_options.h>
+#include <atomic>
 #include <bit>
 #include <chrono>
 #include <cmath>
@@ -51,6 +56,12 @@ namespace
 
     constexpr auto kFollowHold = std::chrono::seconds(2);
     std::chrono::steady_clock::time_point g_lastLook;
+    std::atomic<int64_t> g_lastCameraUpdateNs{ 0 };
+
+    int64_t NowNs()
+    {
+        return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    }
 
     // RELIBERTY_CAMERA_LOOK_LOG: log the angles of every camera update that took a delta.
     bool LogEnabled()
@@ -62,8 +73,19 @@ namespace
 
 void GTA4_FollowPedLook(PPCRegister& r31, PPCRegister& f19, PPCRegister& f24, PPCRegister& f31)
 {
+    g_lastCameraUpdateNs = NowNs();
+
     float yaw, pitch;
-    if (!hid::TakeLookDelta(yaw, pitch))
+    const bool took = hid::TakeLookDelta(yaw, pitch);
+    if (LogEnabled())
+    {
+        // Every update, with or without a delta, and the time since the last one (pacing).
+        static int64_t s_frameNs = 0;
+        const int64_t nowNs = NowNs();
+        LOGF_IMPL(Utility, "CameraLook", "pace d={:.6f} frame={:.3f}", took ? yaw : 0.0f, (nowNs - s_frameNs) * 1e-6);
+        s_frameNs = nowNs;
+    }
+    if (!took)
         return;
 
     g_lastLook = std::chrono::steady_clock::now();
@@ -83,9 +105,39 @@ void GTA4_FollowPedLook(PPCRegister& r31, PPCRegister& f19, PPCRegister& f24, PP
             camera, heading, pitchAngle, yaw, pitch, f24.f64, f19.f64, LoadFloat(camera + 780));
 }
 
+void GTA4_AimWeaponLook(PPCRegister& r31, PPCRegister& r28)
+{
+    g_lastCameraUpdateNs = NowNs();
+
+    if ((r28.u32 & 0xFF) != 0)
+        return;
+
+    float yaw, pitch;
+    if (!hid::TakeLookDelta(yaw, pitch))
+        return;
+
+    constexpr float kPitchLimit = 1.45f;
+    const uint32_t camera = r31.u32;
+    const float heading = WrapAngle(LoadFloat(camera + 508) - yaw);
+    const float pitchAngle = std::clamp(LoadFloat(camera + 504) + pitch, -kPitchLimit, kPitchLimit);
+    StoreFloat(camera + 508, heading);
+    StoreFloat(camera + 504, pitchAngle);
+
+    if (LogEnabled())
+        LOGF_IMPL(Utility, "CameraLook", "aim cam=0x{:08X} heading={:.6f} pitch={:.6f} (d {:.6f} {:.6f})",
+            camera, heading, pitchAngle, yaw, pitch);
+}
+
 // sub_824F7F40 after f29 (the heading rate that chases the ped) is computed.
 void GTA4_FollowPedHoldHeading(PPCRegister& f29)
 {
     if (std::chrono::steady_clock::now() - g_lastLook < kFollowHold)
         f29.f64 = 0.0;
+}
+
+// True while a hooked camera takes the look delta (gta4_controls.cpp turns it into look-stick
+// deflection otherwise).
+bool GTA4_CameraLookActive()
+{
+    return NowNs() - g_lastCameraUpdateNs.load() < 100'000'000;
 }

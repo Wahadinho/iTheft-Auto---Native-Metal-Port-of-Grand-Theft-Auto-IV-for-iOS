@@ -121,7 +121,7 @@ namespace
                 GameMenuSettings::kScreenTitle, GameMenuSettings::kScreen));
         g_menuScreens = RpfOverlay::MenuScreens{ game, exit, -1 };
 
-        // Pause > Game > Graphics: host display settings (user/game_menu_settings.h) on a screen of
+        // Pause > Game > PC settings: host settings (user/game_menu_settings.h) on a screen of
         // their own, since the Display list does not scroll (room for one more row) and ignores
         // jump options. The screen is the multiplayer Game tab, which single player never shows,
         // its rows replaced; it draws like the Game tab. SCR_BASIC, the unused screen, doubles as

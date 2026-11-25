@@ -6,28 +6,16 @@ CONFIG_DEFINE("System", bool, ShowConsole, false, false);
 
 CONFIG_DEFINE_LOCALISED("Input", bool, AllowBackgroundInput, false, false);
 
-CONFIG_DEFINE_ENUM("Bindings", SDL_Scancode, Key_A, SDL_SCANCODE_S, false);
-CONFIG_DEFINE_ENUM("Bindings", SDL_Scancode, Key_B, SDL_SCANCODE_D, false);
-CONFIG_DEFINE_ENUM("Bindings", SDL_Scancode, Key_X, SDL_SCANCODE_A, false);
-CONFIG_DEFINE_ENUM("Bindings", SDL_Scancode, Key_Y, SDL_SCANCODE_W, false);
-CONFIG_DEFINE_ENUM("Bindings", SDL_Scancode, Key_DPadUp, SDL_SCANCODE_UNKNOWN, false);
-CONFIG_DEFINE_ENUM("Bindings", SDL_Scancode, Key_DPadDown, SDL_SCANCODE_UNKNOWN, false);
-CONFIG_DEFINE_ENUM("Bindings", SDL_Scancode, Key_DPadLeft, SDL_SCANCODE_Q, false);
-CONFIG_DEFINE_ENUM("Bindings", SDL_Scancode, Key_DPadRight, SDL_SCANCODE_E, false);
-CONFIG_DEFINE_ENUM("Bindings", SDL_Scancode, Key_Start, SDL_SCANCODE_RETURN, false);
-CONFIG_DEFINE_ENUM("Bindings", SDL_Scancode, Key_Back, SDL_SCANCODE_BACKSPACE, false);
-CONFIG_DEFINE_ENUM("Bindings", SDL_Scancode, Key_LeftTrigger, SDL_SCANCODE_1, false);
-CONFIG_DEFINE_ENUM("Bindings", SDL_Scancode, Key_RightTrigger, SDL_SCANCODE_3, false);
-CONFIG_DEFINE_ENUM("Bindings", SDL_Scancode, Key_LeftBumper, SDL_SCANCODE_UNKNOWN, false);
-CONFIG_DEFINE_ENUM("Bindings", SDL_Scancode, Key_RightBumper, SDL_SCANCODE_UNKNOWN, false);
-CONFIG_DEFINE_ENUM("Bindings", SDL_Scancode, Key_LeftStickUp, SDL_SCANCODE_UP, false);
-CONFIG_DEFINE_ENUM("Bindings", SDL_Scancode, Key_LeftStickDown, SDL_SCANCODE_DOWN, false);
-CONFIG_DEFINE_ENUM("Bindings", SDL_Scancode, Key_LeftStickLeft, SDL_SCANCODE_LEFT, false);
-CONFIG_DEFINE_ENUM("Bindings", SDL_Scancode, Key_LeftStickRight, SDL_SCANCODE_RIGHT, false);
-CONFIG_DEFINE_ENUM("Bindings", SDL_Scancode, Key_RightStickUp, SDL_SCANCODE_UNKNOWN, false);
-CONFIG_DEFINE_ENUM("Bindings", SDL_Scancode, Key_RightStickDown, SDL_SCANCODE_UNKNOWN, false);
-CONFIG_DEFINE_ENUM("Bindings", SDL_Scancode, Key_RightStickLeft, SDL_SCANCODE_UNKNOWN, false);
-CONFIG_DEFINE_ENUM("Bindings", SDL_Scancode, Key_RightStickRight, SDL_SCANCODE_UNKNOWN, false);
+// Keyboard and mouse (patches/gta4_controls.cpp): mouse look turns the camera 1:1 (sensitivity 0..10,
+// 5 = 0.002 rad per count, each 2.5 steps doubles it); the keys and buttons drive the game's actions
+// directly, independent of the controller layout chosen in the pause menu.
+CONFIG_DEFINE("KeyboardMouse", bool, MouseLook, true, false);
+CONFIG_DEFINE("KeyboardMouse", float, MouseSensitivity, 5.0f, false);
+CONFIG_DEFINE("KeyboardMouse", bool, InvertMouse, false, false);
+CONFIG_DEFINE("KeyboardMouse", std::string, Key_Walk, "Left Alt", false);
+#define GTA4_ACTION(index, name, kind, binding) CONFIG_DEFINE("KeyboardMouse", std::string, Key_##name, binding, false);
+#include <patches/gta4_actions.inl>
+#undef GTA4_ACTION
 
 CONFIG_DEFINE_LOCALISED("Audio", float, MasterVolume, 1.0f, false);
 CONFIG_DEFINE_LOCALISED("Audio", float, MusicVolume, 0.6f, false);
@@ -72,7 +60,7 @@ CONFIG_DEFINE("Graphics", int32_t, DisplayGammaType, 2, true);
 CONFIG_DEFINE("Graphics", bool, AdrenoGmemRendering, false, true);
 // DrawDistance: multiplier for ground clutter (procobj.ide) and street props (/maps/props/),
 // applied when those IDE files load. 1 or 2 (4 and 8 are rounded to 2: long sessions at 8x
-// fell through the map, issue #21). Buildings are not scaled. Pause > Game > Graphics shows it;
+// fell through the map, issue #21). Buildings are not scaled. Pause > Game > PC settings shows it;
 // a change takes effect on the next start.
 CONFIG_DEFINE("Graphics", int32_t, DrawDistance, 1, true);
 

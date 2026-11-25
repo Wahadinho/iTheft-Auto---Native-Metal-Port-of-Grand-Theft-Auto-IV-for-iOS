@@ -2,7 +2,7 @@
 
 #include <cstdint>
 
-// Host display settings in the game's own pause menu: Pause > Game > Graphics, a screen set up in
+// Host settings (display, mouse) in the game's own pause menu: Pause > Game > PC settings, a screen set up in
 // frontend_menus.xml by kernel/io/rpf_overlay.cpp (the Display list does not scroll, has no room
 // for them and ignores jump options). Each row borrows a menu setting slot the 360 game never reads (its value array,
 // prefs[] at kPrefsAddress): outside that screen the slots are kept at the current host values, so

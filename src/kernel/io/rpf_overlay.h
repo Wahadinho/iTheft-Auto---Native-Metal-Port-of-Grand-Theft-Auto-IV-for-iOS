@@ -8,7 +8,7 @@
 // memory); its entry in the re-encrypted table of contents is updated, and reads of those ranges
 // are served from memory. Used for common.rpf:
 //   data/frontend_menus.xml  an "Exit to <platform>" option in the Game menu
-//                            and Pause > Display > Graphics (user/game_menu_settings.h)
+//                            and Pause > Game > PC settings (user/game_menu_settings.h)
 //   text/*.gxt               their labels (RL_EXIT, RL_*)
 
 #include <algorithm>
@@ -47,7 +47,7 @@ namespace RpfOverlay
 
     // "Exit to <platform>" jumps from the Game screen (SCR_GAME) to a multiplayer screen single
     // player never shows; the host exits on that switch.
-    // settings: the Pause > Game > Graphics screen (see user/game_menu_settings.h);
+    // settings: the Pause > Game > PC settings screen (see user/game_menu_settings.h);
     // -1 when it could not be added.
     struct MenuScreens { int32_t game; int32_t exit; int32_t settings; };
     std::optional<MenuScreens> MenuExitScreens();

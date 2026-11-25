@@ -1249,7 +1249,45 @@ functor copied from `obj+576 +72`, the member earlier sessions logged as freed (
   pitch move it by exactly that; stick and look delta add up; a 1 rad turn while walking stays
   (0.02 rad of leftover velocity from the frame before). Without f31, pitch settled at a balance
   point (~+0.045 of +0.5); without the f29 hold, walking undid 0.95 of a 1 rad turn.
-- **Not done yet:** aiming (`CCamAimWeapon`, `sub_82502268`), sniper / first person
-  (`CCamFpsWeapon`, `sub_824F8D60`), vehicles (`CCamFollowVehicle`, `sub_824EFC80`), the other
-  cameras; native gyro (SDL sensor events into the same `hid::AddLookDelta`).
+- **CCamAimWeapon** (aiming; look input `sub_82501D88`, camera in r31): pitch `+504`, heading `+508`,
+  velocities `+512` / `+516` with an acceleration ramp `+520`. At `0x82502158` both are final; when
+  locked on (r28) the camera aims at the target and the look delta is left out. 2pi while aiming
+  returns the heading exactly, pitch +0.4 / -0.8 exact.
+- **Not done yet:** sniper / first person (`CCamFpsWeapon`, `sub_824F8D60`), vehicles
+  (`CCamFollowVehicle`, `sub_824EFC80`), the other cameras (they get the mouse as look-stick
+  deflection, see below); native gyro (SDL sensor events into the same `hid::AddLookDelta`).
+
+## Player actions and keyboard / mouse controls (2026-11-25, issue #6)
+
+- **CControl** (player 0 at `0x82ACC138`, four of 4220 bytes each): one 12-byte `ioValue` per action at
+  `+2328 + 12 * index`, the index being the `INPUT_*` order (names: 44-byte records from
+  `0x82A233A0`; `src/patches/gta4_actions.inl` lists them). `+3412` is the pad index, `+4200` the
+  time of the last input.
+- **Setup** `sub_821ED1D0` reads `prefs[PREF_CONTROL_CONFIG]` (`0x82BEC664`; PREF_* ids are the
+  name table's values minus one) and calls `rage::ioMapper::Map` (`0x82863C28`: mapper, type,
+  pad<<24 | code, ioValue*) for four 776-byte mappers at `+0 / +776 / +1552 / +3416` (64 entries
+  each, no bounds check). Types: 6 pad button (ioPad bits: A 64, B 32, X 128, Y 16, LB 4, RB 8,
+  LT 1, RT 2, Back 256, Start 2048, LS 512, RS 1024, d-pad up 4096 / down 16384 / left 32768 /
+  right 8192), 8 trigger (10 LT, 11 RT), 9 stick axis (0 LX, 1 LY, 2 RX, 3 RY). Each stick axis
+  feeds both halves of its action pair (`MOVE_LEFT` and `MOVE_RIGHT`); the getters use the first
+  while it points negative (left / up), else the second.
+- **Update** `sub_821EEA40`: the four `ioMapper::Update` (`0x82863E68`), the first three skipped
+  while the pause menu is open (byte `0x82BEC860`, what `IS_PAUSE_MENU_ACTIVE` returns), then a
+  loop that stamps `+4200` when any action is active.
+- **ioValue**: `+0` XOR mask, `+2` current, `+3` previous, `+4` / `+8` history slot / buffer. The
+  game reads `current ^ mask` (`sub_821EE5C8`: buttons 0..255, axes 127.5 at rest); a mapper source
+  replaces the current value when it is further from rest.
+- **Keyboard and mouse** (`patches/gta4_controls.cpp`): a mid-asm hook at `0x821EEB20` (after the
+  mappers) merges the `[KeyboardMouse]` bindings into the actions of the control on pad 0 the same
+  way, so they work next to the pad and the controller layout does not change them (checked with
+  Classic). In the pause menu only the frontend actions; the menu's X / Y / tab / trigger actions
+  only in the pause menu. Mouse wheel notches are one-update presses. The mouse is captured in
+  gameplay outside the pause menu; cameras without a 1:1 hook get it as look-stick deflection.
+- **Menu**: mouse sensitivity and invert are rows of Pause > Game > PC settings (on the Controls
+  tab they ran into the controller diagram).
+- **Mouse pacing**: mouse motion only arrives when the main thread pumps SDL events. Pumped at most
+  every 16 ms, 13 of 838 frames at 60 fps got no turn and the per-frame turn varied +-17 %
+  (`MOUSE_SIM`), seen as steps next to the stick, which is sampled every frame (worse at higher frame
+  limits). `XamInputGetState` (once per frame) now pumps on every call: 0 frames without a turn,
+  +-2.6 %.
 

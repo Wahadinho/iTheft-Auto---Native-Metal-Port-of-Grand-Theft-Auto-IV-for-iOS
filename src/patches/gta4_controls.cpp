@@ -1,0 +1,344 @@
+// Keyboard and mouse controls (issue #6). The game keeps one ioValue per player action in CControl
+// (player 0 at 0x82ACC138, 4220 bytes): action i (the INPUT_* index, gta4_actions.inl) at
+// +2328 + 12 * i. CControl's setup (sub_821ED1D0) maps pad buttons and axes onto them per the
+// controller layout chosen in the pause menu, through four rage::ioMapper (sub_82863C28 = Map);
+// CControl::Update (sub_821EEA40) runs the mappers, then stamps the time of the last input. Between
+// the two (0x821EEB20) the keys and mouse buttons bound in [KeyboardMouse] are merged into the
+// values the way a mapper merges its sources, so they work next to the pad and the layout does not
+// change them.
+//
+// ioValue (12 bytes): +0 the value's XOR mask, +2 the current value, +3 the previous one, +4 / +8
+// a history slot and buffer. The game reads (current ^ mask): buttons 0..255, axes 0..255 with the
+// rest at 127.5 (sub_821EE5C8). A source replaces the current value when it is further from rest.
+//
+// Mouse look: hooked cameras take the look delta 1:1 (gta4_camera_look.cpp). While none has taken it
+// lately (vehicles, the sniper scope, ...), it is turned into look-stick deflection here instead.
+
+#include <stdafx.h>
+#include "gta4_controls.h"
+#include <cpu/ppc_context.h>
+#include <kernel/memory.h>
+#include <hid/hid.h>
+#include <os/logger.h>
+#include <ui/game_window.h>
+#include <user/config.h>
+#include <debugging/debug_options.h>
+#include <SDL3/SDL.h>
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <string>
+#include <vector>
+
+bool GTA4_CameraLookActive(); // gta4_camera_look.cpp
+extern std::atomic<int64_t> g_gameplayStartNs; // kernel/xam.cpp
+
+namespace
+{
+    enum class Kind { Button, AxisNeg, AxisPos };
+
+    struct Action
+    {
+        uint32_t index;
+        const char* name;
+        Kind kind;
+        ConfigDef<std::string>* binding;
+    };
+
+    const Action kActions[] =
+    {
+#define GTA4_ACTION(index, name, kind, binding) { index, #name, Kind::kind, &Config::Key_##name },
+#include "gta4_actions.inl"
+#undef GTA4_ACTION
+    };
+
+    constexpr uint32_t kActionsOffset = 2328;
+    constexpr uint32_t kPadIndexOffset = 3412;
+    constexpr uint32_t kLookLeft = 16, kLookUp = 18;
+    constexpr uint32_t kMoveFirst = 12, kMoveLast = 15;
+    constexpr uint32_t kFrontendFirst = 64, kFrontendLast = 84;
+    constexpr uint32_t kMenuOnlyFirst = 79, kMenuOnlyLast = 84;
+
+    // A binding's inputs: scancodes, mouse buttons (1..5), wheel directions.
+    struct Input
+    {
+        enum class Type { Key, MouseButton, WheelUp, WheelDown } type;
+        int code;
+    };
+
+    std::vector<Input> Parse(const std::string& binding)
+    {
+        std::vector<Input> inputs;
+        size_t at = 0;
+        while (at <= binding.size())
+        {
+            size_t end = binding.find(',', at);
+            if (end == std::string::npos)
+                end = binding.size();
+            std::string token = binding.substr(at, end - at);
+            at = end + 1;
+            while (!token.empty() && token.front() == ' ') token.erase(token.begin());
+            while (!token.empty() && token.back() == ' ') token.pop_back();
+            if (token.empty())
+                continue;
+            if (SDL_strncasecmp(token.c_str(), "Mouse", 5) == 0 && token.size() == 6 && token[5] >= '1' && token[5] <= '5')
+            {
+                // Mouse1..5 = left, right, middle, back, forward (SDL numbers middle 2, right 3).
+                constexpr int kButtons[] = { SDL_BUTTON_LEFT, SDL_BUTTON_RIGHT, SDL_BUTTON_MIDDLE, SDL_BUTTON_X1, SDL_BUTTON_X2 };
+                inputs.push_back({ Input::Type::MouseButton, kButtons[token[5] - '1'] });
+            }
+            else if (SDL_strcasecmp(token.c_str(), "WheelUp") == 0)
+                inputs.push_back({ Input::Type::WheelUp, 0 });
+            else if (SDL_strcasecmp(token.c_str(), "WheelDown") == 0)
+                inputs.push_back({ Input::Type::WheelDown, 0 });
+            else if (SDL_strcasecmp(token.c_str(), "Comma") == 0)
+                inputs.push_back({ Input::Type::Key, int(SDL_SCANCODE_COMMA) });
+            else if (SDL_strcasecmp(token.c_str(), "Period") == 0)
+                inputs.push_back({ Input::Type::Key, int(SDL_SCANCODE_PERIOD) });
+            else if (const SDL_Scancode code = SDL_GetScancodeFromName(token.c_str()); code != SDL_SCANCODE_UNKNOWN)
+                inputs.push_back({ Input::Type::Key, int(code) });
+            else
+                LOGF_WARNING("[KeyboardMouse] unknown key \"{}\" in \"{}\"", token, binding);
+        }
+        return inputs;
+    }
+
+    struct Bindings
+    {
+        std::vector<Input> actions[std::size(kActions)];
+        std::vector<Input> walk;
+    };
+
+    const Bindings& GetBindings()
+    {
+        static const Bindings s_bindings = []
+        {
+            Bindings bindings;
+            for (size_t i = 0; i < std::size(kActions); i++)
+                bindings.actions[i] = Parse(kActions[i].binding->Value);
+            bindings.walk = Parse(Config::Key_Walk.Value);
+            return bindings;
+        }();
+        return s_bindings;
+    }
+
+    // One wheel notch is a press for one update, then a release for one.
+    struct Wheel
+    {
+        bool pressed = false;
+        bool Step(int& pending)
+        {
+            if (pressed)
+                pressed = false;
+            else if (pending > 0)
+            {
+                pending--;
+                pressed = true;
+            }
+            return pressed;
+        }
+    };
+
+    struct InputState
+    {
+        const bool* keys;
+        int keyCount;
+        SDL_MouseButtonFlags mouse;
+        bool wheelUp, wheelDown;
+
+        bool Pressed(const std::vector<Input>& inputs) const
+        {
+            for (const Input& input : inputs)
+            {
+                switch (input.type)
+                {
+                case Input::Type::Key:
+                    if (input.code < keyCount && keys[input.code])
+                        return true;
+                    break;
+                case Input::Type::MouseButton:
+                    if (mouse & SDL_BUTTON_MASK(input.code))
+                        return true;
+                    break;
+                case Input::Type::WheelUp:
+                    if (wheelUp)
+                        return true;
+                    break;
+                case Input::Type::WheelDown:
+                    if (wheelDown)
+                        return true;
+                    break;
+                }
+            }
+            return false;
+        }
+    };
+
+    // Merges `value` (as the game reads it: 0..255) into the ioValue when it is further from rest.
+    void Merge(uint8_t* io, float value, bool axis)
+    {
+        const float rest = axis ? 127.5f : 0.0f;
+        const uint8_t mask = io[0];
+        const uint8_t current = io[2] ^ mask;
+        if (std::fabs(value - rest) <= std::fabs(float(current) - rest))
+            return;
+        const uint8_t stored = uint8_t(std::lround(std::clamp(value, 0.0f, 255.0f))) ^ mask;
+        io[2] = stored;
+        if (const uint32_t history = ByteSwap(*reinterpret_cast<const uint32_t*>(io + 8)); history != 0)
+            *static_cast<uint8_t*>(g_memory.Translate(history + (uint32_t(io[4]) << 3))) = stored;
+    }
+
+    std::atomic<int> g_wheelUp{ 0 }, g_wheelDown{ 0 };
+
+    // Testing aid: RELIBERTY_AUTOKEY=<start s>,<end s>,<action>[;...] holds an action (the names in
+    // gta4_actions.inl, e.g. MoveUp, Sprint, Enter) between those times after gameplay start, as
+    // if its key were held.
+    struct AutoKey { float start, end; std::string action; };
+
+    const std::vector<AutoKey>& AutoKeys()
+    {
+        static const std::vector<AutoKey> s_keys = []
+        {
+            std::vector<AutoKey> keys;
+            if (const char* value = Debug::Get("AUTOKEY"))
+            {
+                float start, end;
+                char name[64];
+                int consumed = 0;
+                while (sscanf(value, "%f,%f,%63[A-Za-z0-9]%n", &start, &end, name, &consumed) == 3)
+                {
+                    keys.push_back({ start, end, name });
+                    value += consumed;
+                    if (*value != ';')
+                        break;
+                    ++value;
+                }
+            }
+            return keys;
+        }();
+        return s_keys;
+    }
+
+    bool AutoKeyHeld(const char* action, float seconds)
+    {
+        for (const AutoKey& key : AutoKeys())
+            if (seconds >= key.start && seconds < key.end && key.action == action)
+                return true;
+        return false;
+    }
+
+    // Mouse look for cameras without a 1:1 hook: look-stick deflection for the delta's turn rate.
+    // About 3 rad/s at full deflection; the root undoes the cameras' squared response and the
+    // offset skips the 0.25 deadzone.
+    float LookDeflection(float radians, float seconds)
+    {
+        constexpr float kFullRate = 3.0f;
+        if (radians == 0.0f || seconds <= 0.0f)
+            return 0.0f;
+        const float n = std::min(1.0f, std::sqrt(std::fabs(radians / seconds) / kFullRate));
+        return std::copysign(0.25f + 0.75f * n, radians);
+    }
+}
+
+bool GTA4Controls::IsPauseMenuActive()
+{
+    return *static_cast<const uint8_t*>(g_memory.Translate(kPauseMenuActiveAddress)) != 0;
+}
+
+float GTA4Controls::MouseRadiansPerCount()
+{
+    const float steps = std::clamp(float(Config::MouseSensitivity), 0.0f, 10.0f);
+    return 0.002f * std::exp2((steps - 5.0f) / 2.5f);
+}
+
+void hid::AddWheel(int notches)
+{
+    if (notches > 0)
+        g_wheelUp += notches;
+    else if (notches < 0)
+        g_wheelDown -= notches;
+}
+
+// CControl::Update (sub_821EEA40) after its mappers.
+void GTA4_InjectControls(PPCRegister& r31)
+{
+    const uint32_t control = r31.u32;
+    if (ByteSwap(*static_cast<const uint32_t*>(g_memory.Translate(control + kPadIndexOffset))) != 0)
+        return;
+
+    static Wheel s_wheelUp, s_wheelDown;
+    int up = g_wheelUp.exchange(0), down = g_wheelDown.exchange(0);
+    static int s_pendingUp = 0, s_pendingDown = 0;
+    s_pendingUp = std::min(s_pendingUp + up, 8);
+    s_pendingDown = std::min(s_pendingDown + down, 8);
+
+    float autoKeySeconds = -1.0f;
+    if (!AutoKeys().empty())
+        if (const int64_t start = g_gameplayStartNs.load(std::memory_order_relaxed); start != 0)
+            autoKeySeconds = float(double(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now().time_since_epoch()).count() - start) * 1e-9);
+
+    if (!GameWindow::s_isFocused && !Config::AllowBackgroundInput && autoKeySeconds < 0.0f)
+        return;
+
+    int keyCount = 0;
+    InputState input{ SDL_GetKeyboardState(&keyCount), 0, SDL_GetMouseState(nullptr, nullptr), false, false };
+    input.keyCount = keyCount;
+    input.wheelUp = s_wheelUp.Step(s_pendingUp);
+    input.wheelDown = s_wheelDown.Step(s_pendingDown);
+
+    const bool menu = GTA4Controls::IsPauseMenuActive();
+    const Bindings& bindings = GetBindings();
+    const bool walk = input.Pressed(bindings.walk);
+    uint8_t* values = static_cast<uint8_t*>(g_memory.Translate(control + kActionsOffset));
+
+    for (size_t i = 0; i < std::size(kActions); i++)
+    {
+        const Action& action = kActions[i];
+        const bool frontend = action.index >= kFrontendFirst && action.index <= kFrontendLast;
+        if (menu && !frontend)
+            continue;
+        if (!menu && action.index >= kMenuOnlyFirst && action.index <= kMenuOnlyLast)
+            continue;
+        if (!input.Pressed(bindings.actions[i]) && !(autoKeySeconds >= 0.0f && AutoKeyHeld(action.name, autoKeySeconds)))
+            continue;
+
+        uint8_t* io = values + action.index * 12;
+        switch (action.kind)
+        {
+        case Kind::Button:
+            Merge(io, 255.0f, false);
+            break;
+        case Kind::AxisNeg:
+        case Kind::AxisPos:
+        {
+            const bool move = action.index >= kMoveFirst && action.index <= kMoveLast;
+            const float amount = (move && walk ? 0.5f : 1.0f) * 127.5f;
+            Merge(io, action.kind == Kind::AxisNeg ? 127.5f - amount : 127.5f + amount, true);
+            break;
+        }
+        }
+    }
+
+    // Mouse look where no camera takes it 1:1.
+    static auto s_previous = std::chrono::steady_clock::now();
+    const auto now = std::chrono::steady_clock::now();
+    const float seconds = std::chrono::duration<float>(now - s_previous).count();
+    s_previous = now;
+    if (!menu && Config::MouseLook && !GTA4_CameraLookActive())
+    {
+        float yaw, pitch;
+        if (hid::TakeLookDelta(yaw, pitch))
+        {
+            // Right is positive on LOOK_LEFT/RIGHT, up is negative on LOOK_UP/DOWN; the pad feeds both halves.
+            const float x = 127.5f + 127.5f * LookDeflection(yaw, seconds);
+            const float y = 127.5f - 127.5f * LookDeflection(pitch, seconds);
+            for (uint32_t k = 0; k < 2; k++)
+            {
+                Merge(values + (kLookLeft + k) * 12, x, true);
+                Merge(values + (kLookUp + k) * 12, y, true);
+            }
+        }
+    }
+}

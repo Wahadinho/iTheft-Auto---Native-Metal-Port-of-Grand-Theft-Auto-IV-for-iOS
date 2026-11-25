@@ -29,7 +29,7 @@ XENOS_FRAME_SUMMARY = true
 | `XENOS_TEXTURE_LOG` | one `texlog` line per texture upload (`new`: first use; `changed`: content changed in place, with its age in frames and what noticed) and per change the cache does not look at (`missed`: base level past 256 KB, mip levels); hashes every texture in view completely each frame, so the command processor thread gets slower. Live: `texture_log` |
 | `TRACE_KEYBINDINGS` | enable the capture key (`=` or `CAPTURE_KEY`) and L3 + R3 (see Captures); off by default |
 | `STREAM_LOG` | one `[Stream]` line per second with file reads: count, size, time spent reading, longest pause between reads, the three files read most. Live: `stream_log` |
-| `DRAW_DIST_SCALE=<k>[,all\|,<text>]` | overrides Pause > Game > Graphics > Draw distance. Scale at load: the procedural ground objects of `procobj.ide` (litter, weeds), every IDE file (`all`), or the IDE files whose path contains `<text>`. The menu setting (1x or 2x; default 1x; 4x/8x only through this switch, issue #21) scales `procobj.ide` and `/maps/props/` only, and takes effect on the next start. `8,/maps/props/` works; `8,all` and `8,/maps/` break the game (Niko falls through the map: buildings at 8x swamp streaming). Changing the values live (`draw_dist_scale`) has no visible effect |
+| `DRAW_DIST_SCALE=<k>[,all\|,<text>]` | overrides Pause > Game > PC settings > Draw distance. Scale at load: the procedural ground objects of `procobj.ide` (litter, weeds), every IDE file (`all`), or the IDE files whose path contains `<text>`. The menu setting (1x or 2x; default 1x; 4x/8x only through this switch, issue #21) scales `procobj.ide` and `/maps/props/` only, and takes effect on the next start. `8,/maps/props/` works; `8,all` and `8,/maps/` break the game (Niko falls through the map: buildings at 8x swamp streaming). Changing the values live (`draw_dist_scale`) has no visible effect |
 | `DRAWDIST_NO_UNLINK` | keep removed buildings (model index -1) in the main entity list instead of unlinking them before `sub_824E1F48` walks it (old behaviour; A/B for issue #21) |
 | `DRAWDIST_NO_CHAIN_GUARD` | disable the repeated-index stops in the 16-bit LOD chains: `sub_828DC5A0` logs `chain stop` and returns distance 0, `sub_828DC650` logs `link chain stop` and leaves its loop on the end-marker path, instead of spinning (A/B for #17 and #21); also `sub_828D9DF0` (`entity chain stop`, returns -1) and `sub_828DC4F8` (`unlink stop`, skips unlinking a node missing from the slot's chain) |
 | `DRAWDIST_NO_NODE_GUARD` | log a LOD node released while already free (`node ... released while already free`, with caller stack) but let it through; by default the repeated release is dropped so the free stack never holds an index twice (issue #21) |
@@ -52,8 +52,9 @@ XENOS_FRAME_SUMMARY = true
 | `INPUT_RECORD=<file>` / `INPUT_REPLAY=<file>` | record / replay the gamepad, timed from gameplay start (see `test/replays`) |
 | `AUTOPRESS=<frames>`, `AUTOSTICK` | press A through the start screens / hold a stick |
 | `AUTOLOOK=<start s>,<end s>,<yaw rad/s>,<pitch rad/s>[;...]` | turn the camera 1:1 like the mouse (positive = right / up), timed from gameplay start; each segment adds exactly rate x duration (issue #26) |
-| `MOUSE_LOOK=<rad per count>` | relative mouse motion turns the camera 1:1 (e.g. `0.002`; captures the mouse while the window has focus) |
-| `CAMERA_LOOK_LOG` | log heading / pitch for every camera update that took a look delta (`[CameraLook]`) |
+| `AUTOKEY=<start s>,<end s>,<action>[;...]` | hold a keyboard / mouse action (names from `src/patches/gta4_actions.inl`, e.g. `MoveUp`, `Sprint`, `Pause`, `MenuRight`) between those times after gameplay start, through the same injection as the real keys (issue #6) |
+| `CAMERA_LOOK_LOG` | log heading / pitch for every camera update that took a look delta, and `pace d=<yaw> frame=<ms>` for every on-foot camera update (`[CameraLook]`) |
+| `MOUSE_SIM=<yaw rad/s>` | a steady mouse turn, delivered when SDL events are pumped like real mouse motion; with `CAMERA_LOOK_LOG` every frame should get `rate x frame` (pacing check) |
 | `CAPTURE_AT=<s,...>` | capture (trace + screenshot + shadow and reflection maps) at these seconds |
 | `TIMEBASE_SCALE=<k>` | start with the guest clock at k times real time (0.001 <= k <= 1; `0.05` = 20x slow motion). The live file `time_scale` (below) does the same while the game runs |
 | `XENOS_EXPOSURE_SCALE=<k>` | override `[Graphics] ExposureScale` |
@@ -105,7 +106,7 @@ too.
 | `framedump.request` (lines) | read back several things from one frame (see Frame dumps); `framedump.busy` exists until `framedump/` is written |
 | `capture` (touch) | dump the next frame's PM4 command stream to `frame.bin` |
 | `exposure_scale` (number) | live exposure override |
-| `resolution_scale` (number) | switch the internal resolution scale (1, 1.5, 2, 3) at the next frame, as Pause > Game > Graphics does |
+| `resolution_scale` (number) | switch the internal resolution scale (1, 1.5, 2, 3) at the next frame, as Pause > Game > PC settings does |
 | `shadow_half_pixel` (`host`, `guest`, `mirror`) | half-pixel offset of the sun shadow map geometry: `guest` (default, the fix for issue #3), `host` (old), `mirror` (the guest correction in the opposite direction, for sign checks) |
 | `texture_log`, `stream_log` (exist) | the `XENOS_TEXTURE_LOG` / `STREAM_LOG` logs while the file exists (looked at every 32 frames / once a second), to switch them on in a game that is already running; both carry `t<ms>` (SDL ticks) to line them up |
 | `draw_dist_scale` (`<k>` or `<k> all`) | rewrite the draw distance of every loaded map object in the running game: procedural ground objects only, or all objects; `1` restores the originals. Read and removed within 30 frames; the log says how many models changed |
@@ -125,7 +126,7 @@ presses (which change the game's camera).
 and the scaling to the window don't show in it.
 
 The pause menu can be driven by an input replay too (`test/replays/menu-graphics.txt` opens Pause >
-Game > Graphics and changes every row). Dev builds log `menu screen <a> -> <b>` on each screen
+Game > PC settings and changes every row). Dev builds log `menu screen <a> -> <b>` on each screen
 change (Map 3, Display 8, Game 0, Graphics 1, outside the menu 9) and warn when the game itself
 writes one of the setting slots the Graphics rows borrow. Every screenshot stalls the game for a
 moment, so short replay presses can be missed while screenshots are taken.
