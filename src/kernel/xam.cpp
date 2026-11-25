@@ -746,8 +746,8 @@ uint32_t XamInputGetState(uint32_t userIndex, uint32_t flags, XAMINPUT_STATE* st
             GameMenuSettings::Poll(screen, screens->settings);
     }
 
-    // Bug reports (dev builds): the capture key ("=" by default, see ui/game_window.cpp), or L3 + R3
-    // together, captures the current view for analysis into <debug dir>/captures/<date-time>/: frame.ppm (+ .f32), the sun shadow map, the stencil
+    // Bug reports (dev builds with [Debug] TRACE_KEYBINDINGS = true): the capture key ("=" by
+    // default, see ui/game_window.cpp), or L3 + R3 together, captures the current view for analysis into <debug dir>/captures/<date-time>/: frame.ppm (+ .f32), the sun shadow map, the stencil
     // and the reflection map, and reliberty.log with the next frame's full draw trace (marked
     // "capture N"). Uses the trace and screenshot live triggers of the Xenos bridge, one after
     // another. On handhelds, map a spare button to the key (e.g. Steam Input).
@@ -756,7 +756,8 @@ uint32_t XamInputGetState(uint32_t userIndex, uint32_t flags, XAMINPUT_STATE* st
         static bool s_wasDown = false;
         static std::atomic<bool> s_busy{ false };
         static int s_count = 0;
-        bool down = Debug::kEnabled && (state->Gamepad.wButtons & combo) == combo;
+        static const bool s_keys = Debug::Get("TRACE_KEYBINDINGS") != nullptr;
+        bool down = Debug::kEnabled && s_keys && (state->Gamepad.wButtons & combo) == combo;
         if (g_captureRequested.exchange(false))
         {
             down = true;

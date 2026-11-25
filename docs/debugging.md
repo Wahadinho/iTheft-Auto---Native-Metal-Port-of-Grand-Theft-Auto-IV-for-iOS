@@ -27,6 +27,7 @@ XENOS_FRAME_SUMMARY = true
 | `XENOS_ALIAS_LOG` | one `alias f<n>` line per frame at the first main-scene depth use: the depth resolve's colour/depth write serials, whether a restore texture is pending, and the path taken (`restore`, `color2depth`, `unimplemented`) |
 | `XENOS_PRED_LOG` | one `predskip` line per predicated packet skipped (bin select/mask, shader addresses) |
 | `XENOS_TEXTURE_LOG` | one `texlog` line per texture upload (`new`: first use; `changed`: content changed in place, with its age in frames and what noticed) and per change the cache does not look at (`missed`: base level past 256 KB, mip levels); hashes every texture in view completely each frame, so the command processor thread gets slower. Live: `texture_log` |
+| `TRACE_KEYBINDINGS` | enable the capture key (`=` or `CAPTURE_KEY`) and L3 + R3 (see Captures); off by default |
 | `STREAM_LOG` | one `[Stream]` line per second with file reads: count, size, time spent reading, longest pause between reads, the three files read most. Live: `stream_log` |
 | `DRAW_DIST_SCALE=<k>[,all\|,<text>]` | overrides Pause > Game > Graphics > Draw distance. Scale at load: the procedural ground objects of `procobj.ide` (litter, weeds), every IDE file (`all`), or the IDE files whose path contains `<text>`. The menu setting (1x or 2x; default 1x; 4x/8x only through this switch, issue #21) scales `procobj.ide` and `/maps/props/` only, and takes effect on the next start. `8,/maps/props/` works; `8,all` and `8,/maps/` break the game (Niko falls through the map: buildings at 8x swamp streaming). Changing the values live (`draw_dist_scale`) has no visible effect |
 | `DRAWDIST_NO_UNLINK` | keep removed buildings (model index -1) in the main entity list instead of unlinking them before `sub_824E1F48` walks it (old behaviour; A/B for issue #21) |
@@ -72,8 +73,9 @@ portable mode), or in `$RELIBERTY_LIVE_DIR` when that is set. It is created when
 
 ## Captures (`=` key)
 
-In a dev build, **`=`** (or L3 + R3 together) captures the current view into
-`<debug dir>/captures/<date-time>/`:
+In a dev build with `[Debug] TRACE_KEYBINDINGS = true` (off by default, so a stray key or both
+sticks clicked in play don't start one), **`=`** (or L3 + R3 together) captures the current view
+into `<debug dir>/captures/<date-time>/`:
 
 | File | Content |
 |---|---|
