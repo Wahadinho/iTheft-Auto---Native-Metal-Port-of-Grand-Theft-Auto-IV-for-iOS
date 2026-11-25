@@ -1285,4 +1285,9 @@ functor copied from `obj+576 +72`, the member earlier sessions logged as freed (
   gameplay outside the pause menu; cameras without a 1:1 hook get it as look-stick deflection.
 - **Menu**: mouse sensitivity and invert are rows of Pause > Game > PC settings (on the Controls
   tab they ran into the controller diagram).
+- **Mouse pacing**: mouse motion only arrives when the main thread pumps SDL events. Pumped at most
+  every 16 ms, 13 of 838 frames at 60 fps got no turn and the per-frame turn varied +-17 %
+  (`MOUSE_SIM`), seen as steps next to the stick, which is sampled every frame (worse at higher frame
+  limits). `XamInputGetState` (once per frame) now pumps on every call: 0 frames without a turn,
+  +-2.6 %.
 

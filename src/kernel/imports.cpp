@@ -89,14 +89,14 @@ bool IsMainThread()
     return std::this_thread::get_id() == g_kernelMainThreadId;
 }
 
-void PumpSdlEventsIfNeeded()
+static void PumpSdlEventsOnMainThread(bool everyCall)
 {
     // On macOS, SDL event pumping MUST happen on the main thread
     // Skip if we're on a worker thread to avoid Cocoa crashes
     if (!IsMainThread()) return;
     
     auto now = std::chrono::steady_clock::now();
-    if (now - g_lastSdlPumpTime >= SDL_PUMP_INTERVAL)
+    if (everyCall || now - g_lastSdlPumpTime >= SDL_PUMP_INTERVAL)
     {
         g_lastSdlPumpTime = now;
         SDL_PumpEvents();
@@ -110,8 +110,28 @@ void PumpSdlEventsIfNeeded()
         }
         GameWindow::Update();
         hid::UpdateMouseCapture();
+        // RELIBERTY_MOUSE_SIM=<yaw rad/s>: a steady mouse turn, delivered when events are pumped as
+        // real mouse motion is (pacing tests, see docs/debugging.md).
+        if (static const float s_sim = [] { const char* v = Debug::Get("MOUSE_SIM"); return v ? float(atof(v)) : 0.0f; }(); s_sim != 0.0f)
+        {
+            static auto s_last = now;
+            hid::AddLookDelta(s_sim * std::chrono::duration<float>(now - s_last).count(), 0.0f);
+            s_last = now;
+        }
         GameMenuSettings::ApplyOnMainThread();
     }
+}
+
+void PumpSdlEventsIfNeeded()
+{
+    PumpSdlEventsOnMainThread(false);
+}
+
+// Every call: XamInputGetState, once per frame, so mouse motion reaches the camera hooks every frame
+// (at most every 16 ms, a 60 fps frame sometimes got none and the next two frames' worth).
+void PumpSdlEventsForInput()
+{
+    PumpSdlEventsOnMainThread(true);
 }
 
 // =============================================================================

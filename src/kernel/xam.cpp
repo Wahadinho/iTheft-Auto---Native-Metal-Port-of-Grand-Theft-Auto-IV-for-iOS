@@ -652,7 +652,7 @@ PPC_FUNC(sub_829DA138)
     __imp__sub_829DA138(ctx, base);
 }
 
-void PumpSdlEventsIfNeeded(); // kernel/imports.cpp
+void PumpSdlEventsForInput(); // kernel/imports.cpp
 
 uint32_t XamInputGetState(uint32_t userIndex, uint32_t flags, XAMINPUT_STATE* state)
 {
@@ -663,8 +663,8 @@ uint32_t XamInputGetState(uint32_t userIndex, uint32_t flags, XAMINPUT_STATE* st
 
     // In gameplay the main thread polls the pad every frame but no longer reaches the other places
     // that let SDL process window events, so keyboard input, the capture key, Alt+Enter and window
-    // resizing would go stale. Process them here (rate-limited; only on the main thread).
-    PumpSdlEventsIfNeeded();
+    // resizing would go stale. Process them here (every frame, for mouse look; only on the main thread).
+    PumpSdlEventsForInput();
 
     if (hid::IsInputAllowed())
         hid::GetState(userIndex, state);

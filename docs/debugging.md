@@ -53,7 +53,8 @@ XENOS_FRAME_SUMMARY = true
 | `AUTOPRESS=<frames>`, `AUTOSTICK` | press A through the start screens / hold a stick |
 | `AUTOLOOK=<start s>,<end s>,<yaw rad/s>,<pitch rad/s>[;...]` | turn the camera 1:1 like the mouse (positive = right / up), timed from gameplay start; each segment adds exactly rate x duration (issue #26) |
 | `AUTOKEY=<start s>,<end s>,<action>[;...]` | hold a keyboard / mouse action (names from `src/patches/gta4_actions.inl`, e.g. `MoveUp`, `Sprint`, `Pause`, `MenuRight`) between those times after gameplay start, through the same injection as the real keys (issue #6) |
-| `CAMERA_LOOK_LOG` | log heading / pitch for every camera update that took a look delta (`[CameraLook]`) |
+| `CAMERA_LOOK_LOG` | log heading / pitch for every camera update that took a look delta, and `pace d=<yaw> frame=<ms>` for every on-foot camera update (`[CameraLook]`) |
+| `MOUSE_SIM=<yaw rad/s>` | a steady mouse turn, delivered when SDL events are pumped like real mouse motion; with `CAMERA_LOOK_LOG` every frame should get `rate x frame` (pacing check) |
 | `CAPTURE_AT=<s,...>` | capture (trace + screenshot + shadow and reflection maps) at these seconds |
 | `TIMEBASE_SCALE=<k>` | start with the guest clock at k times real time (0.001 <= k <= 1; `0.05` = 20x slow motion). The live file `time_scale` (below) does the same while the game runs |
 | `XENOS_EXPOSURE_SCALE=<k>` | override `[Graphics] ExposureScale` |

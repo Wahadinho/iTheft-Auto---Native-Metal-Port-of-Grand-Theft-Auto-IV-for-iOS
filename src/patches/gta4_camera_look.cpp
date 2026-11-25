@@ -76,7 +76,16 @@ void GTA4_FollowPedLook(PPCRegister& r31, PPCRegister& f19, PPCRegister& f24, PP
     g_lastCameraUpdateNs = NowNs();
 
     float yaw, pitch;
-    if (!hid::TakeLookDelta(yaw, pitch))
+    const bool took = hid::TakeLookDelta(yaw, pitch);
+    if (LogEnabled())
+    {
+        // Every update, with or without a delta, and the time since the last one (pacing).
+        static int64_t s_frameNs = 0;
+        const int64_t nowNs = NowNs();
+        LOGF_IMPL(Utility, "CameraLook", "pace d={:.6f} frame={:.3f}", took ? yaw : 0.0f, (nowNs - s_frameNs) * 1e-6);
+        s_frameNs = nowNs;
+    }
+    if (!took)
         return;
 
     g_lastLook = std::chrono::steady_clock::now();
