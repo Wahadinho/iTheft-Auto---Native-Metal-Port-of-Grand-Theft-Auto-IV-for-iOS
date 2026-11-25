@@ -1291,3 +1291,26 @@ functor copied from `obj+576 +72`, the member earlier sessions logged as freed (
   limits). `XamInputGetState` (once per frame) now pumps on every call: 0 frames without a turn,
   +-2.6 %.
 
+## Native gyro aim (2026-11-26, issue #26)
+
+- **Sensors**: SDL 3.4.20 reports the gyro of the DualSense / DualShock 4 (HIDAPI) and the Steam
+  Controller 2026 (`SDL_hidapi_steam_triton.c`) as `SDL_EVENT_GAMEPAD_SENSOR_UPDATE` (rad/s; x right,
+  y up, z towards the player; sensor timestamp in ns). With Steam Input on for the game, Steam owns
+  the controller and the game sees a virtual pad without one.
+- **Path** (`hid/gyro.cpp`): only while `[Gyro] GyroAim`, only the active controller's samples,
+  integrated by sensor timestamp; bias learned while the rate stays under 0.04 rad/s for 0.5 s;
+  rates under 0.01 rad/s scaled down; "Player" space (turn around the world's vertical from the
+  low-passed accelerometer, the controller's own yaw / roll counting up to 1.41x) or "Yaw". The
+  result goes to `hid::AddGyroDelta`, which only the aiming cameras take (`CCamAimWeapon`,
+  `CCamFpsWeapon`), so nothing else moves. Two sample sources at once (a connected controller and
+  `GYRO_SIM`) mixed two sensor clocks and doubled the turn; the simulation now replaces them.
+- **CCamFpsWeapon** (sniper scope / first-person aim; update `sub_824F8D60`, camera in r31): pitch
+  `+324`, heading `+328` (wrapped), velocities `+332` / `+336`; r26 points at the limits, applied as
+  `max(min(x, max), min)` with max / min at `+8` / `+12` (pitch) and `+16` / `+20` (heading). Both
+  are final at `0x824F92E8`, before the heading is applied to the ped.
+- **Stick speed while gyro aiming**: the aiming cameras' stick turn is slow (it is meant for whole
+  aiming with the stick). With gyro aim on, the hooks scale the game's own turn since their last
+  update by `[Gyro] GyroStickSpeed` (3): measured 0.544 rad without, 1.6 rad with, same stick replay.
+- **Measured headless** (`GYRO_SIM=1,0`, sensitivity 5 = 1.5x): 8.977 rad over 5.98 s of aiming
+  (1.50 rad/s); on foot no turn; PC settings shows all 11 rows.
+

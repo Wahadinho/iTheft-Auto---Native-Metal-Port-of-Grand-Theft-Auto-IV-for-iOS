@@ -33,6 +33,10 @@ namespace
         // Controls tab these rows would run into the controller diagram.)
         { "RL_MSENS",    "Mouse sensitivity", "PREF_NETWORK_GAME_PARAM_6", 42, "MENU_DISPLAY_SLIDERBAR", 11 },
         { "RL_MINV",     "Invert mouse",      "PREF_INVERT_MOUSE",         6,  "MENU_DISPLAY_ON_OFF", 2 },
+        // Native gyro aim (hid/gyro.cpp), in multiplayer episode slots the single player game does
+        // not access.
+        { "RL_GYRO",     "Gyro aim",          "PREF_EPISODIC_GAMEMODE_0",  77, "MENU_DISPLAY_ON_OFF", 2 },
+        { "RL_GSENS",    "Gyro sensitivity",  "PREF_EPISODIC_GAMEMODE_1",  78, "MENU_DISPLAY_SLIDERBAR", 11 },
     };
 
     constexpr const char* kDisplayModes[] = { "RL_FULLSCR", "RL_WINDOWED" };
@@ -65,6 +69,7 @@ namespace
         { "RL_DRAWDIST", "Draw distance (needs restart)" },
         { "RL_DD1", "1x" }, { "RL_DD2", "2x" },
         { "RL_MSENS", "Mouse sensitivity" }, { "RL_MINV", "Invert mouse" },
+        { "RL_GYRO", "Gyro aim" }, { "RL_GSENS", "Gyro sensitivity" },
     };
 
     constexpr float kScales[] = { 1.0f, 1.5f, 2.0f, 3.0f };
@@ -96,6 +101,8 @@ namespace
         case 6: return Nearest(kDrawDistance, Config::DrawDistance);
         case 7: return int32_t(std::lround(std::clamp(float(Config::MouseSensitivity), 0.0f, 10.0f)));
         case 8: return Config::InvertMouse ? 1 : 0;
+        case 9: return Config::GyroAim ? 1 : 0;
+        case 10: return int32_t(std::lround(std::clamp(float(Config::GyroSensitivity), 0.0f, 10.0f)));
         }
         return 0;
     }
@@ -151,6 +158,12 @@ namespace
             break;
         case 8:
             Config::InvertMouse = value == 1;
+            break;
+        case 9:
+            Config::GyroAim = value == 1;
+            break;
+        case 10:
+            Config::GyroSensitivity = float(value);
             break;
         }
         g_savePending = true;

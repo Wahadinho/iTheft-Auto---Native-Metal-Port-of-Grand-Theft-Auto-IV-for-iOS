@@ -13,6 +13,10 @@
 // velocities +512 / +516, smoothed with an acceleration ramp (+520). At 0x82502158 both angles are
 // final; when locked on a target (r28) the camera aims at it instead and the look delta is left out.
 //
+// CCamFpsWeapon (sniper scope / first-person aim), update sub_824F8D60, camera in r31: pitch +324,
+// heading +328, velocities +332 / +336; r26 points at the limits (pitch max +8 / min +12, heading max +16 / min +20).
+// At 0x824F92E8 both are final; the heading is applied to the ped right after.
+//
 // The heading also chases the ped: each frame the camera aims at the heading from its last
 // position to the ped (adjusted by sub_824F41E8, which swings it behind a moving ped), as the
 // rate f29 = (desired - heading) / dt (0x824F857C), on top of the stick's rate. While the ped
@@ -24,6 +28,7 @@
 #include <cpu/ppc_context.h>
 #include <kernel/memory.h>
 #include <hid/hid.h>
+#include <user/config.h>
 #include <os/logger.h>
 #include <debugging/debug_options.h>
 #include <atomic>
@@ -105,27 +110,106 @@ void GTA4_FollowPedLook(PPCRegister& r31, PPCRegister& f19, PPCRegister& f24, PP
             camera, heading, pitchAngle, yaw, pitch, f24.f64, f19.f64, LoadFloat(camera + 780));
 }
 
+namespace
+{
+    // An aiming camera's angles as the hook left them, to tell the game's own turn this frame
+    // (from the stick) for GyroStickSpeed.
+    struct AimTrack
+    {
+        uint32_t camera = 0;
+        float heading = 0.0f, pitch = 0.0f;
+        int64_t ns = 0;
+
+        // The extra turn that makes the game's own turn since the last update GyroStickSpeed times
+        // as fast, while gyro aim is on. Not on an aim's first update (the camera jumps into place).
+        void Boost(uint32_t current, float headingNow, float pitchNow, float& extraHeading, float& extraPitch) const
+        {
+            extraHeading = extraPitch = 0.0f;
+            if (!Config::GyroAim || current != camera || NowNs() - ns > 100'000'000)
+                return;
+            const float speed = std::clamp(float(Config::GyroStickSpeed), 1.0f, 10.0f) - 1.0f;
+            extraHeading = WrapAngle(headingNow - heading) * speed;
+            extraPitch = (pitchNow - pitch) * speed;
+        }
+
+        void Set(uint32_t current, float headingNow, float pitchNow)
+        {
+            camera = current;
+            heading = headingNow;
+            pitch = pitchNow;
+            ns = NowNs();
+        }
+    };
+
+    // Mouse and gyro look delta (gyro is taken only by the aiming cameras).
+    bool TakeAimDelta(float& yaw, float& pitch)
+    {
+        float gyroYaw, gyroPitch;
+        const bool mouse = hid::TakeLookDelta(yaw, pitch);
+        const bool gyro = hid::TakeGyroDelta(gyroYaw, gyroPitch);
+        yaw += gyroYaw;
+        pitch += gyroPitch;
+        return mouse || gyro;
+    }
+}
+
 void GTA4_AimWeaponLook(PPCRegister& r31, PPCRegister& r28)
 {
     g_lastCameraUpdateNs = NowNs();
 
-    if ((r28.u32 & 0xFF) != 0)
-        return;
-
+    static AimTrack s_track;
     float yaw, pitch;
-    if (!hid::TakeLookDelta(yaw, pitch))
-        return;
-
-    constexpr float kPitchLimit = 1.45f;
+    const bool look = TakeAimDelta(yaw, pitch);
     const uint32_t camera = r31.u32;
-    const float heading = WrapAngle(LoadFloat(camera + 508) - yaw);
-    const float pitchAngle = std::clamp(LoadFloat(camera + 504) + pitch, -kPitchLimit, kPitchLimit);
-    StoreFloat(camera + 508, heading);
-    StoreFloat(camera + 504, pitchAngle);
+    float heading = LoadFloat(camera + 508), pitchAngle = LoadFloat(camera + 504);
 
-    if (LogEnabled())
-        LOGF_IMPL(Utility, "CameraLook", "aim cam=0x{:08X} heading={:.6f} pitch={:.6f} (d {:.6f} {:.6f})",
-            camera, heading, pitchAngle, yaw, pitch);
+    // Locked on, the camera aims at the target: no look delta, no stick boost.
+    if ((r28.u32 & 0xFF) == 0)
+    {
+        float extraHeading, extraPitch;
+        s_track.Boost(camera, heading, pitchAngle, extraHeading, extraPitch);
+        if (look || extraHeading != 0.0f || extraPitch != 0.0f)
+        {
+            constexpr float kPitchLimit = 1.45f;
+            heading = WrapAngle(heading - yaw + extraHeading);
+            pitchAngle = std::clamp(pitchAngle + pitch + extraPitch, -kPitchLimit, kPitchLimit);
+            StoreFloat(camera + 508, heading);
+            StoreFloat(camera + 504, pitchAngle);
+
+            if (LogEnabled())
+                LOGF_IMPL(Utility, "CameraLook", "aim cam=0x{:08X} heading={:.6f} pitch={:.6f} (d {:.6f} {:.6f}, stick extra {:.6f} {:.6f})",
+                    camera, heading, pitchAngle, yaw, pitch, extraHeading, extraPitch);
+        }
+    }
+    s_track.Set(camera, heading, pitchAngle);
+}
+
+void GTA4_FpsWeaponLook(PPCRegister& r31, PPCRegister& r26)
+{
+    g_lastCameraUpdateNs = NowNs();
+
+    static AimTrack s_track;
+    float yaw, pitch;
+    const bool look = TakeAimDelta(yaw, pitch);
+    const uint32_t camera = r31.u32, limits = r26.u32;
+    float heading = LoadFloat(camera + 328), pitchAngle = LoadFloat(camera + 324);
+
+    float extraHeading, extraPitch;
+    s_track.Boost(camera, heading, pitchAngle, extraHeading, extraPitch);
+    if (look || extraHeading != 0.0f || extraPitch != 0.0f)
+    {
+        // As the game clamps them: max(min(x, max), min).
+        heading = std::max(std::min(WrapAngle(heading - yaw + extraHeading), LoadFloat(limits + 16)), LoadFloat(limits + 20));
+        pitchAngle = std::max(std::min(pitchAngle + pitch + extraPitch, LoadFloat(limits + 8)), LoadFloat(limits + 12));
+        StoreFloat(camera + 328, heading);
+        StoreFloat(camera + 324, pitchAngle);
+
+        if (LogEnabled())
+            LOGF_IMPL(Utility, "CameraLook", "fps cam=0x{:08X} heading={:.6f} pitch={:.6f} (d {:.6f} {:.6f}, stick extra {:.6f} {:.6f}, pitch {:.3f}..{:.3f}, heading {:.3f}..{:.3f})",
+                camera, heading, pitchAngle, yaw, pitch, extraHeading, extraPitch,
+                LoadFloat(limits + 12), LoadFloat(limits + 8), LoadFloat(limits + 20), LoadFloat(limits + 16));
+    }
+    s_track.Set(camera, heading, pitchAngle);
 }
 
 // sub_824F7F40 after f29 (the heading rate that chases the ped) is computed.
