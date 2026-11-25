@@ -1182,3 +1182,40 @@ nodes 1300/6000, entries 276/1500, 391/500 bounds slots used, 19 slot loads, 3 d
 `BOUNDS_NO_SLOT_GUARD` / `BOUNDS_NO_CHILD_GUARD` keep the old behaviour; by default a repeat
 slot destroy and a repeat child destroy are skipped so the next long session can survive long
 enough to log the first one.
+
+### Loading-screen hang after a mission retry: a LOD node released twice (2026-11-25)
+
+At 2x, about 98 minutes in, a failed-mission retry hung the loading screen: the guest main thread
+spun at 100% while rendering and audio went on. The log has two bounds-store bad frees
+(`0x82643DD0` path), then the `sub_828DC5A0` guard's `chain stop obj=0xA4428290 entry=0
+head=0x126 length=9 repeat=0x0`, then no more file reads. perf (user-only, `--user-callchains`,
+resolved through a `--symfs` copy of the replaced binary) put the main thread in `sub_828D9DF0`
+→ `sub_828CBED8` → `sub_828CBC60`: a third walker of the same chain, guarded by neither #17 nor
+#22.
+
+The node pool of that manager: 8-byte nodes `{ u16 next, u32 object|flags }` at `+112`, a stack
+of free 16-bit indices at `+116`, capacity `+38`, stack top `+42` (`stack[top..capacity)` are
+free). `sub_828DF0B8` pops (`stack[top++]`, the index goes to entity `+8`), `sub_828D99B8` pushes
+one index, `sub_828DC350` a batch (after a call through manager `+148`); all three take the
+critical section at `0x8312F198`. The dumped chain was `0x126 → 0x4CF → 0x9B2 → 0x274 → 0x751 →
+0x885 → 0 → 0x260 → 0x31A → 0`: nodes `0`, `0x260`, `0x31A` have object 0 and loop, and `0x885`
+still links to the freed node `0`. A node released twice sits twice on the stack, is handed to
+two chains, and the walkers (about 18 functions read `+112` and stop only at `0xFFFF`) never
+finish. #17's hang (node 0 pointing at itself, object `0xA4428250`) is the same corruption.
+
+`src/patches/gta4_lod_nodes.cpp` wraps both release functions: under the pool lock it reads the
+free part of the stack and drops an index that is already free, logging `node ... released while
+already free` with the caller stack (`DRAWDIST_NO_NODE_GUARD` logs only). `sub_828D9DF0` gets the
+seen-index stop of the other walkers (`entity chain stop`, returns -1 as at the end of the chain).
+The first logged repeat names the caller that releases twice; that is the next thing to fix.
+
+A second freeze (2026-11-25 15:14, main e825ee1 without the pool guard; radio and engine sound
+kept going, no frame after swap 102898) had the main thread in `sub_828DC4F8` (81% of samples).
+It unlinks node r5 from slot r4's chain (64-byte slots at manager `+132`, first index at `+26`,
+count byte at `+25`; called from `sub_828DEBA0` and `sub_828DF390`) and walks until the next
+index is r5, without stopping at `0xFFFF` or a repeat, so a node missing from the chain spins.
+The wrapper walks the chain under the pool lock first and skips the unlink when r5 is not in it
+(`unlink stop: node ... not in slot ...` with end/repeat/out of range and the caller stack).
+The only skipped null call in that log came just before the freeze: `lr=0x828E4584` calls a
+functor copied from `obj+576 +72`, the member earlier sessions logged as freed (`0xDDDDDDDD` at
+`+576`); possibly the use-after-free that leaves the chains inconsistent.
