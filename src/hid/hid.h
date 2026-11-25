@@ -46,4 +46,11 @@ namespace hid
     void SetProhibitedInputs(uint16_t wButtons = 0, bool leftStick = false, bool rightStick = false);
     bool IsInputAllowed();
     bool IsInputDeviceController();
+
+    // 1:1 camera look (mouse, gyro; issue #26), in radians: positive yaw turns right, positive
+    // pitch looks up. The camera hooks (patches/gta4_camera_look.cpp) take the sum once per
+    // camera update and add it to the camera's heading and pitch, after the game's own stick
+    // input. Deltas that no camera takes (menus, cutscenes) are dropped instead of piling up.
+    void AddLookDelta(float yaw, float pitch);
+    bool TakeLookDelta(float& yaw, float& pitch);
 }

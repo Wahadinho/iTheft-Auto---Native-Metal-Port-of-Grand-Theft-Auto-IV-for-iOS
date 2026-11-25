@@ -119,3 +119,15 @@ name = "GTA4_StopLinkCycle"
 address = 0x828DC730           # loop top: lhz r28,0(r25)
 registers = ["r25", "r31"]
 jump_address_on_true = 0x828DC914
+
+# 1:1 camera look (issue #26, patches/gta4_camera_look.cpp): CCamFollowPed's heading (+776) and
+# pitch (+772) are final for the frame here; f19/f24 are its pitch limits, f31 the desired pitch.
+[[midasm_hook]]
+name = "GTA4_FollowPedLook"
+address = 0x824F8928           # sub_824F7F40: mr r3,r31 before bl 0x824F3658
+registers = ["r31", "f19", "f24", "f31"]
+
+[[midasm_hook]]
+name = "GTA4_FollowPedHoldHeading"
+address = 0x824F857C           # sub_824F7F40: after fdivs f29 (heading rate towards the ped)
+registers = ["f29"]
