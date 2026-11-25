@@ -396,16 +396,21 @@ uint32_t hid::GetCapabilities(uint32_t dwUserIndex, XAMINPUT_CAPABILITIES* pCaps
     if (!pCaps)
         return ERROR_BAD_ARGUMENTS;
 
-    if (!RefreshActiveController())
-        return ERROR_DEVICE_NOT_CONNECTED;
+    // User 0's pad is always connected: without a controller it is the keyboard, which
+    // XamInputGetState merges in, so the game does not wait for a controller (issue #19).
+    Controller* controller = RefreshActiveController();
 
     memset(pCaps, 0, sizeof(*pCaps));
 
     pCaps->Type = XAMINPUT_DEVTYPE_GAMEPAD;
     pCaps->SubType = XAMINPUT_DEVSUBTYPE_GAMEPAD; // TODO: other types?
     pCaps->Flags = 0;
-    pCaps->Gamepad = g_activeController->state;
-    pCaps->Vibration = g_activeController->vibration;
+
+    if (controller)
+    {
+        pCaps->Gamepad = controller->state;
+        pCaps->Vibration = controller->vibration;
+    }
 
     return ERROR_SUCCESS;
 }
