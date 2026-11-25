@@ -9,9 +9,11 @@
 // rewriting model info + 44 later (the live file) does not change what is on screen.
 //
 // Pause > Game > Graphics > "Draw distance (needs restart)" stores [Graphics] DrawDistance
-// (1, 2, 4 or 8; default 1). It is applied at the next start to procobj.ide and to IDE files
-// under /maps/props/. Buildings stay at their own distances: scaling those (8,all and 8,/maps/)
-// makes Niko fall through the map.
+// (1 or 2; default 1). It is applied at the next start to procobj.ide and to IDE files under
+// /maps/props/. 4x and 8x are no longer offered: long 8x sessions ended in a fall pit and a
+// loading-screen hang (issue #21); RELIBERTY_DRAW_DIST_SCALE still reaches them for tests.
+// Buildings stay at their own distances: scaling those (8,all and 8,/maps/) makes Niko fall
+// through the map.
 //
 // Experiments (dev builds), overriding the menu:
 //   RELIBERTY_DRAW_DIST_SCALE=<k>[,all|,<text>]   scale at load: procobj.ide, every IDE file
@@ -25,8 +27,12 @@
 #include <kernel/memory.h>
 #include <os/logger.h>
 #include <user/config.h>
+#include <array>
+#include <atomic>
+#include <cstdint>
 #include <fstream>
 #include <mutex>
+#include <unordered_map>
 
 namespace
 {
@@ -77,6 +83,29 @@ namespace
     {
         return reinterpret_cast<be<float>*>(g_memory.base + address + 44);
     }
+
+    uint16_t GuestU16(uint32_t address)
+    {
+        return ByteSwap(*reinterpret_cast<const uint16_t*>(g_memory.base + address));
+    }
+
+    uint32_t GuestU32(uint32_t address)
+    {
+        return ByteSwap(*reinterpret_cast<const uint32_t*>(g_memory.base + address));
+    }
+
+    bool GuestReadable(uint32_t address, uint32_t size)
+    {
+        return address >= 0x10000 && uint64_t(address) + size <= 0x100000000ull;
+    }
+
+    // Issue #21: a removed building (model -1) is skipped in the game lists but the main
+    // walker's skip path does not unlink it, so the same entries are paid every walk. Track
+    // them by address so a long run can show whether the dirty set grows or is re-skipped.
+    std::mutex g_removedMutex;
+    std::unordered_map<uint32_t, uint32_t> g_removedSkips;
+    std::atomic<uint32_t> g_removedTotal{ 0 };
+    std::atomic<uint32_t> g_removedUnlinked{ 0 };
 }
 
 extern "C" PPC_FUNC(__imp__sub_825BF1C0);
@@ -101,8 +130,6 @@ PPC_FUNC(sub_825BF1C0)
         switch (int32_t(Config::DrawDistance))
         {
         case 2: g_scale = 2.0f; break;
-        case 4: g_scale = 4.0f; break;
-        case 8: g_scale = 8.0f; break;
         default: g_scale = 1.0f; break;
         }
         if (g_scale != 1.0f)
@@ -178,12 +205,149 @@ void DrawDistance::PollLive()
 // stale list entry.
 bool GTA4_SkipRemovedEntity(PPCRegister& r31)
 {
-    const int16_t model = int16_t(ByteSwap(*reinterpret_cast<const uint16_t*>(g_memory.base + r31.u32 + 46)));
+    const uint32_t entity = r31.u32;
+    const int16_t model = int16_t(ByteSwap(*reinterpret_cast<const uint16_t*>(g_memory.base + entity + 46)));
     if (model != -1)
         return false;
-    static std::atomic<uint32_t> s_skipped{ 0 };
-    const uint32_t skipped = ++s_skipped;
-    if ((skipped & (skipped - 1)) == 0) // 1, 2, 4, 8, ...
-        LOGF_IMPL(Utility, "DrawDistance", "skipped a removed building in a game list (entity 0x{:08X}, {} so far)", r31.u32, skipped);
+    const uint32_t total = ++g_removedTotal;
+    uint32_t count = 0;
+    size_t unique = 0;
+    {
+        std::lock_guard lock(g_removedMutex);
+        count = ++g_removedSkips[entity];
+        unique = g_removedSkips.size();
+    }
+    if ((total & (total - 1)) == 0) // 1, 2, 4, 8, ...
+        LOGF_IMPL(Utility, "DrawDistance", "skipped a removed building in a game list (entity 0x{:08X}, {} so far)", entity, total);
+    if ((total % 4096) == 0)
+        LOGF_IMPL(Utility, "DrawDistance", "removed skips {} ({} unique entities), last 0x{:08X} skipped {} times", total, unique, entity, count);
+    if (count >= 16 && (count & (count - 1)) == 0)
+        LOGF_IMPL(Utility, "DrawDistance", "removed entity 0x{:08X} is still in a game list (skipped {} times)", entity, count);
     return true;
+}
+
+// sub_824E1F48 walks a singly linked list { entity, next } whose head is at *(r4). Its midasm
+// skip path (GTA4_SkipRemovedEntity) leaves the removed node in the list; unlink it here so a
+// long raised-distance session does not keep paying for (and growing) the stale entries.
+extern "C" PPC_FUNC(__imp__sub_824E1F48);
+PPC_FUNC(sub_824E1F48)
+{
+    static const bool s_unlink = Debug::Get("DRAWDIST_NO_UNLINK") == nullptr;
+    if (s_unlink)
+    {
+        const uint32_t head = ctx.r4.u32;
+        if (GuestReadable(head, 4))
+        {
+            uint32_t location = head;
+            uint32_t node = GuestU32(location);
+            uint32_t visited = 0, unlinked = 0;
+            bool truncated = false;
+            while (node != 0)
+            {
+                if (!GuestReadable(node, 8) || ++visited > 65536)
+                {
+                    truncated = true;
+                    break;
+                }
+                const uint32_t entity = GuestU32(node);
+                const uint32_t next = GuestU32(node + 4);
+                if (GuestReadable(entity, 48) && int16_t(GuestU16(entity + 46)) == -1)
+                {
+                    *reinterpret_cast<be<uint32_t>*>(g_memory.base + location) = next;
+                    ++unlinked;
+                    node = next;
+                    continue;
+                }
+                location = node + 4;
+                node = next;
+            }
+            if (unlinked != 0)
+            {
+                const uint32_t total = g_removedUnlinked.fetch_add(unlinked) + unlinked;
+                if ((total & (total - 1)) == 0)
+                    LOGF_IMPL(Utility, "DrawDistance", "unlinked {} removed entities from the main list ({} total)", unlinked, total);
+            }
+            if (truncated)
+            {
+                static std::atomic<int> s_warn{ 0 };
+                if (s_warn.fetch_add(1) < 5)
+                    LOGF_IMPL(Utility, "DrawDistance", "main list walk stopped after {} nodes (unlinked {}, head 0x{:08X})", visited, unlinked, head);
+            }
+        }
+    }
+    __imp__sub_824E1F48(ctx, base);
+}
+
+// sub_828DC5A0 follows the 16-bit index chain of one LOD entry (array +112, head at entry +26).
+// A repeated index makes it spin; the 2026-11-24 loading-screen hang was here (0x828DC5F4).
+// Stop on a repeat or an unreadable node, log the chain and return a safe distance.
+extern "C" PPC_FUNC(__imp__sub_828DC5A0);
+PPC_FUNC(sub_828DC5A0)
+{
+    static const bool s_guard = Debug::Get("DRAWDIST_NO_CHAIN_GUARD") == nullptr;
+    if (s_guard)
+    {
+        const uint32_t object = ctx.r3.u32;
+        const uint32_t entryIndex = ctx.r4.u32;
+        if (GuestReadable(object, 136))
+        {
+            const uint32_t entries = GuestU32(object + 132);
+            const uint64_t entry64 = uint64_t(entries) + uint64_t(entryIndex) * 64;
+            const uint32_t array = GuestU32(object + 112);
+            if (entry64 <= 0xFFFFFFFFull && GuestReadable(uint32_t(entry64), 28))
+            {
+                const uint32_t entry = uint32_t(entry64);
+                const uint32_t head = GuestU16(entry + 26);
+                uint32_t index = head;
+                thread_local std::array<uint32_t, 65536> seen{};
+                thread_local uint32_t generation = 0;
+                if (++generation == 0)
+                {
+                    seen.fill(0);
+                    generation = 1;
+                }
+                uint32_t length = 0, repeated = 0;
+                bool corrupt = false, unreadable = false;
+                while (index != 0xFFFF)
+                {
+                    if (seen[index] == generation)
+                    {
+                        repeated = index;
+                        corrupt = true;
+                        break;
+                    }
+                    seen[index] = generation;
+                    if (++length >= 65536)
+                    {
+                        corrupt = true;
+                        break;
+                    }
+                    const uint64_t node64 = uint64_t(array) + uint64_t(index) * 8;
+                    if (node64 > 0xFFFFFFFFull || !GuestReadable(uint32_t(node64), 8))
+                    {
+                        unreadable = true;
+                        corrupt = true;
+                        break;
+                    }
+                    index = GuestU16(uint32_t(node64));
+                }
+                if (corrupt)
+                {
+                    static std::atomic<int> s_logs{ 0 };
+                    if (s_logs.fetch_add(1) < 5)
+                        LOGF_IMPL(Utility, "DrawDistance", "chain stop obj=0x{:08X} entry={} head=0x{:X} length={} repeat=0x{:X} array=0x{:08X} unreadable={}",
+                            object, entryIndex, head, length, repeated, array, unreadable);
+                    ctx.f1.f64 = 0.0;
+                    return;
+                }
+                if (length >= 4096)
+                {
+                    static std::atomic<int> s_long{ 0 };
+                    if (s_long.fetch_add(1) < 5)
+                        LOGF_IMPL(Utility, "DrawDistance", "long chain obj=0x{:08X} entry={} length={} head=0x{:X}", object, entryIndex, length, head);
+                }
+            }
+        }
+    }
+    __imp__sub_828DC5A0(ctx, base);
 }

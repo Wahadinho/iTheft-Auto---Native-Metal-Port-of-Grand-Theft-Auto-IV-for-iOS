@@ -21,6 +21,7 @@
 #include <ui/game_window.h>
 #include <patches/aspect_ratio_patches.h>
 #include <patches/gta4_draw_distance.h>
+#include <patches/gta4_bounds_store.h>
 #include <patches/gta4_test_switches.h>
 #include <user/config.h>
 #include <sdl_listener.h>
@@ -93,6 +94,10 @@
 #include "shader/hlsl/copy_vs.hlsl.spirv.h"
 #include "shader/hlsl/copy_color_ps.hlsl.spirv.h"
 #include "shader/hlsl/copy_depth_ps.hlsl.spirv.h"
+#ifdef RELIBERTY_DEBUG_TOOLS
+#include "renderdoc_app.h"
+#include <dlfcn.h>
+#endif
 #include "shader/hlsl/csd_filter_ps.hlsl.spirv.h"
 #include "shader/hlsl/csd_no_tex_vs.hlsl.spirv.h"
 #include "shader/hlsl/csd_vs.hlsl.spirv.h"
@@ -262,6 +267,58 @@ static RenderFramebuffer* g_framebuffer;
 // recreated for a new resolution scale, see XenosBridge::ProcRescale).
 static std::unordered_map<uint64_t, std::unique_ptr<RenderFramebuffer>> g_mrtFramebuffers;
 static uint32_t g_renderFrameIndex = 0; // render thread frame count (debug logging)
+#ifdef RELIBERTY_DEBUG_TOOLS
+// Dev builds: RELIBERTY_RENDERDOC_FRAME=<n[,n...]> triggers a RenderDoc capture of the frame(s)
+// around the given render frame numbers (the layer starts capturing at the next frame boundary,
+// so trigger at the end of the frame; see docs/debugging.md). Captures go to
+// <debug dir>/renderdoc/.
+static void MaybeTriggerRenderDocCapture()
+{
+    static const char* s_frames = Debug::Get("RENDERDOC_FRAME");
+    if (s_frames == nullptr)
+        return;
+    static RENDERDOC_API_1_6_0* s_api = [] () -> RENDERDOC_API_1_6_0* {
+        void* lib = dlopen("librenderdoc.so", RTLD_NOW | RTLD_LOCAL);
+        if (lib == nullptr)
+        {
+            LOGF_IMPL(Utility, "Video", "RenderDoc API not available: {}", dlerror());
+            return nullptr;
+        }
+        auto getApi = reinterpret_cast<pRENDERDOC_GetAPI>(dlsym(lib, "RENDERDOC_GetAPI"));
+        void* api = nullptr;
+        if (getApi == nullptr || getApi(eRENDERDOC_API_Version_1_6_0, &api) != 1 || api == nullptr)
+        {
+            LOGF_IMPL(Utility, "Video", "{}", "RenderDoc GetAPI failed");
+            return nullptr;
+        }
+        RENDERDOC_API_1_6_0* result = static_cast<RENDERDOC_API_1_6_0*>(api);
+        std::string dir = Debug::LiveDirectory().string() + "/renderdoc";
+        std::error_code ec;
+        std::filesystem::create_directories(dir, ec);
+        const std::string path = dir + "/cap";
+        result->SetCaptureFilePathTemplate(path.c_str());
+        LOGF_IMPL(Utility, "Video", "RenderDoc capture template {}", path);
+        return result;
+    }();
+    if (s_api == nullptr)
+        return;
+    // Trigger when the current index is one of the listed frames (comma separated).
+    for (const char* p = s_frames; *p; )
+    {
+        char* end = nullptr;
+        const long frame = strtol(p, &end, 10);
+        if (end == p)
+            break;
+        if (frame == long(g_renderFrameIndex))
+        {
+            s_api->TriggerCapture();
+            LOGF_IMPL(Utility, "Video", "RenderDoc capture triggered at frame {}", g_renderFrameIndex);
+            break;
+        }
+        p = *end == ',' ? end + 1 : end;
+    }
+}
+#endif
 // RELIBERTY_GPU_PROFILE_FRAME=<n>: GPU timestamps at every framebuffer change of render frame n,
 // logged per pass once the frame finished on the GPU.
 static constexpr uint32_t kProfileQueries = 1024;
@@ -3438,6 +3495,9 @@ static void ProcExecuteCommandList(const RenderCommand& cmd)
         g_profileRecorded = true;
     }
     commandList->end();
+#ifdef RELIBERTY_DEBUG_TOOLS
+    MaybeTriggerRenderDocCapture();
+#endif
     ++g_renderFrameIndex;
 
     if (g_swapChainValid)
@@ -5257,10 +5317,25 @@ static void FlushRenderStateForRenderThread()
 
     AddBarrier(renderTarget, RenderTextureLayout::COLOR_WRITE);
     AddBarrier(depthStencil, RenderTextureLayout::DEPTH_WRITE);
+    // Debug: every draw is its own render pass (loadOp LOAD, no subpass dependencies) and texture
+    // barriers are only emitted on layout changes, so successive depth/stencil attachment accesses
+    // get no memory dependency. RELIBERTY_XENOS_DEPTH_BARRIER forces a same-layout depth/stencil
+    // barrier for every draw that binds one (A/B for an attachment hazard).
+    static const bool s_depthBarrier = Debug::Get("XENOS_DEPTH_BARRIER") != nullptr;
+    if (s_depthBarrier && depthStencil != nullptr && depthStencil->texture != nullptr)
+        g_barrierMap[depthStencil->texture] = RenderTextureLayout::DEPTH_WRITE;
 
     FlushBarriers();
 
     SetFramebuffer(renderTarget, depthStencil, false);
+    // Debug: RELIBERTY_XENOS_FORCE_VIEWPORT re-sends the dynamic viewport and scissor for every
+    // draw (internal passes set their own; A/B for a stale dynamic state).
+    static const bool s_forceViewport = Debug::Get("XENOS_FORCE_VIEWPORT") != nullptr;
+    if (s_forceViewport)
+    {
+        g_dirtyStates.viewport = true;
+        g_dirtyStates.scissorRect = true;
+    }
     FlushViewport();
 
     auto& commandList = g_commandLists[g_frame];
