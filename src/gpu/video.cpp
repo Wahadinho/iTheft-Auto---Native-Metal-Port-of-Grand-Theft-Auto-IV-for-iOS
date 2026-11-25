@@ -5257,10 +5257,25 @@ static void FlushRenderStateForRenderThread()
 
     AddBarrier(renderTarget, RenderTextureLayout::COLOR_WRITE);
     AddBarrier(depthStencil, RenderTextureLayout::DEPTH_WRITE);
+    // Debug: every draw is its own render pass (loadOp LOAD, no subpass dependencies) and texture
+    // barriers are only emitted on layout changes, so successive depth/stencil attachment accesses
+    // get no memory dependency. RELIBERTY_XENOS_DEPTH_BARRIER forces a same-layout depth/stencil
+    // barrier for every draw that binds one (A/B for an attachment hazard).
+    static const bool s_depthBarrier = Debug::Get("XENOS_DEPTH_BARRIER") != nullptr;
+    if (s_depthBarrier && depthStencil != nullptr && depthStencil->texture != nullptr)
+        g_barrierMap[depthStencil->texture] = RenderTextureLayout::DEPTH_WRITE;
 
     FlushBarriers();
 
     SetFramebuffer(renderTarget, depthStencil, false);
+    // Debug: RELIBERTY_XENOS_FORCE_VIEWPORT re-sends the dynamic viewport and scissor for every
+    // draw (internal passes set their own; A/B for a stale dynamic state).
+    static const bool s_forceViewport = Debug::Get("XENOS_FORCE_VIEWPORT") != nullptr;
+    if (s_forceViewport)
+    {
+        g_dirtyStates.viewport = true;
+        g_dirtyStates.scissorRect = true;
+    }
     FlushViewport();
 
     auto& commandList = g_commandLists[g_frame];
