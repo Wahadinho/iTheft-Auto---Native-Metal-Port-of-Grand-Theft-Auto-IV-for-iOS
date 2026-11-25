@@ -72,6 +72,7 @@ set(RELIBERTY_CXX_SOURCES
     "patches/gta4_draw_distance.cpp" # draw distance of procedural ground objects (issue #7)
     "patches/gta4_bounds_store.cpp" # bounds/collision store diagnostics (issue #21)
     "patches/gta4_link_cycle.cpp" # stop a u16 index chain that points back at itself (#17)
+    "patches/gta4_lod_nodes.cpp" # LOD node pool: drop repeated releases (issue #21)
     "patches/gta4_test_switches.cpp" # switches for reproducible tests (no traffic)
 
     "ui/game_window.cpp"
