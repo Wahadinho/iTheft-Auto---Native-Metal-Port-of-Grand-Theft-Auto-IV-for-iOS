@@ -107,3 +107,15 @@ name = "GTA4_SkipRemovedEntity"
 address = 0x8222160C           # sub_82221530: lhz r11,46(r31) (model index)
 registers = ["r31"]
 jump_address_on_true = 0x82221A64
+
+# sub_828DC650 walks a u16 index chain and stops only at 0xFFFF. A slot whose next index is
+# itself (the hung scan: index 0 at 0xA4429A80, object 0xA4428250) never reaches that marker.
+[[midasm_hook]]
+name = "GTA4_ResetLinkScan"
+address = 0x828DC650           # sub_828DC650 entry
+
+[[midasm_hook]]
+name = "GTA4_StopLinkCycle"
+address = 0x828DC730           # loop top: lhz r28,0(r25)
+registers = ["r25", "r31"]
+jump_address_on_true = 0x828DC914

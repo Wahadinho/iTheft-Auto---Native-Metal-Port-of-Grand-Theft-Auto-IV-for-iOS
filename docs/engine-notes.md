@@ -1116,6 +1116,9 @@ The patch now unlinks `model == -1` nodes before `sub_824E1F48` runs (switch
 `DRAWDIST_NO_UNLINK` keeps the old behaviour), logs `removed skips N (M unique entities)` and
 `removed entity ... still in a game list (skipped N times)`, and stops `sub_828DC5A0` on a
 repeated index or unreadable node with `chain stop ...` (switch `DRAWDIST_NO_CHAIN_GUARD`).
+`sub_828DC650` (the first hang, a slot whose next index was itself) has the same stop since
+2026-11-25: a midasm hook at the loop top (`0x828DC730`, `lhz r28,0(r25)`) jumps to
+`0x828DC914`, the instruction after the loop's `bne` on `0xFFFF`, and logs `link chain stop`.
 The chain stop is a stopgap; the root is the stale entry, so the removed-entity path in the
 chain needs the same unlink/clear treatment if the logs show the guard firing.
 
