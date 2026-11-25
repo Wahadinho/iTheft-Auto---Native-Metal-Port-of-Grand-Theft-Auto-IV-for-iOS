@@ -83,7 +83,11 @@ namespace
             if (token.empty())
                 continue;
             if (SDL_strncasecmp(token.c_str(), "Mouse", 5) == 0 && token.size() == 6 && token[5] >= '1' && token[5] <= '5')
-                inputs.push_back({ Input::Type::MouseButton, token[5] - '0' });
+            {
+                // Mouse1..5 = left, right, middle, back, forward (SDL numbers middle 2, right 3).
+                constexpr int kButtons[] = { SDL_BUTTON_LEFT, SDL_BUTTON_RIGHT, SDL_BUTTON_MIDDLE, SDL_BUTTON_X1, SDL_BUTTON_X2 };
+                inputs.push_back({ Input::Type::MouseButton, kButtons[token[5] - '1'] });
+            }
             else if (SDL_strcasecmp(token.c_str(), "WheelUp") == 0)
                 inputs.push_back({ Input::Type::WheelUp, 0 });
             else if (SDL_strcasecmp(token.c_str(), "WheelDown") == 0)
