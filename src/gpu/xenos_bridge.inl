@@ -11,6 +11,9 @@
 // Set by the L3+R3 capture (kernel/xam.cpp) while it runs: extra debug copies are made.
 std::atomic<bool> g_xenosCaptureActive{ false };
 
+// The render camera for the streaming trace (patches/gta4_streaming_trace.cpp).
+float g_streamTraceCamera[3]{};
+
 namespace XenosBridge
 {
     // Registers live in guest memory at 0x7FC80000 (big endian), written by the command processor.
@@ -771,6 +774,7 @@ namespace XenosBridge
     // the frame (content is rechecked once per frame, which the first miss of the frame still does).
     static uint32_t g_resolveEpoch = 0;
     static uint32_t g_frameIndex = 0;
+    static uint32_t g_streamTraceCameraFrame = UINT32_MAX;
     static const char* g_lastFinalPass = "none"; // the last tone mapping pass drawn (debug screenshots)
 
     // RELIBERTY_XENOS_FRAME_SUMMARY: one line per frame about the sun pass (deferred_lighting/21):
@@ -4640,6 +4644,21 @@ namespace XenosBridge
         // light log below) jumps between two frames, so uploads and file reads can be counted from the
         // first frame of a cutscene shot or a teleport.
         static uint32_t s_cameraFrame = UINT32_MAX;
+        // RELIBERTY_STREAM_TRACE: the render camera (VS c15 of the deferred base pass), compared
+        // with the game's streaming focus in patches/gta4_streaming_trace.cpp (issue #34).
+        static const bool s_streamTrace = Debug::Get("STREAM_TRACE") != nullptr;
+        if (s_streamTrace && psContainer != nullptr && g_streamTraceCameraFrame != g_frameIndex)
+        {
+            GuestShader* basePs = GetShader(psContainer, ResourceType::PixelShader);
+            const std::string_view ps(basePs != nullptr && basePs->shaderCacheEntry != nullptr ? basePs->shaderCacheEntry->filename : "");
+            if (ps == "shaders/deferred_lighting/21.xsh" || ps == "shaders/deferred_lighting/23.xsh")
+            {
+                const auto* aluRaw = reinterpret_cast<const uint32_t*>(g_memory.base + 0x7FC80000 + SHADER_CONSTANT_ALU * 4);
+                for (uint32_t i = 0; i < 3; i++)
+                    g_streamTraceCamera[i] = std::bit_cast<float>(ByteSwap(aluRaw[15 * 4 + i]));
+                g_streamTraceCameraFrame = g_frameIndex;
+            }
+        }
         if (s_cameraFrame != g_frameIndex && psContainer != nullptr && TextureLogEnabled())
         {
             GuestShader* sunPs = GetShader(psContainer, ResourceType::PixelShader);

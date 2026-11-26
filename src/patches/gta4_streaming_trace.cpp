@@ -20,6 +20,8 @@
 #include <SDL3/SDL.h>
 #include <algorithm>
 #include <chrono>
+#include <bit>
+#include <cmath>
 #include <cstdint>
 #include <map>
 #include <mutex>
@@ -192,6 +194,67 @@ PPC_FUNC(sub_82642F28)
     }
 }
 
+// The range test (issue #34). sub_824E1F48 (called through 0x820F8078) walks a list of placed
+// entities { entity, next } and requests the model of each whose position (entity +16, or the
+// matrix at entity +32, +48) is within entity +80 plus 20 m of the point at r3 +0/+4/+8. Logged once
+// a second: that focus point against the render camera, and entity +80 against the model's
+// distance (model infos 0x82AAD8D0[entity +46], +44): the effective request distance.
+extern float g_streamTraceCamera[3];
+
+void StreamTraceRangeTest(uint32_t focus, uint32_t head)
+{
+    if (TraceMode() == 0 || focus < 0x10000 || head < 0x10000)
+        return;
+    auto f32 = [](uint32_t address) { return std::bit_cast<float>(GuestU32(address)); };
+    static std::mutex s_lock;
+    static uint64_t s_second = 0;
+    static uint32_t s_calls = 0, s_entities = 0, s_inRange = 0;
+    static std::vector<float> s_ratios, s_inRangeModelDistance;
+    std::lock_guard lock(s_lock);
+    ++s_calls;
+    uint32_t node = GuestU32(head);
+    const float fx = f32(focus), fy = f32(focus + 4), fz = f32(focus + 8);
+    for (uint32_t n = 0; node >= 0x10000 && n < 4096; n++)
+    {
+        const uint32_t entity = GuestU32(node);
+        node = GuestU32(node + 4);
+        if (entity < 0x10000)
+            continue;
+        const int16_t model = int16_t(ByteSwap(*reinterpret_cast<const uint16_t*>(g_memory.base + entity + 46)));
+        if (model < 0)
+            continue;
+        const uint32_t info = GuestU32(0x82AAD8D0 + uint32_t(model) * 4);
+        if (info < 0x10000)
+            continue;
+        const float radius = f32(entity + 80), modelDistance = f32(info + 44);
+        ++s_entities;
+        if (modelDistance > 1.0f && s_ratios.size() < 100000)
+            s_ratios.push_back(radius / modelDistance);
+        const uint32_t matrix = GuestU32(entity + 32);
+        const uint32_t position = matrix >= 0x10000 ? matrix + 48 : entity + 16;
+        const float dx = f32(position) - fx, dy = f32(position + 4) - fy, dz = f32(position + 8) - fz;
+        if (dx * dx + dy * dy + dz * dz < (radius + 20.0f) * (radius + 20.0f))
+        {
+            ++s_inRange;
+            if (s_inRangeModelDistance.size() < 100000)
+                s_inRangeModelDistance.push_back(modelDistance);
+        }
+    }
+    const uint64_t second = SDL_GetTicks() / 1000;
+    if (second == s_second)
+        return;
+    auto pct = [](std::vector<float>& v, float p) { if (v.empty()) return 0.0f; std::sort(v.begin(), v.end()); return v[size_t(p * (v.size() - 1))]; };
+    const float cx = g_streamTraceCamera[0], cy = g_streamTraceCamera[1], cz = g_streamTraceCamera[2];
+    const float offset = std::sqrt((cx - fx) * (cx - fx) + (cy - fy) * (cy - fy) + (cz - fz) * (cz - fz));
+    LOGF_IMPL(Utility, "StreamTrace", "range t{} calls {} entities {} in range {}: radius / model distance p10 {:.2f} p50 {:.2f} p90 {:.2f}, model distance of in-range p50 {:.0f}; focus {:.1f} {:.1f} {:.1f} (r3 0x{:08X}) camera {:.1f} {:.1f} {:.1f}, {:.1f} m apart",
+        second * 1000, s_calls, s_entities, s_inRange, pct(s_ratios, 0.1f), pct(s_ratios, 0.5f), pct(s_ratios, 0.9f), pct(s_inRangeModelDistance, 0.5f),
+        fx, fy, fz, focus, cx, cy, cz, offset);
+    s_second = second;
+    s_calls = s_entities = s_inRange = 0;
+    s_ratios.clear();
+    s_inRangeModelDistance.clear();
+}
+
 // The per-frame processor (returns after its 8 ms budget or when the head entry is not read yet).
 extern "C" PPC_FUNC(__imp__sub_826430B0);
 PPC_FUNC(sub_826430B0)
@@ -217,4 +280,65 @@ PPC_FUNC(sub_826430B0)
         ++g_second.framesBusy;
         g_second.frameTime.Add(time);
     }
+}
+
+// The detail (LOD) scale (issue #34). The worker sub_82221530(first, last, scene) keeps an entity
+// when its distance is within entity +80 (the model's IDE distance) times scene +2340. For the
+// main camera, sub_8222AF80 sets scene +2340 = scene +2276 times the float at 0x82A2BDA4 (scene
+// = the pointer at 0x82F1CE28), and scene +2336 from +708 of its other argument. Logged once a
+// second with RELIBERTY_STREAM_TRACE: those inputs and the scales the worker is called with.
+namespace
+{
+    float GuestF32(uint32_t address)
+    {
+        return std::bit_cast<float>(GuestU32(address));
+    }
+}
+
+extern "C" PPC_FUNC(__imp__sub_8222AF80);
+PPC_FUNC(sub_8222AF80)
+{
+    __imp__sub_8222AF80(ctx, base);
+    if (TraceMode() == 0)
+        return;
+    static uint64_t s_second = 0;
+    const uint64_t second = SDL_GetTicks() / 1000;
+    if (second == s_second)
+        return;
+    s_second = second;
+    const uint32_t scene = GuestU32(0x82F1CE28);
+    if (scene < 0x10000)
+        return;
+    LOGF_IMPL(Utility, "StreamTrace", "lod t{} scene 0x{:08X}: +2276 {:.4f} x global 0x82A2BDA4 {:.4f} = +2340 {:.4f}, +2336 {:.4f}",
+        second * 1000, scene, GuestF32(scene + 2276), GuestF32(0x82A2BDA4), GuestF32(scene + 2340), GuestF32(scene + 2336));
+}
+
+extern "C" PPC_FUNC(__imp__sub_82221530);
+PPC_FUNC(sub_82221530)
+{
+    if (TraceMode() != 0)
+    {
+        static std::mutex s_lock;
+        static uint64_t s_second = 0;
+        static std::map<uint32_t, std::pair<float, uint32_t>> s_scenes;
+        const uint32_t scene = ctx.r5.u32;
+        std::lock_guard lock(s_lock);
+        if (scene >= 0x10000)
+        {
+            auto& s = s_scenes[scene];
+            s.first = GuestF32(scene + 2340);
+            ++s.second;
+        }
+        const uint64_t second = SDL_GetTicks() / 1000;
+        if (second != s_second)
+        {
+            std::string text;
+            for (const auto& [address, s] : s_scenes)
+                text += fmt::format(" 0x{:08X}: scale {:.4f} x{}", address, s.first, s.second);
+            LOGF_IMPL(Utility, "StreamTrace", "lod worker t{}{}", second * 1000, text);
+            s_second = second;
+            s_scenes.clear();
+        }
+    }
+    __imp__sub_82221530(ctx, base);
 }

@@ -146,8 +146,34 @@ PPC_FUNC(sub_825BF1C0)
     t_procedural = EndsWithNoCase(path.c_str(), "procobj.ide");
     t_filtered = !g_filter.empty() && lower.find(g_filter) != std::string::npos;
     t_inLoader = true;
+    size_t first = 0;
+    {
+        std::lock_guard lock(g_mutex);
+        first = g_models.size();
+    }
     __imp__sub_825BF1C0(ctx, base);
     t_inLoader = false;
+    // RELIBERTY_STREAM_TRACE: the distances this file gave its models, as the game parsed them
+    // (before any scaling), to compare with the text of the IDE files (issue #34).
+    static const bool s_trace = Debug::Get("STREAM_TRACE") != nullptr;
+    if (s_trace)
+    {
+        std::vector<float> distances;
+        {
+            std::lock_guard lock(g_mutex);
+            for (size_t i = first; i < g_models.size(); i++)
+                distances.push_back(g_models[i].distance);
+        }
+        if (!distances.empty())
+        {
+            std::string head;
+            for (size_t i = 0; i < distances.size() && i < 6; i++)
+                head += fmt::format(" {:g}", distances[i]);
+            std::sort(distances.begin(), distances.end());
+            LOGF_IMPL(Utility, "DrawDistance", "{}: {} models, distance min {:g} p50 {:g} p90 {:g} max {:g}; first{}", path, distances.size(),
+                distances.front(), distances[distances.size() / 2], distances[distances.size() * 9 / 10], distances.back(), head);
+        }
+    }
     if (g_scale != 1.0f && (t_procedural || t_filtered || g_all))
         LOGF_IMPL(Utility, "DrawDistance", "{}: scaled by {:g}", path, g_scale);
 }
@@ -229,9 +255,12 @@ bool GTA4_SkipRemovedEntity(PPCRegister& r31)
 // sub_824E1F48 walks a singly linked list { entity, next } whose head is at *(r4). Its midasm
 // skip path (GTA4_SkipRemovedEntity) leaves the removed node in the list; unlink it here so a
 // long raised-distance session does not keep paying for (and growing) the stale entries.
+void StreamTraceRangeTest(uint32_t focus, uint32_t head); // gta4_streaming_trace.cpp
+
 extern "C" PPC_FUNC(__imp__sub_824E1F48);
 PPC_FUNC(sub_824E1F48)
 {
+    StreamTraceRangeTest(ctx.r3.u32, ctx.r4.u32);
     static const bool s_unlink = Debug::Get("DRAWDIST_NO_UNLINK") == nullptr;
     if (s_unlink)
     {
