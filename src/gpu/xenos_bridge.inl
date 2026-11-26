@@ -1569,7 +1569,7 @@ namespace XenosBridge
     // bridge drew it wrong" for an object that shows late (issue #32).
     // RELIBERTY_XENOS_DRAW_DIFF: one `drawdiff f<n>:` line per frame with the draw count and how
     // many draw signatures (first stream, index buffer, count, first texture) came and went
-    // since the previous frame, the first 12 of each listed with their addresses: with the camera
+    // since the previous frame, the first 12 (or <n> with =<n>) of each listed with their addresses: with the camera
     // held still, an object popping in shows up as its draws.
     enum class DrawDrop : uint8_t { Drawn, NoShader, NoLayout, Restore, Stream, Rect, Debug, Dedup, Count };
     static constexpr const char* kDrawDropNames[] = { "drawn", "noshader", "nolayout", "restore", "stream", "rect", "debug", "dedup" };
@@ -1584,6 +1584,7 @@ namespace XenosBridge
     struct DrawWatch
     {
         bool diff = false;
+        uint32_t diffListed = 12;
         std::vector<uint32_t> addresses;
         uint32_t counts[size_t(DrawDrop::Count)]{};
         uint32_t draws = 0;
@@ -4441,7 +4442,12 @@ namespace XenosBridge
         if (!s_init)
         {
             s_init = true;
-            g_drawWatch.diff = Debug::Get("XENOS_DRAW_DIFF") != nullptr;
+            if (const char* v = Debug::Get("XENOS_DRAW_DIFF"))
+            {
+                g_drawWatch.diff = true;
+                if (atoi(v) > 1)
+                    g_drawWatch.diffListed = uint32_t(atoi(v));
+            }
             DrawWatchParse(s_env);
         }
         if (s_env == nullptr && (g_frameIndex % 32) == 0)
@@ -4481,7 +4487,7 @@ namespace XenosBridge
 
         if (watch.diff)
         {
-            auto list = [](const std::unordered_map<uint64_t, DrawSignature>& from, const std::unordered_map<uint64_t, DrawSignature>& other, std::string& out)
+            auto list = [&watch](const std::unordered_map<uint64_t, DrawSignature>& from, const std::unordered_map<uint64_t, DrawSignature>& other, std::string& out)
             {
                 // Non-indexed draws (sprites, particles, UI) come from dynamic vertex buffers at a new
                 // address every frame: counted, but only indexed draws (models) are listed.
@@ -4493,7 +4499,7 @@ namespace XenosBridge
                     ++n;
                     if (s.index == 0)
                         continue;
-                    if (indexed < 12)
+                    if (indexed < watch.diffListed)
                         out += fmt::format(" [vs {:08X} ps {:08X} vb {:08X} ib {:08X} n {} tex {:08X}]", s.vs, s.ps, s.stream, s.index, s.count, s.texture);
                     ++indexed;
                 }
