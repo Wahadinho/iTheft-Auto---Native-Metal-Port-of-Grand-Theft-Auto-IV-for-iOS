@@ -1534,3 +1534,13 @@ The 360's own per-quad offsets (RB_COLORCONTROL bits 24-31) are not used.
     shadows then updated in visible steps, at a different rate than the rest of the frame, and some
     jumped at each step. The user preferred the crawl. A temporal filter of the shadow term would
     be the way to calm it without steps.
+
+## Frame rates above 60: the vblank rate (2026-11-27)
+
+The frame limit's 120 and off settings stayed at 60 fps: the game presents on vblank, and the
+emulated vblank interrupt (`VblankThread` in `gpu/command_processor.cpp`) ran at a fixed 60 Hz.
+It now follows `[Video] FPS` above 60 (off: 240 Hz) and stays at 60 Hz for 60 and below; the host
+limiter in `video.cpp` still does the 30 fps cap. The game times itself from the timebase, not
+from vblanks, so nothing else changes speed: `walk-out2` at 60 and at 120 ends at the same spot
+with the same sun shadows. Laptop, x64-dev, `VSync = false`: menus and loading at 120 (off: 240),
+gameplay outdoors 68-83 fps (60 holds 60 there), the laptop's own limit.

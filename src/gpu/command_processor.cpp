@@ -6,6 +6,7 @@
 #include <kernel/memory.h>
 #include <os/logger.h>
 #include <gpu/video.h>
+#include <user/config.h>
 
 #include <array>
 #include <memory>
@@ -951,13 +952,15 @@ namespace
         GuestThreadContext ctx(2);
         LOG_IMPL(Utility, "GpuCP", "VBlank thread started");
 
+        // The game presents on vblank, so the vblank rate is its frame rate cap. It follows the
+        // frame limit above 60 (no limit: 240 Hz) and stays at the console's 60 Hz otherwise.
         using namespace std::chrono;
-        constexpr auto interval = nanoseconds(1000000000ll / 60);
-        auto next = steady_clock::now() + interval;
+        auto next = steady_clock::now();
         while (true)
         {
+            int32_t hz = Config::FPS >= FPS_MAX ? 240 : std::clamp(Config::FPS.Value, 60, 240);
+            next += nanoseconds(1000000000ll / hz);
             std::this_thread::sleep_until(next);
-            next += interval;
             DispatchInterrupt(0, 2);
         }
     }
