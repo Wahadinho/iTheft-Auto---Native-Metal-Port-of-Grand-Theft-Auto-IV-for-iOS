@@ -72,6 +72,10 @@ CONFIG_DEFINE("Graphics", int32_t, DisplayGammaType, 2, true);
 // EdgeAntiAliasing: GTA IV's own edge blend in the final composite, fed with edges found in the
 // scene depth (the console finds them by comparing the two samples of its 2x MSAA G-buffer).
 CONFIG_DEFINE("Graphics", bool, EdgeAntiAliasing, true, false);
+// ShadowFiltering: sun shadows compare the four shadow map texels around each of the game's taps
+// and blend them (bilinear PCF) instead of one texel per tap, so shadow edges are gradients
+// instead of texel-sized steps at high resolutions.
+CONFIG_DEFINE("Graphics", bool, ShadowFiltering, true, false);
 // AdrenoGmemRendering: let Turnip (Adreno GPUs) render in tiles (GMEM). Off by default: direct
 // (sysmem) rendering is faster for GTA IV's many small draws.
 CONFIG_DEFINE("Graphics", bool, AdrenoGmemRendering, false, true);

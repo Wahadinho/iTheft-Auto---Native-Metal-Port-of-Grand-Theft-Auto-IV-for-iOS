@@ -1483,3 +1483,54 @@ The 360's own per-quad offsets (RB_COLORCONTROL bits 24-31) are not used.
   events and semaphores (`Wait(0)` polling in `NtWaitForMultipleObjectsEx`, the kernel signal
   futex for finite timeouts). The old stub also had the Win32 argument list (an extra
   `DesiredAccess`), so the initial owner came from the wrong register.
+
+## Sun shadow filtering (2026-11-26)
+
+- **Symptom (4K):** pixelated, flickering sun shadows, worst on thin casters (tree crowns, wires,
+  the el-train lattice).
+- **Why:** the sun map stays 1280x1280 at every scale (issue #3), so one map texel covers many
+  4K pixels. The sun passes (`deferred_lighting/21` dry, `/22` wet) take 4 point samples on a
+  per-pixel rotated pattern and compare each against the receiver (`rA.xyzw >= rD.wwww`, 1 = lit),
+  so a pixel gets one of five shades and edges are texel steps with dither grain. Thin casters
+  cover a map texel or not, and switch on and off as the map follows the camera.
+- **Fix:** XenosRecomp rewrites that pattern (`patchShadowCompares` in its `main.cpp`): the four
+  `gShadowZSamplerDir` fetches only keep their coordinates, and the vector compare becomes four
+  `SHADOW_PCF` calls (`shader_common.h`): each compares the four texels around the tap and blends
+  the results bilinearly. The coordinates are overwritten before the compare in `/21` and the
+  reference is computed after the fetches in `/22`, hence the deferred calls. The same pattern is in
+  55 shaders: both sun passes and the forward-lit ones (glass, peds, hair, wires, water, ...),
+  which all get it. Shaders that use the sampler differently are left alone.
+- **Switches:** `g_ShadowFilter` / `g_ShadowBias` (shared constants 404 and 408) from
+  `[Graphics] ShadowFiltering` (default on); live files `shadow_filter` and `shadow_bias`. Off is
+  the game's point compare.
+- **Checked** (laptop, headless): `walk-rot4` end at 2x, A/B in one run: the dithered sawtooth
+  edges become smooth gradients, the lattice shadows are cleaner, no acne on lit surfaces with
+  bias 0. `car-reflection` at 3x renders, but the parked car is in the el-train's shade there, so
+  issue #3's roof check is still open. GPU time at 2x: 59.0 ms on, 59.2-59.3 ms off (laptop iGPU,
+  within noise).
+- **Not done: a larger map.** `RELIBERTY_XENOS_SHADOW_MAP_SCALED=1` at 3x draws the casters into a
+  3840x3840 map: GPU time on the laptop went from 80 to 134 ms per frame (replays desync at that
+  rate). A 2x map at 3x render scale would need the shadow surface at its own scale (the resolve's
+  point downsample only handles integer ratios).
+- **Crawl while moving: stabilization tried and removed** (commits d951027, 6f2f1ca; removed in
+  the PR that added the filtering). Edges still crawl when the camera moves, as on the console.
+  - Cause: the game centres the sun map exactly on the camera, unsnapped (traced
+    `deferred_lighting/21`'s gShadowMatrix, c60-c63, `s = p.x * row0 + p.y * row1 + p.z * row2 +
+    row3`: the camera is at light space (0, 0, -256) every frame), and turns it with the sun
+    (~2.6e-5 every second frame; around the world origin ~1000 units away that alone moves the
+    translation ~2 texels per frame). The rotation does not follow the camera. Map coordinate
+    `0.5 + 0.5 * k * s.xy / (k * max(|s.x|, |s.y|) + 2)`, k = gShadowParam0123.z (0.125): a texel
+    is 4 / (1280 k) = 2.5 cm at the centre, k / (k * |s| + 2)^2 further out (6.6 cm at 10 m).
+  - Every shader using gShadowMatrix has it at c60 (127 vertex shaders: the casters, e.g.
+    `shadowzdir` `VS_WarpDepth[Skin]`; 191 pixel shaders: the readers), so a host-side
+    substitute is consistent. Tried: XenosRecomp tagged them (a shader trait), and the bridge
+    replaced block 15 with a stabilized matrix: rotation held until it drifted by 0.005, translation
+    snapped. One result per game matrix, cached, so casters and readers agreed; shadows stayed in
+    place.
+  - Snapping to whole centre texels barely helped: the warp makes far texels bigger, so a 2.5 cm
+    move still shifts distant content by ~0.4 of its texels.
+  - Moving the centre (and depth offset) in 2 m steps with hysteresis made the map bit-identical
+    while walking (sun map dumped 0.3 s apart: 99.9 % vs 34 %; idle 98 % vs 42 %), but in game
+    shadows then updated in visible steps, at a different rate than the rest of the frame, and some
+    jumped at each step. The user preferred the crawl. A temporal filter of the shadow term would
+    be the way to calm it without steps.
