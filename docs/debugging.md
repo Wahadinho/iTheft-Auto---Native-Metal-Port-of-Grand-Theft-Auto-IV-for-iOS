@@ -63,6 +63,8 @@ XENOS_FRAME_SUMMARY = true
 | `CAPTURE_AT=<s,...>` | capture (trace + screenshot + shadow and reflection maps) at these seconds |
 | `TIMEBASE_SCALE=<k>` | start with the guest clock at k times real time (0.001 <= k <= 1; `0.05` = 20x slow motion). The live file `time_scale` (below) does the same while the game runs |
 | `XENOS_EXPOSURE_SCALE=<k>` | override `[Graphics] ExposureScale` |
+| `XENOS_EDGE_THRESHOLD=<x>` | edge anti-aliasing: second difference of 1/z, relative to 1/z, that counts as an edge (default 0.05) |
+| `XENOS_EDGE_STANDARD_DEPTH` | edge anti-aliasing: treat depth as far = 1 (GTA IV's is reversed, far = 0) |
 | `XENOS_FIXED_EXPOSURE=<lum>` | force the adapted luminance |
 | `DISPLAY_GAMMA_TYPE=<1-3>` | override `[Graphics] DisplayGammaType` |
 | `XENOS_NO_CONSTANT_FETCHES` | old vertex fetch for inputs missing from the declaration |
@@ -117,6 +119,7 @@ too.
 | `framedump.request` (lines) | read back several things from one frame (see Frame dumps); `framedump.busy` exists until `framedump/` is written |
 | `capture` (touch) | dump the next frame's PM4 command stream to `frame.bin` |
 | `exposure_scale` (number) | live exposure override |
+| `edge_aa` (0 or 1) | live override of `[Graphics] EdgeAntiAliasing`, for A/B screenshots of the same frame |
 | `resolution_scale` (number) | switch the internal resolution scale (1, 1.5, 2, 3) at the next frame, as Pause > Game > PC settings does |
 | `shadow_half_pixel` (`host`, `guest`, `mirror`) | half-pixel offset of the sun shadow map geometry: `guest` (default, the fix for issue #3), `host` (old), `mirror` (the guest correction in the opposite direction, for sign checks) |
 | `texture_log`, `stream_log` (exist) | the `XENOS_TEXTURE_LOG` / `STREAM_LOG` logs while the file exists (looked at every 32 frames / once a second), to switch them on in a game that is already running; both carry `t<ms>` (SDL ticks) to line them up |

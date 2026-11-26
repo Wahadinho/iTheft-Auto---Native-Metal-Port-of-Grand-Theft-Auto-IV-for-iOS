@@ -1424,3 +1424,34 @@ alpha test turns a negative threshold into an ordered 4x4 dither on the guest pi
 cut: without MSAA a dither shows as dots on their edges. `XENOS_A2M_THRESHOLD` restores the old test.
 The 360's own per-quad offsets (RB_COLORCONTROL bits 24-31) are not used.
 
+
+## Edge anti-aliasing: the game's own, fed from depth (2026-11-26)
+
+- **How the console does it.** The G-buffer pass is drawn with 2x MSAA. Each tile's RT0 is resolved
+  twice, one sample each, and `deferred_lighting/62` (`PS_AAMergeFragments`) compares sample 1 with
+  sample 0 and with sample 0 averaged with four neighbour taps. A pixel whose samples differ is on
+  a geometry edge; the neighbour sample 1 is closest to is across it. The code goes into G-buffer 2
+  alpha as code/255: bit 0 up, 1 right, 2 down, 3 left. Only RT2 alpha is written (see "Fixed:
+  draws writing only MRT 1-3 were dropped").
+- **Who reads it.** The final composites `rage_postfx/12`-`19` (all variants alike) fetch gb2.w in
+  slot 0 and decode it with thresholds 2, 4, 8 on code*256: the highest set bit picks one of the
+  HDR taps (slot 2) at (-0.5,-1.5), (1.5,-0.5), (0.5,1.5), (-1.5,0.5) texels, blended 50/50 with
+  the pixel. Slot 1 is the scene depth (DOF), slots 3 and 4 bloom and adapted luminance. The HDR
+  fetch offsets in those shaders are only these four taps.
+- **Why it was off.** Host surfaces have one sample: both "samples" are the same, no pixel is an
+  edge, gb2.w is 0 everywhere and the composite never blends.
+- **Now.** Before each composite draw the bridge runs `xenos_edge_codes_ps` into the slot 0 texture
+  (alpha only), from the depth in slot 1. Depth is affine in 1/z on a plane, so its second
+  difference across a pixel is ~0 inside a surface; above 0.05 of the pixel's 1/z it is an edge,
+  flagged towards the neighbour that differs most. GTA IV's depth is reversed (far = 0): with the
+  far = 1 assumption only 24 pixels were flagged in the corridor frame, reversed 0.4% (silhouettes,
+  door frame, peds, foliage); outside (walk-rot4 end) ~2%, mostly silhouettes, wires and towers.
+  0.02 flags about the same (2.1%). Creases with continuous depth are not flagged (MSAA would).
+- **Taps in host texels.** The composite's taps were multiplied by the resolution scale
+  (`g_FetchScale`, made for blur kernels), so at 3x the edge pixel blended with one 4.5 host pixels
+  away. The draw marks slot 2 `hostTexelOffsetSlots`: `g_FetchScale(2)` is 1 for that draw.
+- **Cost:** one fullscreen pass, five depth loads per pixel. `[Graphics] EdgeAntiAliasing`
+  (default on), live file `edge_aa`, `RELIBERTY_XENOS_EDGE_THRESHOLD`,
+  `RELIBERTY_XENOS_EDGE_STANDARD_DEPTH`.
+- **What it does not fix.** It softens geometric edges like the console's 2x MSAA did; sub-pixel
+  geometry, specular and alpha-tested shimmer while moving need temporal AA.

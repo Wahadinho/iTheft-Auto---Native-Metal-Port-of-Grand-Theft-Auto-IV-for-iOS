@@ -41,6 +41,7 @@
 #include "shader/hlsl/xenos_color_to_stencil_ps.hlsl.dxil.h"
 #include "shader/hlsl/xenos_depth_to_color_ps.hlsl.dxil.h"
 #include "shader/hlsl/xenos_downsample_ps.hlsl.dxil.h"
+#include "shader/hlsl/xenos_edge_codes_ps.hlsl.dxil.h"
 #include "shader/hlsl/copy_vs.hlsl.dxil.h"
 #include "shader/hlsl/copy_color_ps.hlsl.dxil.h"
 #include "shader/hlsl/copy_depth_ps.hlsl.dxil.h"
@@ -91,6 +92,7 @@
 #include "shader/hlsl/xenos_color_to_stencil_ps.hlsl.spirv.h"
 #include "shader/hlsl/xenos_depth_to_color_ps.hlsl.spirv.h"
 #include "shader/hlsl/xenos_downsample_ps.hlsl.spirv.h"
+#include "shader/hlsl/xenos_edge_codes_ps.hlsl.spirv.h"
 #include "shader/hlsl/copy_vs.hlsl.spirv.h"
 #include "shader/hlsl/copy_color_ps.hlsl.spirv.h"
 #include "shader/hlsl/copy_depth_ps.hlsl.spirv.h"
@@ -1088,6 +1090,7 @@ enum class RenderCommandType
     XenosClear,
     XenosColorToDepth,
     XenosDepthToColor,
+    XenosEdgeCodes,
     XenosRestoreDepth,
     XenosCopyRegion,
     XenosUploadBuffer,
@@ -1287,6 +1290,7 @@ namespace XenosBridge
     static void ProcClear(const RenderCommand& cmd);
     static void ProcColorToDepth(const RenderCommand& cmd);
     static void ProcDepthToColor(const RenderCommand& cmd);
+    static void ProcEdgeCodes(const RenderCommand& cmd);
     static void ProcRestoreDepth(const RenderCommand& cmd);
     static void ProcCopyRegion(const RenderCommand& cmd);
     static void ProcUploadBuffer(const RenderCommand& cmd);
@@ -6255,6 +6259,7 @@ static std::thread g_renderThread([]
                 case RenderCommandType::XenosClear:                        XenosBridge::ProcClear(cmd); XenosBridge::PassBarrier(4); break;
                 case RenderCommandType::XenosColorToDepth:                 XenosBridge::ProcColorToDepth(cmd); XenosBridge::PassBarrier(8); break;
                 case RenderCommandType::XenosDepthToColor:                 XenosBridge::ProcDepthToColor(cmd); XenosBridge::PassBarrier(16); break;
+                case RenderCommandType::XenosEdgeCodes:                    XenosBridge::ProcEdgeCodes(cmd); break;
                 case RenderCommandType::XenosRestoreDepth:                 XenosBridge::ProcRestoreDepth(cmd); XenosBridge::PassBarrier(32); break;
                 case RenderCommandType::XenosCopyRegion:                   XenosBridge::ProcCopyRegion(cmd); XenosBridge::PassBarrier(64); break;
                 case RenderCommandType::XenosUploadBuffer:                 XenosBridge::ProcUploadBuffer(cmd); break;
