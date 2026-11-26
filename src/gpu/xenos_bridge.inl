@@ -2629,6 +2629,7 @@ namespace XenosBridge
         bool guestHalfPixel; // geometry offset by half a guest pixel, not half a host pixel (sun shadow map geometry)
         bool barrierBefore; // debug: global memory barrier before the draw (<debug dir>/barrier_shader)
         uint32_t hostTexelOffsetSlots; // bit i: fetch constant i's texel offsets are host texels in this draw (g_FetchScale 1)
+        bool shadowFilter; float shadowBias; // sun shadow compares (g_ShadowFilter, g_ShadowBias)
     };
 
     static RenderComparisonFunction ConvertCompare(uint32_t value)
@@ -3029,6 +3030,8 @@ namespace XenosBridge
         for (uint32_t slot = 0; slot < std::size(g_sharedConstants.fetchScale); slot++)
             if ((args.hostTexelOffsetSlots >> slot) & 1)
                 SetDirtyValue(g_dirtyStates.sharedConstants, g_sharedConstants.fetchScale[slot], 1.0f);
+        SetDirtyValue(g_dirtyStates.sharedConstants, g_sharedConstants.shadowFilter, args.shadowFilter ? 1u : 0u);
+        SetDirtyValue(g_dirtyStates.sharedConstants, g_sharedConstants.shadowBias, args.shadowBias);
 
         FlushRenderStateForRenderThread();
 
@@ -4136,6 +4139,10 @@ namespace XenosBridge
     // Edge anti-aliasing on (Config::EdgeAntiAliasing; dev builds: the live file edge_aa, 0 or 1,
     // overrides it for A/B shots). Updated at each swap.
     static bool g_edgeAntiAliasing = true;
+    // Sun shadow filtering (Config::ShadowFiltering; dev builds: the live file shadow_filter, 0 or 1,
+    // and shadow_bias, the PCF depth bias, override it). Updated at each swap.
+    static bool g_shadowFiltering = true;
+    static float g_shadowBias = 0.0f;
     // Sun shadow caster bookkeeping for the frame (batches start at the stencil marking draws of
     // the sector passes) and the debug skip read from <debug dir>/skip_casters (swap handler):
     //   b<first>[-<last>]  skip the caster draws of those batches (1-4)
@@ -5394,6 +5401,8 @@ namespace XenosBridge
         // Draw arguments (copied: the command runs later on the render thread).
         DrawArgs args{};
         args.barrierBefore = barrierBefore;
+        args.shadowFilter = g_shadowFiltering;
+        args.shadowBias = g_shadowBias;
         args.primitiveType = info.primitiveType;
         args.vertexCount = info.count;
         args.streamCount = layout->streamCount;
@@ -6342,6 +6351,26 @@ void Video::XenosSwap()
             if (enabled != XenosBridge::g_edgeAntiAliasing)
                 LOGF_IMPL(Utility, "Xenos", "edge anti-aliasing {}", enabled ? "on" : "off");
             XenosBridge::g_edgeAntiAliasing = enabled;
+
+            bool filtering = Config::ShadowFiltering;
+            if (FILE* f = fopen(Debug::Live("shadow_filter").c_str(), "r"))
+            {
+                int v = 0;
+                if (fscanf(f, "%d", &v) == 1)
+                    filtering = v != 0;
+                fclose(f);
+            }
+            float bias = 0.0f;
+            if (FILE* f = fopen(Debug::Live("shadow_bias").c_str(), "r"))
+            {
+                if (fscanf(f, "%f", &bias) != 1)
+                    bias = 0.0f;
+                fclose(f);
+            }
+            if (filtering != XenosBridge::g_shadowFiltering || bias != XenosBridge::g_shadowBias)
+                LOGF_IMPL(Utility, "Xenos", "shadow filtering {}, bias {}", filtering ? "on" : "off", bias);
+            XenosBridge::g_shadowFiltering = filtering;
+            XenosBridge::g_shadowBias = bias;
         }
     }
     {

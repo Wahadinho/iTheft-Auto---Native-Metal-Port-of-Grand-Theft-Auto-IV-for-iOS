@@ -242,7 +242,11 @@ struct SharedConstants
     float colorExpBias[4]{ 1.0f, 1.0f, 1.0f, 1.0f };
     // 1 / internal resolution scale (g_PixelPositionScale, offset 400).
     float pixelPositionScale = 1.0f;
-    float padding0[3]{};
+    // Sun shadow compares (g_ShadowFilter, offset 404; g_ShadowBias, offset 408): 0 the game's point
+    // compares, 1 bilinear PCF, with this depth bias.
+    uint32_t shadowFilter = 0;
+    float shadowBias = 0.0f;
+    float padding0[1]{};
     // Host texels per guest texel of the texture bound to each fetch constant (0-15 pixel, 16-19
     // vertex shader): the resolution scale for resolve textures, 1 for textures from memory.
     // Texture fetch offsets are in guest texels (g_FetchScale, offset 416).
@@ -254,6 +258,8 @@ struct SharedConstants
 static_assert(offsetof(SharedConstants, vertexTexture2DIndices) == 320);
 static_assert(offsetof(SharedConstants, colorExpBias) == 384);
 static_assert(offsetof(SharedConstants, pixelPositionScale) == 400);
+static_assert(offsetof(SharedConstants, shadowFilter) == 404);
+static_assert(offsetof(SharedConstants, shadowBias) == 408);
 static_assert(offsetof(SharedConstants, fetchScale) == 416);
 static_assert(offsetof(SharedConstants, interpolantShift) == 496);
 

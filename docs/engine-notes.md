@@ -1483,3 +1483,32 @@ The 360's own per-quad offsets (RB_COLORCONTROL bits 24-31) are not used.
   events and semaphores (`Wait(0)` polling in `NtWaitForMultipleObjectsEx`, the kernel signal
   futex for finite timeouts). The old stub also had the Win32 argument list (an extra
   `DesiredAccess`), so the initial owner came from the wrong register.
+
+## Sun shadow filtering (2026-11-26)
+
+- **Symptom (4K):** pixelated, flickering sun shadows, worst on thin casters (tree crowns, wires,
+  the el-train lattice).
+- **Why:** the sun map stays 1280x1280 at every scale (issue #3), so one map texel covers many
+  4K pixels. The sun passes (`deferred_lighting/21` dry, `/22` wet) take 4 point samples on a
+  per-pixel rotated pattern and compare each against the receiver (`rA.xyzw >= rD.wwww`, 1 = lit),
+  so a pixel gets one of five shades and edges are texel steps with dither grain. Thin casters
+  cover a map texel or not, and switch on and off as the map follows the camera.
+- **Fix:** XenosRecomp rewrites that pattern (`patchShadowCompares` in its `main.cpp`): the four
+  `gShadowZSamplerDir` fetches only keep their coordinates, and the vector compare becomes four
+  `SHADOW_PCF` calls (`shader_common.h`): each compares the four texels around the tap and blends
+  the results bilinearly. The coordinates are overwritten before the compare in `/21` and the
+  reference is computed after the fetches in `/22`, hence the deferred calls. The same pattern is in
+  55 shaders: both sun passes and the forward-lit ones (glass, peds, hair, wires, water, ...),
+  which all get it. Shaders that use the sampler differently are left alone.
+- **Switches:** `g_ShadowFilter` / `g_ShadowBias` (shared constants 404 and 408) from
+  `[Graphics] ShadowFiltering` (default on); live files `shadow_filter` and `shadow_bias`. Off is
+  the game's point compare.
+- **Checked** (laptop, headless): `walk-rot4` end at 2x, A/B in one run: the dithered sawtooth
+  edges become smooth gradients, the lattice shadows are cleaner, no acne on lit surfaces with
+  bias 0. `car-reflection` at 3x renders, but the parked car is in the el-train's shade there, so
+  issue #3's roof check is still open. GPU time at 2x: 59.0 ms on, 59.2-59.3 ms off (laptop iGPU,
+  within noise).
+- **Not done: a larger map.** `RELIBERTY_XENOS_SHADOW_MAP_SCALED=1` at 3x draws the casters into a
+  3840x3840 map: GPU time on the laptop went from 80 to 134 ms per frame (replays desync at that
+  rate). A 2x map at 3x render scale would need the shadow surface at its own scale (the resolve's
+  point downsample only handles integer ratios).
