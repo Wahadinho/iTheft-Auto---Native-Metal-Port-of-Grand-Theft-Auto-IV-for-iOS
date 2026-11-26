@@ -1561,6 +1561,65 @@ namespace XenosBridge
         return it->second;
     }
 
+    // RELIBERTY_XENOS_DRAW_WATCH=<hex address>[,...] (or the live file `draw_watch` holding the
+    // same list, looked at every 32 frames): one `watch f<n>:` line per frame counting the draws
+    // that use one of these guest addresses (inside a vertex stream or the index buffer, or the base
+    // or mip address of a texture the pixel shader samples): issued by the guest, drawn, and dropped
+    // by path. Watched textures also get texlog lines. Tells "the game did not issue it" from "the
+    // bridge drew it wrong" for an object that shows late (issue #32).
+    // RELIBERTY_XENOS_DRAW_DIFF: one `drawdiff f<n>:` line per frame with the draw count and how
+    // many draw signatures (shaders, first stream, index buffer, count, first texture) came and went
+    // since the previous frame, the first 12 of each listed with their addresses: with the camera
+    // held still, an object popping in shows up as its draws.
+    enum class DrawDrop : uint8_t { Drawn, NoShader, NoLayout, Restore, Stream, Rect, Debug, Dedup, Count };
+    static constexpr const char* kDrawDropNames[] = { "drawn", "noshader", "nolayout", "restore", "stream", "rect", "debug", "dedup" };
+
+    struct DrawSignature
+    {
+        uint32_t vs = 0, ps = 0, stream = 0, index = 0, count = 0, texture = 0;
+        uint64_t Key() const { return XXH3_64bits(this, sizeof(*this)); }
+    };
+
+    struct DrawWatch
+    {
+        bool diff = false;
+        std::vector<uint32_t> addresses;
+        uint32_t counts[size_t(DrawDrop::Count)]{};
+        uint32_t draws = 0;
+        std::unordered_map<uint64_t, DrawSignature> current, previous;
+    };
+    static DrawWatch g_drawWatch;
+    static bool g_drawWatchActive = false;
+
+    static void DrawWatchParse(const char* text)
+    {
+        g_drawWatch.addresses.clear();
+        for (const char* p = text; p != nullptr && *p != 0;)
+        {
+            char* end = nullptr;
+            const unsigned long v = strtoul(p, &end, 16);
+            if (end == p)
+            {
+                ++p;
+                continue;
+            }
+            if (v != 0)
+                g_drawWatch.addresses.push_back(uint32_t(v));
+            p = end;
+        }
+        g_drawWatchActive = g_drawWatch.diff || !g_drawWatch.addresses.empty();
+    }
+
+    static bool DrawWatchTexture(uint32_t address)
+    {
+        if (!g_drawWatchActive)
+            return false;
+        for (uint32_t a : g_drawWatch.addresses)
+            if (a == address)
+                return true;
+        return false;
+    }
+
     // On with the switch, or while the live file `texture_log` exists (looked at every 32 frames),
     // so it can be turned on in a running game.
     static bool TextureLogEnabled()
@@ -1736,7 +1795,7 @@ namespace XenosBridge
         // RELIBERTY_XENOS_TEXTURE_LOG: what the content check below does not look at (the base
         // level past its first 256 KB and every mip level) is hashed as well, every frame, to
         // find textures the game changed there while the cache kept the old upload (issue #7).
-        const bool textureLog = TextureLogEnabled();
+        const bool textureLog = TextureLogEnabled() || DrawWatchTexture(address);
         uint64_t logTailHash = 0, logMipHash = 0;
         if (textureLog)
         {
@@ -4291,10 +4350,165 @@ namespace XenosBridge
         return it->second;
     }
 
+    static bool DrawWatchRange(uint32_t address, uint32_t size)
+    {
+        for (uint32_t a : g_drawWatch.addresses)
+            if (a >= address && a - address < size)
+                return true;
+        return false;
+    }
+
+    struct DrawWatchScope
+    {
+        const bool active = g_drawWatchActive;
+        bool match = false;
+        DrawDrop drop = DrawDrop::Drawn;
+        DrawSignature signature;
+
+        DrawWatchScope(const GpuCP::DrawInfo& info, const uint8_t* psContainer)
+        {
+            if (!active)
+                return;
+            signature.vs = info.vertexShaderAddress;
+            signature.ps = info.pixelShaderAddress;
+            signature.index = info.indexAddress;
+            signature.count = info.count;
+            if (info.indexAddress != 0)
+                match |= DrawWatchRange(info.indexAddress, info.count * (info.index32 ? 4u : 2u));
+            const uint32_t samplerMask = psContainer != nullptr ? PixelShaderSamplerMask(psContainer) : 0;
+            for (uint32_t slot = 0; slot < 16; slot++)
+            {
+                if ((samplerMask & (1u << slot)) == 0)
+                    continue;
+                const uint32_t fetch0 = Reg(SHADER_CONSTANT_FETCH + slot * 6);
+                if ((fetch0 & 3) != 2)
+                    continue;
+                const uint32_t base = Reg(SHADER_CONSTANT_FETCH + slot * 6 + 1) & 0x1FFFF000;
+                const uint32_t mips = Reg(SHADER_CONSTANT_FETCH + slot * 6 + 5) & 0x1FFFF000;
+                if (signature.texture == 0)
+                    signature.texture = base;
+                match |= DrawWatchTexture(base) || (mips != 0 && DrawWatchTexture(mips));
+            }
+        }
+
+        void Streams(const VertexLayout* layout)
+        {
+            if (!active || layout == nullptr)
+                return;
+            for (uint32_t i = 0; i < layout->streamCount; i++)
+            {
+                if (layout->streams[i].fetchConstant == kConstantFetch)
+                    continue;
+                const uint32_t fetch0 = Reg(SHADER_CONSTANT_FETCH + layout->streams[i].fetchConstant * 2);
+                const uint32_t fetch1 = Reg(SHADER_CONSTANT_FETCH + layout->streams[i].fetchConstant * 2 + 1);
+                if (signature.stream == 0)
+                    signature.stream = fetch0 & 0x1FFFFFFC;
+                match |= DrawWatchRange(fetch0 & 0x1FFFFFFC, fetch1 & 0x03FFFFFC);
+            }
+        }
+
+        ~DrawWatchScope()
+        {
+            if (!active)
+                return;
+            if (match)
+                ++g_drawWatch.counts[size_t(drop)];
+            if (g_drawWatch.diff)
+            {
+                ++g_drawWatch.draws;
+                g_drawWatch.current.try_emplace(signature.Key(), signature);
+            }
+        }
+    };
+
+    // A later tile's replay skipped by TileDedupBegin, counted like a draw.
+    static void DrawWatchDedup(const GpuCP::DrawInfo& info)
+    {
+        const uint8_t* vsContainer = GpuCP::FindShaderContainer(info.vertexShaderAddress);
+        DrawWatchScope scope(info, GpuCP::FindShaderContainer(info.pixelShaderAddress));
+        scope.drop = DrawDrop::Dedup;
+        if (vsContainer != nullptr)
+            scope.Streams(GetVertexLayout(vsContainer, info.vertexShaderAddress));
+    }
+
+    static void DrawWatchEndFrame()
+    {
+        if (!Debug::kEnabled)
+            return;
+        static const char* s_env = Debug::Get("XENOS_DRAW_WATCH");
+        static bool s_init = false;
+        if (!s_init)
+        {
+            s_init = true;
+            g_drawWatch.diff = Debug::Get("XENOS_DRAW_DIFF") != nullptr;
+            DrawWatchParse(s_env);
+        }
+        if (s_env == nullptr && (g_frameIndex % 32) == 0)
+        {
+            std::string text;
+            if (FILE* f = fopen(Debug::Live("draw_watch").c_str(), "r"))
+            {
+                char buffer[512];
+                const size_t n = fread(buffer, 1, sizeof(buffer) - 1, f);
+                buffer[n] = 0;
+                text = buffer;
+                fclose(f);
+            }
+            static std::string s_live;
+            if (text != s_live)
+            {
+                s_live = text;
+                DrawWatchParse(text.c_str());
+                LOGF_IMPL(Utility, "Xenos", "watch f{}: {} addresses", g_frameIndex, g_drawWatch.addresses.size());
+            }
+        }
+
+        auto& watch = g_drawWatch;
+        if (!watch.addresses.empty())
+        {
+            std::string dropped;
+            for (size_t i = 1; i < size_t(DrawDrop::Count); i++)
+                if (watch.counts[i] != 0)
+                    dropped += fmt::format(" {} {}", kDrawDropNames[i], watch.counts[i]);
+            uint32_t issued = 0;
+            for (uint32_t c : watch.counts)
+                issued += c;
+            LOGF_IMPL(Utility, "Xenos", "watch f{} t{}: issued {} drawn {}{}", g_frameIndex, SDL_GetTicks(), issued,
+                watch.counts[size_t(DrawDrop::Drawn)], dropped);
+        }
+        std::fill(std::begin(watch.counts), std::end(watch.counts), 0);
+
+        if (watch.diff)
+        {
+            auto list = [](const std::unordered_map<uint64_t, DrawSignature>& from, const std::unordered_map<uint64_t, DrawSignature>& other, std::string& out)
+            {
+                uint32_t n = 0;
+                for (const auto& [key, s] : from)
+                {
+                    if (other.contains(key))
+                        continue;
+                    if (n < 12)
+                        out += fmt::format(" [vs {:08X} ps {:08X} vb {:08X} ib {:08X} n {} tex {:08X}]", s.vs, s.ps, s.stream, s.index, s.count, s.texture);
+                    ++n;
+                }
+                return n;
+            };
+            std::string added, removed;
+            const uint32_t addedCount = list(watch.current, watch.previous, added);
+            const uint32_t removedCount = list(watch.previous, watch.current, removed);
+            LOGF_IMPL(Utility, "Xenos", "drawdiff f{} t{}: draws {} unique {} +{} -{} | added{} | removed{}", g_frameIndex, SDL_GetTicks(),
+                watch.draws, watch.current.size(), addedCount, removedCount, added, removed);
+            watch.previous.swap(watch.current);
+            watch.current.clear();
+            watch.draws = 0;
+        }
+    }
+
     static void Draw(const GpuCP::DrawInfo& info, bool depthOnly)
     {
         const uint8_t* vsContainer = GpuCP::FindShaderContainer(info.vertexShaderAddress);
         const uint8_t* psContainer = GpuCP::FindShaderContainer(info.pixelShaderAddress);
+        DrawWatchScope watch(info, psContainer);
         // Depth-only passes (shadow casters) run with D3D's own stand-in pixel shader, which isn't
         // in any container. Nothing it outputs is written, so any pixel shader will do.
         const bool nullPixelShader = vsContainer != nullptr && psContainer == nullptr && info.pixelShaderAddress == 0 &&
@@ -4309,6 +4523,7 @@ namespace XenosBridge
                 return;
             }
             ++g_skippedDraws;
+            watch.drop = DrawDrop::NoShader;
             if (TraceFrame())
                 LOGF_IMPL(Utility, "Xenos", "trace f{} skipped draw vs 0x{:08X} ps 0x{:08X} imm {}/{} prim {} count {} colormask 0x{:X} mode 0x{:X} depthctl 0x{:08X} refmask 0x{:08X} bf 0x{:08X} depth edram 0x{:X} surface 0x{:X} modecntl 0x{:X}",
                     g_frameIndex, info.vertexShaderAddress, info.pixelShaderAddress, info.vertexShaderImmediateSize, info.pixelShaderImmediateSize,
@@ -4346,8 +4561,10 @@ namespace XenosBridge
         {
             ++g_skippedDraws;
             ++g_skipLayout;
+            watch.drop = DrawDrop::NoLayout;
             return;
         }
+        watch.Streams(layout);
 
         if (const uint64_t binSelect = GpuCP::GetBinSelect(); binSelect != ~0ull)
         {
@@ -4387,6 +4604,7 @@ namespace XenosBridge
                     break;
                 NoteSurfaceWrite(color);
                 g_pendingDepthRestores[color] = it->second;
+                watch.drop = DrawDrop::Restore;
                 if (TraceFrame())
                     LOGF_IMPL(Utility, "Xenos", "trace f{} restore draw: color edram 0x{:X} pitch {} from texture slot {} 0x{:08X} (serial {})", g_frameIndex,
                         Reg(RB_COLOR_INFO) & 0xFFF, Reg(RB_SURFACE_INFO) & 0x3FFF, slot, fetch1 & 0x1FFFF000, g_writeSerial);
@@ -4608,7 +4826,10 @@ namespace XenosBridge
                 if (TraceFrame())
                     LOGF_IMPL(Utility, "Xenos", "trace f{} draw {} caster batch {} index {}{}", g_frameIndex, g_draws.load(), g_casterState.batch, index, skinned ? " skinned" : "");
                 if (skip.active && (skip.skinnedOnly ? skinned : (key >= skip.first && key <= skip.last)))
+                {
+                    watch.drop = DrawDrop::Debug;
                     return;
+                }
             }
         }
         bool barrierBefore = false;
@@ -4619,7 +4840,10 @@ namespace XenosBridge
                 (skipPs && skipPs->shaderCacheEntry ? skipPs->shaderCacheEntry->filename : "?");
             for (const auto& pattern : g_skipShaders)
                 if (names.find(pattern) != std::string::npos)
+                {
+                    watch.drop = DrawDrop::Debug;
                     return;
+                }
             barrierBefore = MatchesShaderPatterns(g_barrierShaders, names);
         }
         if (TraceFrame() && psContainer != nullptr)
@@ -5013,6 +5237,7 @@ namespace XenosBridge
             {
                 ++g_skippedDraws;
                 ++g_skipStream;
+                watch.drop = DrawDrop::Stream;
                 static uint32_t s_logged = 0;
                 if (s_logged++ < 10)
                     LOGF_IMPL(Utility, "Xenos", "stream skipped: const {} address 0x{:08X} size 0x{:X}", layout->streams[i].fetchConstant, address, size);
@@ -5118,6 +5343,7 @@ namespace XenosBridge
             {
                 ++g_skippedDraws;
                 ++g_skipRect;
+                watch.drop = DrawDrop::Rect;
                 queue.submit();
                 return;
             }
@@ -5133,6 +5359,7 @@ namespace XenosBridge
                 {
                     ++g_skippedDraws;
                     ++g_skipRect;
+                    watch.drop = DrawDrop::Rect;
                     queue.submit();
                     return;
                 }
@@ -5805,7 +6032,11 @@ void Video::XenosDraw(const GpuCP::DrawInfo& info)
     XenosBridge::EnsureDevice();
     const uint32_t modeControl = XenosBridge::Reg(XenosBridge::RB_MODECONTROL) & 7;
     if (!XenosBridge::TileDedupBegin(info))
+    {
+        if (XenosBridge::g_drawWatchActive && modeControl != 6)
+            XenosBridge::DrawWatchDedup(info);
         return;
+    }
     if (modeControl == 6) // EDRAM copy (resolve)
         XenosBridge::Resolve();
     else if (static const bool s_skipDepthOnly = Debug::Get("XENOS_SKIP_DEPTH_ONLY") != nullptr;
@@ -5842,6 +6073,7 @@ void Video::XenosSwap()
             summary.globalScalars[0], summary.globalScalars[1], summary.globalScalars[2], summary.globalScalars[3]);
         summary = {};
     }
+    XenosBridge::DrawWatchEndFrame();
     ++XenosBridge::g_frameIndex;
     XenosBridge::EvictUnusedTextures();
     DrawDistance::PollLive();
