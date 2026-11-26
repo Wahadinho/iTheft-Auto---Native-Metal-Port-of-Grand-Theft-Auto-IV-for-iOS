@@ -1455,3 +1455,31 @@ The 360's own per-quad offsets (RB_COLORCONTROL bits 24-31) are not used.
   `RELIBERTY_XENOS_EDGE_STANDARD_DEPTH`.
 - **What it does not fix.** It softens geometric edges like the console's 2x MSAA did; sub-pixel
   geometry, specular and alpha-tested shimmer while moving need temporal AA.
+
+## Loading screen hang after a Bink movie: mutants (2026-11-26, issue #38)
+
+- **Symptom.** After ~25 min of play the game sat on the loading screen (title animation running,
+  39 draws a frame, 60 fps swaps) and never finished. The log shows the game opening
+  `xbox360\movies\burgershot_nosound.bik` (a TV/screen video), an `ExCreateThread` with entry
+  `0x82A074F0`, two `NtCreateMutant` stubs and one `NtWaitForSingleObjectEx` on handle 0 from
+  `WaitForSingleObjectEx` (`sub_829A9738`, caller `0x829A9770`). `NtReleaseMutant` is never called.
+- **The RAD/Bink thread pool** (`sub_82A07598` creates it on the first `.bik` of a session, so
+  earlier loads never touched it). Pool object: +0 state (1 run, 3 quit, 4 "someone wants the
+  lock"), +4 period ms, +8 quit event, +12 thread, +20 pool mutex, +24 work list; work items
+  (`sub_82A076E8`) get their own mutex at +4. The worker (`sub_82A074F0`) waits for the quit event
+  with the period as timeout, then locks the pool mutex, runs the work list while state is 1 and
+  unlocks. The game side sets state 4, locks the pool mutex, sets state 1 and unlocks
+  (`sub_82A07A78`, `sub_82A07B30`) to add or remove work.
+- **Cause.** `NtCreateMutant(PHANDLE, POBJECT_ATTRIBUTES, BOOLEAN InitialOwner)` was a stub
+  returning success without writing the handle, so `CreateMutexA` (`sub_829A2468`) returned
+  whatever was in its stack slot. One mutex came out as 0 (the logged wait, which fails), the
+  other as stack residue. Kernel handles are guest addresses of live objects, so residue can be a
+  real, unrelated object; there is no "not a kernel object" log for it, the INFINITE wait just
+  sleeps. Only one failed wait and no release in the whole session means the worker never finished
+  its first loop, and the loader blocked locking the same pool mutex.
+- **Fix.** `Mutant` kernel object (`src/kernel/imports.cpp`): owner guest thread id and recursion
+  count; a wait acquires (recursively for the owner), `NtReleaseMutant` releases with the previous
+  count, or returns `STATUS_MUTANT_NOT_OWNED` for other threads. Waits go through the same paths as
+  events and semaphores (`Wait(0)` polling in `NtWaitForMultipleObjectsEx`, the kernel signal
+  futex for finite timeouts). The old stub also had the Win32 argument list (an extra
+  `DesiredAccess`), so the initial owner came from the wrong register.

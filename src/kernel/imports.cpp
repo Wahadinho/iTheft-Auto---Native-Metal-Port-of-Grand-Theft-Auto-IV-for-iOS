@@ -1454,6 +1454,74 @@ struct Semaphore final : KernelObject, HostObject<XKSEMAPHORE>
     }
 };
 
+// Owned by one guest thread at a time; the owner may acquire it again (recursion count).
+struct Mutant final : KernelObject
+{
+    std::atomic<uint32_t> owner{ 0 }; // guest thread id, 0 = free
+    uint32_t recursion = 0; // only touched by the owner
+
+    Mutant(bool initialOwner)
+    {
+        if (initialOwner)
+        {
+            owner = GuestThread::GetCurrentThreadId();
+            recursion = 1;
+        }
+    }
+
+    bool TryAcquire()
+    {
+        const uint32_t self = GuestThread::GetCurrentThreadId();
+        uint32_t expected = 0;
+        if (owner.load() == self || owner.compare_exchange_strong(expected, self))
+        {
+            ++recursion;
+            return true;
+        }
+        return false;
+    }
+
+    uint32_t Wait(uint32_t timeout) override
+    {
+        if (TryAcquire())
+            return STATUS_SUCCESS;
+
+        if (timeout == 0)
+            return STATUS_TIMEOUT;
+
+        if (timeout == INFINITE)
+        {
+            while (true)
+            {
+                const uint32_t current = owner.load();
+                if (current == 0 && TryAcquire())
+                    return STATUS_SUCCESS;
+                if (current != 0)
+                    owner.wait(current);
+            }
+        }
+
+        return KernelSignalWait([this] { return TryAcquire(); }, timeout) ? STATUS_SUCCESS : STATUS_TIMEOUT;
+    }
+
+    uint32_t Release(uint32_t* previousCount)
+    {
+        if (owner.load() != GuestThread::GetCurrentThreadId())
+            return STATUS_MUTANT_NOT_OWNED;
+
+        if (previousCount != nullptr)
+            *previousCount = recursion;
+
+        if (--recursion == 0)
+        {
+            owner = 0;
+            owner.notify_all();
+            KernelSignalNotify();
+        }
+        return STATUS_SUCCESS;
+    }
+};
+
 inline void CloseKernelObject(XDISPATCHER_HEADER& header)
 {
     if (header.WaitListHead.Flink != OBJECT_SIGNATURE)
@@ -5250,16 +5318,33 @@ uint32_t NtCreateTimer(void* timerHandle, uint32_t desiredAccess, void* objectAt
     return 0;
 }
 
-uint32_t NtCreateMutant(void* mutantHandle, uint32_t desiredAccess, void* objectAttributes, uint32_t initialOwner)
+uint32_t NtCreateMutant(be<uint32_t>* mutantHandle, void* objectAttributes, uint32_t initialOwner)
 {
-    LOG_UTILITY("!!! STUB !!!");
-    return 0;
+    // Was a stub that left *mutantHandle unwritten: CreateMutexA then returned stack residue, and
+    // the Bink thread pool hung on a loading screen waiting on an unrelated object (#38).
+    *mutantHandle = GetKernelHandle(CreateKernelObject<Mutant>(!!initialOwner));
+    return STATUS_SUCCESS;
 }
 
-uint32_t NtReleaseMutant(void* mutantHandle, void* previousCount)
+uint32_t NtReleaseMutant(uint32_t mutantHandle, be<int32_t>* previousCount)
 {
-    LOG_UTILITY("!!! STUB !!!");
-    return 0;
+    auto* mutant = IsKernelObject(mutantHandle) ? dynamic_cast<Mutant*>(GetKernelObject(mutantHandle)) : nullptr;
+    if (mutant == nullptr)
+    {
+        static std::atomic<int> s_invalidReleases{ 0 };
+        if (++s_invalidReleases <= 20)
+        {
+            LOGF_IMPL(Utility, "NtReleaseMutant", "Not a mutant: handle=0x{:08X} caller=0x{:08X}",
+                mutantHandle, g_ppcContext ? uint32_t(g_ppcContext->lr) : 0);
+        }
+        return STATUS_INVALID_HANDLE;
+    }
+
+    uint32_t previous = 0;
+    const uint32_t status = mutant->Release(&previous);
+    if (status == STATUS_SUCCESS && previousCount != nullptr)
+        *previousCount = int32_t(previous);
+    return status;
 }
 
 void IoDismountVolume()
