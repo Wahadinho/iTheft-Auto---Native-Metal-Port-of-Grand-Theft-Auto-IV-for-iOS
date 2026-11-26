@@ -66,6 +66,7 @@ XENOS_FRAME_SUMMARY = true
 | `XENOS_EDGE_THRESHOLD=<x>` | edge anti-aliasing: second difference of 1/z, relative to 1/z, that counts as an edge (default 0.05) |
 | `XENOS_EDGE_STANDARD_DEPTH` | edge anti-aliasing: treat depth as far = 1 (GTA IV's is reversed, far = 0) |
 | `XENOS_SHADOW_HOLD=<x>` | sun shadow stabilization: how far a component of the shadow rotation may drift before the held rotation follows the sun (default 0.005) |
+| `XENOS_SHADOW_STEP=<x>` | sun shadow stabilization: the map centre's step in light space units (default 2) |
 | `XENOS_FIXED_EXPOSURE=<lum>` | force the adapted luminance |
 | `DISPLAY_GAMMA_TYPE=<1-3>` | override `[Graphics] DisplayGammaType` |
 | `XENOS_NO_CONSTANT_FETCHES` | old vertex fetch for inputs missing from the declaration |

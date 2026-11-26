@@ -4151,11 +4151,14 @@ namespace XenosBridge
     // the casters' vertex shaders and of every reader's pixel shader) maps a world position p to
     // light space: s = p.x * row0 + p.y * row1 + p.z * row2 + row3; the map coordinate is
     // 0.5 + 0.5 * k * s.xy / (k * max(|s.x|, |s.y|) + 2), k = gShadowParam0123.z (0.125), so a
-    // texel at the centre is 4 / (1280 * k) light space units (2.5 cm).
+    // texel at the centre is 4 / (1280 * k) light space units (2.5 cm), but k / (k * |s| + 2)^2
+    // further out (~6.6 cm at 10 m): a centre moved by whole centre texels still moves distant
+    // content by fractions of its texels.
     // The stabilized matrix keeps the rotation until the sun has turned by more than a threshold,
-    // and rounds the translation to whole centre texels: the grid stays fixed in the world and
-    // the camera stays within half a texel of the centre. Each game matrix gets one result
-    // (cached), so the casters and the readers of a frame always agree.
+    // and moves the centre in coarse steps (2 m, with hysteresis, on a grid of whole centre
+    // texels): while the camera stays within a step the map does not change at all, and the
+    // camera is at most ~1.5 m from the centre (shadows near it ~20 % coarser). Each game matrix
+    // gets one result (cached), so the casters and the readers of a frame always agree.
     static bool g_shadowStabilization = true;
     static float g_shadowCamera[3]{};
     static uint32_t g_shadowCameraFrame = ~0u; // frame of the last sun pass (indoors there is none)
@@ -4185,10 +4188,13 @@ namespace XenosBridge
         for (uint32_t r = 0; r < 3; r++)
             for (uint32_t c = 0; c < 3; c++)
                 drift = std::max(drift, s_heldValid ? std::abs(rows[r][c] - s_held[r][c]) : 1.0);
+        static double s_centre[3];
+        static bool s_centreValid = false;
         if (drift > s_hold)
         {
             memcpy(s_held, rows, sizeof(rows));
             s_heldValid = true;
+            s_centreValid = false;
         }
 
         // The camera: from the sun pass (previous frame), else the point the game puts at
@@ -4229,11 +4235,26 @@ namespace XenosBridge
             const double held = q[0] * s_held[0][c] + q[1] * s_held[1][c] + q[2] * s_held[2][c];
             translation[c] = game - held;
         }
+        // RELIBERTY_XENOS_SHADOW_STEP=<x>: the centre's step in light space units (default 2); it
+        // moves when the camera is 3/4 of a step away from it (no back and forth at a boundary).
+        static const double s_step = [] { const char* v = Debug::Get("XENOS_SHADOW_STEP"); return v != nullptr ? atof(v) : 2.0; }();
         if (mapScale > 0.0f)
         {
             const double texel = 4.0 / (1280.0 * mapScale);
-            translation[0] = std::round(translation[0] / texel) * texel;
-            translation[1] = std::round(translation[1] / texel) * texel;
+            const double step = std::max(1.0, std::round(s_step / texel)) * texel;
+            // The depth offset (z) moves in the same steps, so a map drawn within a step is the same
+            // to the bit (the compares would shift with it anyway).
+            bool move = !s_centreValid;
+            for (uint32_t c = 0; c < 3; c++)
+                move |= std::abs(translation[c] - s_centre[c]) > 0.75 * step;
+            if (move)
+            {
+                for (uint32_t c = 0; c < 3; c++)
+                    s_centre[c] = std::round(translation[c] / step) * step;
+                s_centreValid = true;
+            }
+            for (uint32_t c = 0; c < 3; c++)
+                translation[c] = s_centre[c];
         }
         for (uint32_t r = 0; r < 3; r++)
         {

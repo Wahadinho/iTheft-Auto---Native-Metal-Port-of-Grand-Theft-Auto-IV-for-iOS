@@ -1525,11 +1525,18 @@ The 360's own per-quad offsets (RB_COLORCONTROL bits 24-31) are not used.
   readers' pixel shaders have gShadowMatrix in c60-c63; XenosRecomp tags them
   `SHADER_TRAIT_SHADOW_MATRIX`. For tagged draws the bridge replaces block 15 with
   `StabilizeShadowMatrix(game matrix)`: the rotation is held until a component drifts by more than
-  0.005 (`RELIBERTY_XENOS_SHADOW_HOLD`), and the translation keeps the camera (the sun pass's
-  gViewInverse row 3 from the previous frame, else the point at light space (0, 0, -256)) where the
-  game puts it, rounded to whole centre texels. One result per game matrix (cached), so casters and
-  readers agree. `[Graphics] ShadowStabilization` (default on), live file `shadow_stabilize`.
-- **Checked** (2x, `walk-rot4` end, camera idle): frame pairs 0.3 s apart differ along every road
-  shadow edge with stabilization off, not with it on; shadows are in the same place either way.
-  Far shadows still shift slightly with a snap step (the warp makes far texels bigger than the step),
-  and every held-rotation update (~1.7 s at the observed sun speed) moves shadows once.
+  0.005 (`RELIBERTY_XENOS_SHADOW_HOLD`), and the translation (x, y and the depth offset z) moves
+  in steps of 2 light space units (`RELIBERTY_XENOS_SHADOW_STEP`), when the camera is 3/4 of a step
+  away (the camera: the sun pass's gViewInverse row 3 from the previous frame, else the point at
+  light space (0, 0, -256)). One result per game matrix (cached), so casters and readers agree.
+  `[Graphics] ShadowStabilization` (default on), live file `shadow_stabilize`. All 318 shaders that
+  use gShadowMatrix (127 vertex, 191 pixel) have it at c60.
+- **First version snapped to whole centre texels only:** the user still saw flicker. The warp
+  makes texels larger away from the centre (k / (k * |s| + 2)^2: 6.6 cm at 10 m), so a centre
+  moved by 2.5 cm still moved distant content by ~0.4 of its texels. With coarse steps the map
+  does not change at all within a step; the camera is at most 1.5 m from the centre (~20 % coarser
+  texels next to it).
+- **Checked** (`walk-rot4`, sun map `0x1CF3B000` dumped twice 0.3 s apart): idle camera 98 %
+  bit-identical texels on, 42 % off; walking 99.9 % on (100 % in the central 512²), 34 % off.
+  Screenshots on/off: shadows in the same place. A map change remains at each step (walking:
+  every ~1-1.5 m) and each held-rotation update (the sun turns ~2.6e-5 every second frame).
