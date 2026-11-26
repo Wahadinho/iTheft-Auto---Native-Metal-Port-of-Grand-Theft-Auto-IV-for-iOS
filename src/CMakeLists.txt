@@ -78,6 +78,7 @@ set(RELIBERTY_CXX_SOURCES
     "patches/gta4_controls.cpp" # keyboard and mouse drive the game's actions (#6)
     "patches/gta4_lod_nodes.cpp" # LOD node pool: drop repeated releases (issue #21)
     "patches/gta4_streaming_heap.cpp" # buddy heap diagnostics (issue #32)
+    "patches/gta4_streaming_trace.cpp" # streaming request timing (issue #34)
     "patches/gta4_test_switches.cpp" # switches for reproducible tests (no traffic)
 
     "ui/game_window.cpp"
