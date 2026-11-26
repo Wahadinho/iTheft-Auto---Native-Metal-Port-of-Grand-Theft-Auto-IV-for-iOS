@@ -133,6 +133,11 @@ address = 0x82502158           # sub_82501D88 (CCamAimWeapon look): addi r3,r1,9
 registers = ["r31", "r28"]
 
 [[midasm_hook]]
+name = "GTA4_FpsWeaponLook"
+address = 0x824F92E8           # sub_824F8D60 (CCamFpsWeapon): lwz r11,56(r27) after pitch / heading
+registers = ["r31", "r26"]
+
+[[midasm_hook]]
 name = "GTA4_FollowPedHoldHeading"
 address = 0x824F857C           # sub_824F7F40: after fdivs f29 (heading rate towards the ped)
 registers = ["f29"]

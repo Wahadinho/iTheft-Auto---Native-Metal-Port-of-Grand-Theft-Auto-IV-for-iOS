@@ -17,6 +17,20 @@ CONFIG_DEFINE("KeyboardMouse", std::string, Key_Walk, "Left Alt", false);
 #include <patches/gta4_actions.inl>
 #undef GTA4_ACTION
 
+// Native gyro aim (hid/gyro.cpp): opt-in; turns only the aiming cameras (gun aim, sniper scope),
+// on top of the stick. Needs the controller's own gyro: DualSense, DualShock 4, Switch Pro, the Steam
+// Controller 2026, ... With Steam Input enabled for the game, Steam owns the controller and the game
+// only sees a virtual pad without a gyro. Sensitivity 0..10: 5 = 1.5x the controller's rotation, x2
+// every 2.5 steps. Space: "Player" (turns around the world's vertical, however the controller is
+// held) or "Yaw" (the controller's own yaw axis).
+CONFIG_DEFINE("Gyro", bool, GyroAim, false, false);
+CONFIG_DEFINE("Gyro", float, GyroSensitivity, 5.0f, false);
+CONFIG_DEFINE("Gyro", std::string, GyroSpace, "Player", false);
+CONFIG_DEFINE("Gyro", bool, GyroInvertY, false, false);
+// While gyro aim is on, the stick turns the aiming cameras this many times as fast (1..10): the gyro
+// does the fine aim, the stick the big turns.
+CONFIG_DEFINE("Gyro", float, GyroStickSpeed, 3.0f, false);
+
 CONFIG_DEFINE_LOCALISED("Audio", float, MasterVolume, 1.0f, false);
 CONFIG_DEFINE_LOCALISED("Audio", float, MusicVolume, 0.6f, false);
 CONFIG_DEFINE_LOCALISED("Audio", float, EffectsVolume, 0.6f, false);

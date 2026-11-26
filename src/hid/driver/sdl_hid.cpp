@@ -7,6 +7,7 @@
 #include <kernel/xdm.h>
 #include <app.h>
 #include <patches/gta4_controls.h>
+#include <hid/gyro.h>
 #include <kernel/memory.h>
 
 #define TRANSLATE_INPUT(S, X) SDL_GetGamepadButton(controller, S) << FirstBitLow(X)
@@ -142,6 +143,10 @@ public:
 std::array<Controller, 4> g_controllers;
 Controller* g_activeController;
 
+// Gyro and accelerometer reports cost bandwidth (and battery), so they are on only while gyro aim
+// is; set when a controller is added (see UpdateSensors).
+static std::atomic<bool> g_sensorsDirty{ true };
+
 inline Controller* EnsureController(uint32_t dwUserIndex)
 {
     if (!g_controllers[dwUserIndex].controller)
@@ -174,6 +179,9 @@ inline Controller* FindController(int which)
 
 static void SetControllerInputDevice(Controller* controller)
 {
+    if (g_activeController != controller)
+        hid::gyro::Reset();
+
     g_activeController = controller;
 
     if (App::s_isLoading)
@@ -221,6 +229,7 @@ bool HID_OnSDLEvent(void*, SDL_Event* event)
                 g_controllers[freeIndex] = controller;
 
                 SetControllerLED(controller);
+                g_sensorsDirty = true;
             }
 
             break;
@@ -297,6 +306,20 @@ bool HID_OnSDLEvent(void*, SDL_Event* event)
             break;
         }
 
+        case SDL_EVENT_GAMEPAD_SENSOR_UPDATE:
+        {
+            // Native gyro aim: the active controller's sensors only.
+            if (!g_activeController || g_activeController->id != event->gsensor.which)
+                break;
+
+            if (event->gsensor.sensor == SDL_SENSOR_GYRO)
+                hid::gyro::OnGyro(event->gsensor.data, event->gsensor.sensor_timestamp);
+            else if (event->gsensor.sensor == SDL_SENSOR_ACCEL)
+                hid::gyro::OnAccel(event->gsensor.data);
+
+            break;
+        }
+
         case SDL_EVENT_MOUSE_WHEEL:
             hid::AddWheel(event->wheel.integer_y * (event->wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -1 : 1));
             break;
@@ -336,6 +359,8 @@ void hid::Init()
     SDL_AddEventWatch(HID_OnSDLEvent, nullptr);
 
     SDL_InitSubSystem(SDL_INIT_GAMEPAD);
+
+    hid::gyro::StartSimulation();
 
     // Load controller mappings from SDL_GameControllerDB
     if (int mappings = SDL_AddGamepadMappingsFromFile("gamecontrollerdb.txt"); mappings > 0) {
@@ -436,8 +461,28 @@ uint32_t hid::GetCapabilities(uint32_t dwUserIndex, XAMINPUT_CAPABILITIES* pCaps
 
 extern std::atomic<int64_t> g_gameplayStartNs; // kernel/xam.cpp
 
+static void UpdateSensors()
+{
+    static bool s_enabled = false;
+    const bool enabled = Config::GyroAim;
+    if (enabled == s_enabled && !g_sensorsDirty.exchange(false))
+        return;
+    s_enabled = enabled;
+
+    for (auto& controller : g_controllers)
+    {
+        if (!controller.CanPoll())
+            continue;
+        for (const SDL_SensorType sensor : { SDL_SENSOR_GYRO, SDL_SENSOR_ACCEL })
+            if (SDL_GamepadHasSensor(controller.controller, sensor))
+                SDL_SetGamepadSensorEnabled(controller.controller, sensor, enabled);
+    }
+}
+
 void hid::UpdateMouseCapture()
 {
+    UpdateSensors();
+
     if (!GameWindow::s_pWindow)
         return;
 

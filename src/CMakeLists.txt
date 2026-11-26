@@ -62,6 +62,7 @@ set(RELIBERTY_CXX_SOURCES
     "apu/driver/sdl_driver.cpp"
 
     "hid/hid.cpp"
+    "hid/gyro.cpp"
     "hid/driver/sdl_hid.cpp"
 
     "patches/gta4_patches.cpp"

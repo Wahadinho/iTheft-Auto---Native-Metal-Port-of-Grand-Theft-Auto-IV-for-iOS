@@ -54,6 +54,11 @@ namespace hid
     void AddLookDelta(float yaw, float pitch);
     bool TakeLookDelta(float& yaw, float& pitch);
 
+    // Native gyro aim (hid/gyro.cpp), in the same units; only the aiming cameras take it, so it
+    // turns nothing else.
+    void AddGyroDelta(float yaw, float pitch);
+    bool TakeGyroDelta(float& yaw, float& pitch);
+
     // Mouse wheel notches (positive: up) for the wheel bindings (patches/gta4_controls.cpp).
     void AddWheel(int notches);
 
