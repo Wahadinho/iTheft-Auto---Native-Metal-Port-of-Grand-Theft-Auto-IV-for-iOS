@@ -4159,7 +4159,7 @@ namespace XenosBridge
     // texels): while the camera stays within a step the map does not change at all, and the
     // camera is at most ~1.5 m from the centre (shadows near it ~20 % coarser). Each game matrix
     // gets one result (cached), so the casters and the readers of a frame always agree.
-    static bool g_shadowStabilization = true;
+    static bool g_shadowStabilization = false;
     static float g_shadowCamera[3]{};
     static uint32_t g_shadowCameraFrame = ~0u; // frame of the last sun pass (indoors there is none)
 

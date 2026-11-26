@@ -1529,7 +1529,7 @@ The 360's own per-quad offsets (RB_COLORCONTROL bits 24-31) are not used.
   in steps of 2 light space units (`RELIBERTY_XENOS_SHADOW_STEP`), when the camera is 3/4 of a step
   away (the camera: the sun pass's gViewInverse row 3 from the previous frame, else the point at
   light space (0, 0, -256)). One result per game matrix (cached), so casters and readers agree.
-  `[Graphics] ShadowStabilization` (default on), live file `shadow_stabilize`. All 318 shaders that
+  `[Graphics] ShadowStabilization` (default off, see below), live file `shadow_stabilize`. All 318 shaders that
   use gShadowMatrix (127 vertex, 191 pixel) have it at c60.
 - **First version snapped to whole centre texels only:** the user still saw flicker. The warp
   makes texels larger away from the centre (k / (k * |s| + 2)^2: 6.6 cm at 10 m), so a centre
@@ -1540,3 +1540,8 @@ The 360's own per-quad offsets (RB_COLORCONTROL bits 24-31) are not used.
   bit-identical texels on, 42 % off; walking 99.9 % on (100 % in the central 512²), 34 % off.
   Screenshots on/off: shadows in the same place. A map change remains at each step (walking:
   every ~1-1.5 m) and each held-rotation update (the sun turns ~2.6e-5 every second frame).
+- **Off by default.** In game (4K) the user preferred the game's behaviour: with the steps the
+  shadows visibly update at a different rate than the rest of the frame, and some jump at each
+  step. The crawl it removes is the game's own (the console has it too, at 720p). Kept as an
+  option (`[Graphics] ShadowStabilization = true`, live file `shadow_stabilize`). A temporal
+  filter of the shadow term would be the way to calm the crawl without steps.
