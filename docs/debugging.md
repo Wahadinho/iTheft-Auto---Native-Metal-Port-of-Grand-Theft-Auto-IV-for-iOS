@@ -65,6 +65,7 @@ XENOS_FRAME_SUMMARY = true
 | `XENOS_EXPOSURE_SCALE=<k>` | override `[Graphics] ExposureScale` |
 | `XENOS_EDGE_THRESHOLD=<x>` | edge anti-aliasing: second difference of 1/z, relative to 1/z, that counts as an edge (default 0.05) |
 | `XENOS_EDGE_STANDARD_DEPTH` | edge anti-aliasing: treat depth as far = 1 (GTA IV's is reversed, far = 0) |
+| `XENOS_SHADOW_HOLD=<x>` | sun shadow stabilization: how far a component of the shadow rotation may drift before the held rotation follows the sun (default 0.005) |
 | `XENOS_FIXED_EXPOSURE=<lum>` | force the adapted luminance |
 | `DISPLAY_GAMMA_TYPE=<1-3>` | override `[Graphics] DisplayGammaType` |
 | `XENOS_NO_CONSTANT_FETCHES` | old vertex fetch for inputs missing from the declaration |
@@ -122,6 +123,7 @@ too.
 | `edge_aa` (0 or 1) | live override of `[Graphics] EdgeAntiAliasing`, for A/B screenshots of the same frame |
 | `shadow_filter` (0 or 1) | live override of `[Graphics] ShadowFiltering` (bilinear PCF of the sun shadow compares) |
 | `shadow_bias` (number) | depth bias of the filtered sun shadow compares (default 0; units of the stored shadow map value) |
+| `shadow_stabilize` (0 or 1) | live override of `[Graphics] ShadowStabilization` (sun shadow map grid fixed in the world) |
 | `resolution_scale` (number) | switch the internal resolution scale (1, 1.5, 2, 3) at the next frame, as Pause > Game > PC settings does |
 | `shadow_half_pixel` (`host`, `guest`, `mirror`) | half-pixel offset of the sun shadow map geometry: `guest` (default, the fix for issue #3), `host` (old), `mirror` (the guest correction in the opposite direction, for sign checks) |
 | `texture_log`, `stream_log` (exist) | the `XENOS_TEXTURE_LOG` / `STREAM_LOG` logs while the file exists (looked at every 32 frames / once a second), to switch them on in a game that is already running; both carry `t<ms>` (SDL ticks) to line them up |

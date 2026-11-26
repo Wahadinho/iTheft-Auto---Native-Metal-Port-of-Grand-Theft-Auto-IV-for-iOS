@@ -1512,3 +1512,24 @@ The 360's own per-quad offsets (RB_COLORCONTROL bits 24-31) are not used.
   3840x3840 map: GPU time on the laptop went from 80 to 134 ms per frame (replays desync at that
   rate). A 2x map at 3x render scale would need the shadow surface at its own scale (the resolve's
   point downsample only handles integer ratios).
+- **Edges still crawled while moving (filtering on).** Traced `deferred_lighting/21`'s
+  `gShadowMatrix` (c60-c63; `s = p.x * row0 + p.y * row1 + p.z * row2 + row3`) over consecutive
+  frames: the camera is at light space (0, 0, -256) to within the log's precision, so the map is
+  centred exactly on the camera, unsnapped. Map coordinate `0.5 + 0.5 * k * s.xy /
+  (k * max(|s.x|, |s.y|) + 2)` with k = gShadowParam0123.z (0.125): a centre texel is
+  4 / (1280 k) = 2.5 cm, ~7 cm at 10 m, ~40 cm at 50 m. Walking moves the camera about a texel per
+  frame, and the third-person camera swings with every turn, so casters land on the grid
+  differently every frame. The rotation also follows the sun (~5e-5 per frame); applied around
+  the world origin (~1000 units away) that alone moves the translation ~2 texels per frame.
+- **Stabilization:** the casters' vertex shaders (`shadowzdir`, `VS_WarpDepth[Skin]`) and all 55
+  readers' pixel shaders have gShadowMatrix in c60-c63; XenosRecomp tags them
+  `SHADER_TRAIT_SHADOW_MATRIX`. For tagged draws the bridge replaces block 15 with
+  `StabilizeShadowMatrix(game matrix)`: the rotation is held until a component drifts by more than
+  0.005 (`RELIBERTY_XENOS_SHADOW_HOLD`), and the translation keeps the camera (the sun pass's
+  gViewInverse row 3 from the previous frame, else the point at light space (0, 0, -256)) where the
+  game puts it, rounded to whole centre texels. One result per game matrix (cached), so casters and
+  readers agree. `[Graphics] ShadowStabilization` (default on), live file `shadow_stabilize`.
+- **Checked** (2x, `walk-rot4` end, camera idle): frame pairs 0.3 s apart differ along every road
+  shadow edge with stabilization off, not with it on; shadows are in the same place either way.
+  Far shadows still shift slightly with a snap step (the warp makes far texels bigger than the step),
+  and every held-rotation update (~1.7 s at the observed sun speed) moves shadows once.

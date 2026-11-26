@@ -76,6 +76,10 @@ CONFIG_DEFINE("Graphics", bool, EdgeAntiAliasing, true, false);
 // and blend them (bilinear PCF) instead of one texel per tap, so shadow edges are gradients
 // instead of texel-sized steps at high resolutions.
 CONFIG_DEFINE("Graphics", bool, ShadowFiltering, true, false);
+// ShadowStabilization: keep the sun shadow map's texel grid fixed in the world (rotation held
+// until the sun has moved a little, centre rounded to whole texels), so shadow edges do not
+// crawl while the camera moves.
+CONFIG_DEFINE("Graphics", bool, ShadowStabilization, true, false);
 // AdrenoGmemRendering: let Turnip (Adreno GPUs) render in tiles (GMEM). Off by default: direct
 // (sysmem) rendering is faster for GTA IV's many small draws.
 CONFIG_DEFINE("Graphics", bool, AdrenoGmemRendering, false, true);
