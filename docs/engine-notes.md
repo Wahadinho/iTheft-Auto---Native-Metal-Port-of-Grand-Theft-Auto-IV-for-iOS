@@ -1314,3 +1314,24 @@ functor copied from `obj+576 +72`, the member earlier sessions logged as freed (
 - **Measured headless** (`GYRO_SIM=1,0`, sensitivity 5 = 1.5x): 8.977 rad over 5.98 s of aiming
   (1.50 rad/s); on foot no turn; PC settings shows all 11 rows.
 
+
+## Mirrors: user clip plane (2026-11-26, issue #28)
+
+- **Symptom:** the mirror in the left room of Playboy X's penthouse showed grey noise; Niko only
+  appeared, blurred, past some edges.
+- **Path:** at the start of the frame the game renders the reflection with a mirrored camera into a
+  320x180 4x MSAA target (EDRAM 0xB8, 7e3, ~500 forward-shaded `gta_*/9` and `gta_ped/4` draws),
+  resolved to `0x193F9000` (the same address the post-processing chain resolves its 640x360
+  downsample to later in the frame). `mirror/1` draws the mirror quad and samples it in screen space
+  (x flipped, 2x2 box).
+- **Cause:** every reflection draw has `PA_CL_CLIP_CNTL` UCP_ENA_0 set: user clip plane 0
+  (`PA_CL_UCP_0_X..W`, registers 0x2388-0x238B, clip space) is the mirror's plane. The bridge
+  ignored it, so the mirrored camera, which sits behind the wall, drew the wall itself: the mirror
+  showed the wall's brick texture, and the room only where the wall did not cover it.
+- **Fix:** the bridge passes plane 0 to the shared constants the recompiled vertex shaders already
+  use (`output.clipDistance = dot(oPos, g_ClipPlane)`, as Xenia does). Only plane 0 is emulated; a
+  draw with other planes logs `user clip planes ... enabled` (none seen so far).
+  `XENOS_NO_CLIP_PLANES` restores the old behaviour.
+- **Test:** `test/replays/mirror.txt` with the penthouse save (Playboy X's penthouse after his
+  mission, SGTA403), `CAPTURE_AT=12`: the mirror shows the room (red wall, window, floor) instead
+  of grey bricks. `walk-out2` renders the same frame as before (no draw there enables a plane).

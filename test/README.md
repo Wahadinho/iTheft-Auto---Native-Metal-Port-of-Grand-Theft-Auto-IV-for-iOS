@@ -16,6 +16,7 @@ timed from the start of gameplay and begin in Niko's apartment with the save in 
 | `phone` | opens the phone (d-pad up) a few seconds in |
 | `walk-rot3`, `walk-rot5` | variations of `walk-rot4` |
 | `indoor-light-pop` | slow camera pans towards the kitchen of the South Bohan safehouse (save SGTA412; `VSync = false` in the run config, the virtual display otherwise pins 20 fps). Issue #15 check: with `RELIBERTY_XENOS_LUM_PROBE=1` no `lum dip` line after the loading fade |
+| `mirror` | Playboy X's penthouse (save SGTA403, after his mission; `PROFILE=` a profile with it): walks into the left room and turns the camera to the mirror. Issue #28 check: `CAPTURE_AT=12` shows the room in the mirror, not grey bricks |
 
 ## Desktop (`desktop/`)
 

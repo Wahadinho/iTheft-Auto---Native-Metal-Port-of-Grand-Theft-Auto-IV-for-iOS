@@ -82,9 +82,11 @@ namespace XenosBridge
         RB_BLENDCONTROL0 = 0x2201,
         PA_SU_VTX_CNTL = 0x2302, // bit 0 pix_center: 0 = D3D9 (pixel centers at .0), 1 = OpenGL (.5)
         RB_COLORCONTROL = 0x2202,
+        PA_CL_CLIP_CNTL = 0x2204,
         PA_SU_SC_MODE_CNTL = 0x2205,
         PA_CL_VTE_CNTL = 0x2206,
         RB_MODECONTROL = 0x2208,
+        PA_CL_UCP_0_X = 0x2388, // user clip plane i: 0x2388 + 4i .. +3 (x y z w)
         RB_COPY_CONTROL = 0x2318,
         RB_COPY_DEST_BASE = 0x2319,
         RB_COPY_DEST_PITCH = 0x231A,
@@ -2461,6 +2463,8 @@ namespace XenosBridge
         RenderCullMode cullMode;
         RenderFrontFace frontFace;
         bool depthClamp;
+        bool clipPlaneEnabled; // user clip plane 0 (PA_CL_CLIP_CNTL UCP_ENA_0)
+        float clipPlane[4];    // in clip space, dot(position, plane) < 0 is clipped
         uint32_t colorWriteEnable;
         bool alphaTest;      // RB_COLORCONTROL alpha test or alpha-to-mask (emulated as a test)
         float alphaRef;
@@ -2725,6 +2729,10 @@ namespace XenosBridge
         SetDirtyValue(dirty, ps.cullMode, args.cullMode);
         SetDirtyValue(dirty, ps.frontFace, args.frontFace);
         SetDirtyValue(dirty, ps.depthClamp, args.depthClamp);
+        SetDirtyValue(g_dirtyStates.sharedConstants, g_sharedConstants.clipPlaneEnabled, args.clipPlaneEnabled);
+        if (args.clipPlaneEnabled)
+            for (uint32_t i = 0; i < 4; i++)
+                SetDirtyValue(g_dirtyStates.sharedConstants, g_sharedConstants.clipPlane[i], args.clipPlane[i]);
         SetDirtyValue(dirty, ps.colorWriteEnable, args.colorWriteEnable);
         {
             constexpr uint32_t kTargetBits = 0xFu * SPEC_CONSTANT_UNSIGNED_FLOAT_RT0 | 0xFu * SPEC_CONSTANT_UNSIGNED_FLOAT_BLEND_RT0;
@@ -5314,7 +5322,22 @@ namespace XenosBridge
         args.frontFace = (mode & 4) ? RenderFrontFace::CLOCKWISE : RenderFrontFace::COUNTER_CLOCKWISE;
         // PA_CL_CLIP_CNTL: bit 16 CLIP_DISABLE, bits 26/27 near/far Z clip disable.
         static const bool s_noDepthClamp = Debug::Get("XENOS_NO_DEPTH_CLAMP") != nullptr;
-        args.depthClamp = !s_noDepthClamp && (Reg(0x2204) & ((1u << 16) | (1u << 26) | (1u << 27))) != 0;
+        args.depthClamp = !s_noDepthClamp && (Reg(PA_CL_CLIP_CNTL) & ((1u << 16) | (1u << 26) | (1u << 27))) != 0;
+        // User clip planes: bits 0-5 UCP_ENA_n (ignored with CLIP_DISABLE), planes PA_CL_UCP_n in clip
+        // space. GTA IV renders mirror reflections with plane 0 (the mirror's plane, so the wall
+        // behind the mirror is cut away, issue #28); the shaders support one plane.
+        static const bool s_noClipPlanes = Debug::Get("XENOS_NO_CLIP_PLANES") != nullptr;
+        const uint32_t clipControl = Reg(PA_CL_CLIP_CNTL);
+        const uint32_t clipPlanes = (clipControl & (1u << 16)) != 0 || s_noClipPlanes ? 0u : (clipControl & 0x3F);
+        args.clipPlaneEnabled = (clipPlanes & 1) != 0;
+        for (uint32_t i = 0; i < 4; i++)
+            args.clipPlane[i] = RegF(PA_CL_UCP_0_X + i);
+        if ((clipPlanes & ~1u) != 0)
+        {
+            static uint32_t s_logged = 0;
+            if (s_logged++ < 5)
+                LOGF_IMPL(Utility, "Xenos", "user clip planes 0x{:02X} enabled, only plane 0 is emulated", clipPlanes);
+        }
         static const bool s_noCull = Debug::Get("XENOS_NO_CULL") != nullptr;
         if (s_noCull)
             args.cullMode = RenderCullMode::NONE;
@@ -5546,8 +5569,9 @@ namespace XenosBridge
             }
         }
         if (TraceFrame())
-            LOGF_IMPL(Utility, "Xenos", "trace f{} draw {} modecontrol 0x{:X} depthctl 0x{:08X} stencilrefmask 0x{:08X} back 0x{:08X} clip cntl 0x{:08X} vte 0x{:X} mode cntl 0x{:X} screen scissor {:08X} {:08X} vport {} {} {} {}", g_frameIndex, g_draws.load(), Reg(0x2208), Reg(RB_DEPTHCONTROL), Reg(RB_STENCILREFMASK), Reg(RB_STENCILREFMASK_BF), Reg(0x2204), Reg(PA_CL_VTE_CNTL), Reg(PA_SU_SC_MODE_CNTL),
-                Reg(0x200E), Reg(0x200F), RegF(PA_CL_VPORT_XSCALE), RegF(PA_CL_VPORT_XOFFSET), RegF(PA_CL_VPORT_YSCALE), RegF(PA_CL_VPORT_YOFFSET));
+            LOGF_IMPL(Utility, "Xenos", "trace f{} draw {} modecontrol 0x{:X} depthctl 0x{:08X} stencilrefmask 0x{:08X} back 0x{:08X} clip cntl 0x{:08X} vte 0x{:X} mode cntl 0x{:X} screen scissor {:08X} {:08X} vport {} {} {} {} ucp0 {} {} {} {}", g_frameIndex, g_draws.load(), Reg(0x2208), Reg(RB_DEPTHCONTROL), Reg(RB_STENCILREFMASK), Reg(RB_STENCILREFMASK_BF), Reg(PA_CL_CLIP_CNTL), Reg(PA_CL_VTE_CNTL), Reg(PA_SU_SC_MODE_CNTL),
+                Reg(0x200E), Reg(0x200F), RegF(PA_CL_VPORT_XSCALE), RegF(PA_CL_VPORT_XOFFSET), RegF(PA_CL_VPORT_YSCALE), RegF(PA_CL_VPORT_YOFFSET),
+                RegF(PA_CL_UCP_0_X), RegF(PA_CL_UCP_0_X + 1), RegF(PA_CL_UCP_0_X + 2), RegF(PA_CL_UCP_0_X + 3));
         if (TraceFrame())
             LOGF_IMPL(Utility, "Xenos", "trace f{} draw {} vtxcntl 0x{:X} colormask 0x{:08X} blend 0x{:08X} 0x{:08X} 0x{:08X} 0x{:08X} rt1 0x{:08X} rt2 0x{:08X} rt3 0x{:08X} colorcontrol 0x{:08X} alpharef {}", g_frameIndex, g_draws.load(), Reg(PA_SU_VTX_CNTL),
                 Reg(RB_COLOR_MASK), Reg(RB_BLENDCONTROL0), Reg(0x2209), Reg(0x220A), Reg(0x220B), Reg(0x2003), Reg(0x2004), Reg(0x2005), Reg(RB_COLORCONTROL), RegF(RB_ALPHA_REF));

@@ -64,6 +64,7 @@ XENOS_FRAME_SUMMARY = true
 | `XENOS_NO_CONSTANT_FETCHES` | old vertex fetch for inputs missing from the declaration |
 | `XENOS_CLAMP_BLEND_SOURCE` | old 7e3 blend clamping |
 | `XENOS_DUMP_FETCHES=<shader>` | log original and patched vertex fetches of matching shaders |
+| `XENOS_NO_CLIP_PLANES` | ignore the user clip planes (`PA_CL_CLIP_CNTL` UCP_ENA): old behaviour, mirrors show the wall behind them (issue #28) |
 | `XENOS_NO_TEXTURES`, `XENOS_NO_STENCIL`, `XENOS_NO_CULL`, `XENOS_NO_DEPTH_TEST`, `XENOS_NO_MRT`, `XENOS_NO_ALPHA_TEST`, ... | turn one emulated feature off (A/B tests) |
 | `XENOS_NO_TEXTURE_MIPS`, `XENOS_NO_RESOLVE_MIPS`, `XENOS_NO_EDRAM_ALIASING`, `XENOS_NO_DEPTH_AS_COLOR`, `XENOS_NO_INDEX_CACHE`, `XENOS_NO_BUFFER_CACHE` | turn one optimisation or emulation path off |
 | `XMA_TRACE`, `XMA_DUMP`, `AUDIO_DUMP=<file>` | audio decoder tracing and dumps |
