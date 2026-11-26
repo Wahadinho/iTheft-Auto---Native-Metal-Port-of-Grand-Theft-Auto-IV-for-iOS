@@ -1343,3 +1343,42 @@ functor copied from `obj+576 +72`, the member earlier sessions logged as freed (
 - **Test:** `test/replays/mirror.txt` with the penthouse save (Playboy X's penthouse after his
   mission, SGTA403), `CAPTURE_AT=12`: the mirror shows the room (red wall, window, floor) instead
   of grey bricks. `walk-out2` renders the same frame as before (no draw there enables a plane).
+
+## Objects missing after camera turns: the streaming budget (2026-11-26, issue #32)
+
+User report: close objects show up late or in stages after the camera turns; at the balcony at the
+end of "Portrait of a Killer" (save SGTA403, `test/replays/balcony-box.txt`) the big green box is
+missing for several frames after looking away and back, every time.
+
+- `XENOS_DRAW_DIFF` on the replay: every swing back has one frame with ~2200 new indexed draws and
+  ~1450 gone (the switch of the view), then batches the guest issues over ~50 frames (~0.75 s).
+  The bridge drops none of them (no unknown shaders, layouts, streams). Many batches use vertex
+  buffers never seen before in the run and ~150 textures are uploaded new per swing (3003 in
+  ~75 s): the game freed the models and streamed them in again at new addresses. File reads are
+  not the bottleneck (~440 reads/s, ~5-8 MB/s, 2.6 ms of reading per second), the same map
+  archives (`manhat05.img`, `nj_01.img`, `manhat12.img`) are read again and again.
+- The heaps: `sub_8218C088` (static init) creates a buddy allocator at `0x82AA18A8` over a 272 MB
+  physical block (`0x11000000`, `MmAllocatePhysicalMemoryEx` from `0x8218C13C`), 8 KB blocks,
+  34816 nodes of 6 bytes (`sub_827D9108`: +4 base, +8 node array, +12 size, +16 block size, +20
+  the buddy tree with 16-bit node indices). Vtable `0x82074AB4`: Allocate `sub_827D9180`, Free
+  `sub_827D9248`, used / available / largest free `sub_827D92E8` / `9320` / `9358`. The other big
+  physical blocks: 96 MB from `sub_827DAB90` and ~80 MB of D3D allocations; 449 MB of the 512 MB
+  are in use after loading.
+- The budget: `sub_821A8060` reads `platform:/stream.ini` (keys `virtual`, `physical`,
+  `virtual_optimised`, `physical_optimised` in KB; the `_optimised` ones win) and stores
+  min(value, heap capacity) through `sub_824DF6F8` / `sub_824DF780` in the streaming engine
+  `0x82A2EEB4` at +32 (virtual: 0, unlimited) and +44 (physical: 226832 KB = 221 MB). With it the
+  heap levels off at 243 of 272 MB (221 MB streamed, ~22 MB other users) and never fails an
+  allocation: the game evicts to stay under the budget, so out-of-view models go first.
+- `[Graphics] StreamingMemory = 1` (default) grows the heap by 40 MB at creation (the block, the
+  node array and the node count) and raises the budget by 56 MB (277 MB); physical use goes to
+  489 of 512 MB. On the balcony replay, swings after the first visit have ~75-105 draws one frame
+  after the switch instead of ~600 over ~50 frames, no texture uploads (0 on 9 of 11 swings, was
+  ~150), streaming 0.5 MB/s instead of 5.4; the heap peaks at 270 of 312 MB. A budget of 245 MB in
+  the console's heap did nearly as well but left the heap's other users 5 MB.
+- Physical memory cannot simply grow past 512 MB: GPU addresses are 29 bits (fetch constants mask
+  `0x1FFFF000`). More headroom would need the 96 MB block or the D3D allocations shrunk.
+- `KeWaitForSingleObject` returned `STATUS_SUCCESS` for timed-out waits; it now returns the wait
+  status (`KEWAIT_TIMEOUT_SUCCESS`: old). Only the GPU poll thread's 30 ms waits time out in these
+  replays, so this was not the cause.
+

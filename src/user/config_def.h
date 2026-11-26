@@ -77,6 +77,11 @@ CONFIG_DEFINE("Graphics", bool, AdrenoGmemRendering, false, true);
 // fell through the map, issue #21). Buildings are not scaled. Pause > Game > PC settings shows it;
 // a change takes effect on the next start.
 CONFIG_DEFINE("Graphics", int32_t, DrawDistance, 1, true);
+// StreamingMemory: 1 = the game's resource heap 40 MB larger (272 -> 312 MB of the 512 MB of GPU
+// memory) and its streaming budget raised by 56 MB (stream.ini's 221 -> 277 MB), so models seen a
+// moment ago are still loaded when the camera turns back (issue #32); 0 = the console's sizes.
+// Takes effect on the next start.
+CONFIG_DEFINE("Graphics", int32_t, StreamingMemory, 1, true);
 
 CONFIG_DEFINE_HIDDEN("Codes", bool, DisableDWMRoundedCorners, false, true);
 
