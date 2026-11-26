@@ -1568,7 +1568,7 @@ namespace XenosBridge
     // by path. Watched textures also get texlog lines. Tells "the game did not issue it" from "the
     // bridge drew it wrong" for an object that shows late (issue #32).
     // RELIBERTY_XENOS_DRAW_DIFF: one `drawdiff f<n>:` line per frame with the draw count and how
-    // many draw signatures (shaders, first stream, index buffer, count, first texture) came and went
+    // many draw signatures (first stream, index buffer, count, first texture) came and went
     // since the previous frame, the first 12 of each listed with their addresses: with the camera
     // held still, an object popping in shows up as its draws.
     enum class DrawDrop : uint8_t { Drawn, NoShader, NoLayout, Restore, Stream, Rect, Debug, Dedup, Count };
@@ -1576,8 +1576,9 @@ namespace XenosBridge
 
     struct DrawSignature
     {
-        uint32_t vs = 0, ps = 0, stream = 0, index = 0, count = 0, texture = 0;
-        uint64_t Key() const { return XXH3_64bits(this, sizeof(*this)); }
+        uint32_t stream = 0, index = 0, count = 0, texture = 0, vs = 0, ps = 0;
+        // Not the shaders: immediate microcode comes from a ring at a new address every frame.
+        uint64_t Key() const { return XXH3_64bits(this, offsetof(DrawSignature, vs)); }
     };
 
     struct DrawWatch
@@ -4482,22 +4483,27 @@ namespace XenosBridge
         {
             auto list = [](const std::unordered_map<uint64_t, DrawSignature>& from, const std::unordered_map<uint64_t, DrawSignature>& other, std::string& out)
             {
-                uint32_t n = 0;
+                // Non-indexed draws (sprites, particles, UI) come from dynamic vertex buffers at a new
+                // address every frame: counted, but only indexed draws (models) are listed.
+                uint32_t n = 0, indexed = 0;
                 for (const auto& [key, s] : from)
                 {
                     if (other.contains(key))
                         continue;
-                    if (n < 12)
-                        out += fmt::format(" [vs {:08X} ps {:08X} vb {:08X} ib {:08X} n {} tex {:08X}]", s.vs, s.ps, s.stream, s.index, s.count, s.texture);
                     ++n;
+                    if (s.index == 0)
+                        continue;
+                    if (indexed < 12)
+                        out += fmt::format(" [vs {:08X} ps {:08X} vb {:08X} ib {:08X} n {} tex {:08X}]", s.vs, s.ps, s.stream, s.index, s.count, s.texture);
+                    ++indexed;
                 }
-                return n;
+                return std::pair{ n, indexed };
             };
             std::string added, removed;
-            const uint32_t addedCount = list(watch.current, watch.previous, added);
-            const uint32_t removedCount = list(watch.previous, watch.current, removed);
-            LOGF_IMPL(Utility, "Xenos", "drawdiff f{} t{}: draws {} unique {} +{} -{} | added{} | removed{}", g_frameIndex, SDL_GetTicks(),
-                watch.draws, watch.current.size(), addedCount, removedCount, added, removed);
+            const auto [addedCount, addedIndexed] = list(watch.current, watch.previous, added);
+            const auto [removedCount, removedIndexed] = list(watch.previous, watch.current, removed);
+            LOGF_IMPL(Utility, "Xenos", "drawdiff f{} t{}: draws {} unique {} +{} -{} indexed +{} -{} | added{} | removed{}", g_frameIndex, SDL_GetTicks(),
+                watch.draws, watch.current.size(), addedCount, removedCount, addedIndexed, removedIndexed, added, removed);
             watch.previous.swap(watch.current);
             watch.current.clear();
             watch.draws = 0;

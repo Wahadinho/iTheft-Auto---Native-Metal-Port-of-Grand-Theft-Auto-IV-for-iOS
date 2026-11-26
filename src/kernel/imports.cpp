@@ -4114,7 +4114,7 @@ uint32_t KeWaitForSingleObject(XDISPATCHER_HEADER* Object, uint32_t WaitReason, 
     {
         static const bool s_timeoutSuccess = Debug::Get("KEWAIT_TIMEOUT_SUCCESS") != nullptr;
         static std::atomic<int> s_logged{ 0 };
-        if (s_logged.fetch_add(1, std::memory_order_relaxed) < 20)
+        if (caller != 0x829DDD48 && s_logged.fetch_add(1, std::memory_order_relaxed) < 20) // not the GPU poll thread's 30 ms waits
             LOGF_IMPL(Utility, "KeWaitForSingleObject", "timeout type={} obj=0x{:08X} caller=0x{:08X} timeout={}{}",
                 Object->Type, objAddr, caller, timeout, s_timeoutSuccess ? " (reported as success)" : "");
         if (s_timeoutSuccess)
