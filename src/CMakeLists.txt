@@ -34,6 +34,7 @@ set(RELIBERTY_CXX_SOURCES
     "debugging/debug_options.cpp"
 
     "kernel/imports.cpp"
+    "kernel/thread_profile.cpp"
     "kernel/xdm.cpp"
     "kernel/heap.cpp"
     "kernel/memory.cpp"
