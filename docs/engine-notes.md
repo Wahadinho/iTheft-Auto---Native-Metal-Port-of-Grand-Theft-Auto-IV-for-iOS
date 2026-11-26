@@ -1387,3 +1387,40 @@ missing for several frames after looking away and back, every time.
   status (`KEWAIT_TIMEOUT_SUCCESS`: old). Only the GPU poll thread's 30 ms waits time out in these
   replays, so this was not the cause.
 
+## Buildings drawn late while driving: alpha-to-mask fade (2026-11-26, issue #34)
+
+User report: while driving, buildings show early but flat ("half shaded"), and turn into the detailed
+facade piece by piece ("the shape grows") only when close. Xenia fades them in smoothly far away.
+Neither `[Graphics] StreamingMemory` nor the draw distance setting helped; doubling the IDE distances
+of the building files (`DRAW_DIST_SCALE=2,/maps/`) clearly did.
+
+Streaming was not the cause (each step measured on drives with the switches in `docs/debugging.md`):
+- `THREAD_LOG`: no game thread is CPU-bound; the reader thread (`sub_827DE858`) waits ~35 ms at a
+  time for work.
+- `STREAM_TRACE`: a request goes from queued to usable in ~17 ms (one frame). Pipeline:
+  `sub_827DEAF8` builds a 1556-byte request (handle, up to 128 chunks, callback, argument) ->
+  `sub_827DE7B0` puts it in the reader's ring of 16 at `0x83101BA0` -> `sub_827DE1C0` reads and runs
+  the callback (`sub_82642308` signals the event at argument +12) -> the main thread's
+  `sub_826430B0` takes finished entries off the engine's ring of 8 in order through `sub_82642F28`,
+  within 8 ms per frame (timebase 49.875 MHz; `sub_82643000` drains the ring polling with Sleep(10)).
+- The range test `sub_824E1F48` (through `0x820F8078`) requests an entity's model within entity +80
+  plus 20 m of the camera; entity +80 is the model's IDE distance (model info +44, model infos at
+  `0x82AAD8D0`). The entity worker `sub_82221530(first, last, scene)` scales it by scene +2340, set by
+  `sub_8222AF80` to +2276 x `0x82A2BDA4` = 1.0. The IDE distances parse as authored (MANHAT05: p50
+  110 m). Detailed entities exist at 2-3x their distance (their placement data is early).
+
+The cause is the fade. GTA IV fades buildings in and out across a distance band through the pixel
+shader's alpha: `globalScalars.x` (PS c39.x) times the texture alpha, with
+`globalDeferredAlphaEnable` (b1) and RB_COLORCONTROL alpha-to-mask. Draws stay partly faded for
+hundreds of frames while the camera is in the band. The 360 turns alpha into sample coverage with a
+dither, so a building at fade 0.3 covers 30% of its pixels evenly: a smooth, complete fade. The
+bridge emulated alpha-to-mask as an alpha test at 0.5, so a fading building was cut to the pixels
+where fade x texture alpha >= 0.5 (patches over the low-detail model) for the whole band, and looked
+complete only when the fade reached 1, i.e. close.
+
+Fix: draws with alpha-to-mask whose PS c39.x is below 1 pass the threshold -1, and XenosRecomp's
+alpha test turns a negative threshold into an ordered 4x4 dither on the guest pixel grid
+(`input.iPos.xy * g_PixelPositionScale`). Opaque alpha-to-mask draws (foliage, fences) keep the 0.5
+cut: without MSAA a dither shows as dots on their edges. `XENOS_A2M_THRESHOLD` restores the old test.
+The 360's own per-quad offsets (RB_COLORCONTROL bits 24-31) are not used.
+

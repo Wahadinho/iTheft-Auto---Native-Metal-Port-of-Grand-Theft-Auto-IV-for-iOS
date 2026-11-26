@@ -11,6 +11,9 @@
 // Set by the L3+R3 capture (kernel/xam.cpp) while it runs: extra debug copies are made.
 std::atomic<bool> g_xenosCaptureActive{ false };
 
+// The render camera for the streaming trace (patches/gta4_streaming_trace.cpp).
+float g_streamTraceCamera[3]{};
+
 namespace XenosBridge
 {
     // Registers live in guest memory at 0x7FC80000 (big endian), written by the command processor.
@@ -771,6 +774,7 @@ namespace XenosBridge
     // the frame (content is rechecked once per frame, which the first miss of the frame still does).
     static uint32_t g_resolveEpoch = 0;
     static uint32_t g_frameIndex = 0;
+    static uint32_t g_streamTraceCameraFrame = UINT32_MAX;
     static const char* g_lastFinalPass = "none"; // the last tone mapping pass drawn (debug screenshots)
 
     // RELIBERTY_XENOS_FRAME_SUMMARY: one line per frame about the sun pass (deferred_lighting/21):
@@ -1577,6 +1581,10 @@ namespace XenosBridge
     struct DrawSignature
     {
         uint32_t stream = 0, index = 0, count = 0, texture = 0, vs = 0, ps = 0;
+        // With RELIBERTY_STREAM_TRACE: the object's distance to the render camera (gWorld
+        // translation, VS c3.xyz of the gta_* shaders) and its fade (globalScalars.x, PS c39).
+        float distance = -1.0f, fade = -1.0f;
+        uint32_t colorControl = 0;
         // Not the shaders: immediate microcode comes from a ring at a new address every frame.
         uint64_t Key() const { return XXH3_64bits(this, offsetof(DrawSignature, vs)); }
     };
@@ -4373,6 +4381,18 @@ namespace XenosBridge
                 return;
             signature.vs = info.vertexShaderAddress;
             signature.ps = info.pixelShaderAddress;
+            static const bool s_streamTrace = Debug::Get("STREAM_TRACE") != nullptr;
+            if (s_streamTrace && g_drawWatch.diff && info.indexAddress != 0)
+            {
+                const auto* alu = reinterpret_cast<const uint32_t*>(g_memory.base + 0x7FC80000 + SHADER_CONSTANT_ALU * 4);
+                auto vsc = [alu](uint32_t reg, uint32_t lane) { return std::bit_cast<float>(ByteSwap(alu[reg * 4 + lane])); };
+                const float tx = vsc(3, 0), ty = vsc(3, 1), tz = vsc(3, 2);
+                const float dx = tx - g_streamTraceCamera[0], dy = ty - g_streamTraceCamera[1], dz = tz - g_streamTraceCamera[2];
+                if (tx != 0.0f || ty != 0.0f || tz != 0.0f) // (identity: geometry in world space, position unknown)
+                    signature.distance = std::sqrt(dx * dx + dy * dy + dz * dz);
+                signature.fade = vsc(256 + 39, 0); // the pixel shader's bank
+                signature.colorControl = Reg(RB_COLORCONTROL);
+            }
             signature.index = info.indexAddress;
             signature.count = info.count;
             if (info.indexAddress != 0)
@@ -4505,6 +4525,57 @@ namespace XenosBridge
                 }
                 return std::pair{ n, indexed };
             };
+            // With RELIBERTY_STREAM_TRACE: where new indexed draws appear and how faded they are.
+            std::vector<float> addedDistance, addedFade;
+            for (const auto& [key, s] : watch.current)
+                if (s.index != 0 && s.distance >= 0.0f && s.distance < 5000.0f && !watch.previous.contains(key))
+                {
+                    addedDistance.push_back(s.distance);
+                    addedFade.push_back(s.fade);
+                }
+            if (addedDistance.size() >= 3)
+            {
+                std::sort(addedDistance.begin(), addedDistance.end());
+                std::sort(addedFade.begin(), addedFade.end());
+                const size_t n = addedDistance.size();
+                const size_t faded = size_t(std::count_if(addedFade.begin(), addedFade.end(), [](float f) { return f < 0.99f; }));
+                LOGF_IMPL(Utility, "Xenos", "newdraws f{} t{}: {} indexed, distance p10 {:.0f} p50 {:.0f} p90 {:.0f} m, fade p10 {:.2f} p50 {:.2f}, {} below 1",
+                    g_frameIndex, SDL_GetTicks(), n, addedDistance[n / 10], addedDistance[n / 2], addedDistance[n * 9 / 10], addedFade[n / 10], addedFade[n / 2], faded);
+            }
+            // How long draws stay faded (fade < 1, by signature) and how they are drawn meanwhile.
+            static std::unordered_map<uint64_t, uint32_t> s_fading; // key -> first faded frame
+            static std::vector<uint32_t> s_fadeFrames;
+            static uint32_t s_fadedA2M = 0, s_fadedTest = 0, s_fadedNone = 0, s_opaqueA2M = 0;
+            for (const auto& [key, s] : watch.current)
+            {
+                if (s.fade < 0.0f)
+                    continue;
+                if (s.fade < 0.99f)
+                {
+                    s_fading.try_emplace(key, g_frameIndex);
+                    if (s.colorControl & 0x10) ++s_fadedA2M; else if (s.colorControl & 8) ++s_fadedTest; else ++s_fadedNone;
+                }
+                else
+                {
+                    if (s.colorControl & 0x10)
+                        ++s_opaqueA2M;
+                    if (auto it = s_fading.find(key); it != s_fading.end())
+                    {
+                        s_fadeFrames.push_back(g_frameIndex - it->second);
+                        s_fading.erase(it);
+                    }
+                }
+            }
+            if ((g_frameIndex % 60) == 0 && (!s_fadeFrames.empty() || s_fadedA2M + s_fadedTest + s_fadedNone != 0))
+            {
+                std::sort(s_fadeFrames.begin(), s_fadeFrames.end());
+                const size_t n = s_fadeFrames.size();
+                LOGF_IMPL(Utility, "Xenos", "fades f{} t{}: {} finished, frames faded p10 {} p50 {} p90 {}; faded draws alpha-to-mask {} alpha test {} neither {}; opaque draws with alpha-to-mask {}; still fading {}",
+                    g_frameIndex, SDL_GetTicks(), n, n ? s_fadeFrames[n / 10] : 0, n ? s_fadeFrames[n / 2] : 0, n ? s_fadeFrames[n * 9 / 10] : 0,
+                    s_fadedA2M, s_fadedTest, s_fadedNone, s_opaqueA2M, s_fading.size());
+                s_fadeFrames.clear();
+                s_fadedA2M = s_fadedTest = s_fadedNone = s_opaqueA2M = 0;
+            }
             std::string added, removed;
             const auto [addedCount, addedIndexed] = list(watch.current, watch.previous, added);
             const auto [removedCount, removedIndexed] = list(watch.previous, watch.current, removed);
@@ -4640,6 +4711,21 @@ namespace XenosBridge
         // light log below) jumps between two frames, so uploads and file reads can be counted from the
         // first frame of a cutscene shot or a teleport.
         static uint32_t s_cameraFrame = UINT32_MAX;
+        // RELIBERTY_STREAM_TRACE: the render camera (VS c15 of the deferred base pass), compared
+        // with the game's streaming focus in patches/gta4_streaming_trace.cpp (issue #34).
+        static const bool s_streamTrace = Debug::Get("STREAM_TRACE") != nullptr;
+        if (s_streamTrace && psContainer != nullptr && g_streamTraceCameraFrame != g_frameIndex)
+        {
+            GuestShader* basePs = GetShader(psContainer, ResourceType::PixelShader);
+            const std::string_view ps(basePs != nullptr && basePs->shaderCacheEntry != nullptr ? basePs->shaderCacheEntry->filename : "");
+            if (ps == "shaders/deferred_lighting/21.xsh" || ps == "shaders/deferred_lighting/23.xsh")
+            {
+                const auto* aluRaw = reinterpret_cast<const uint32_t*>(g_memory.base + 0x7FC80000 + SHADER_CONSTANT_ALU * 4);
+                for (uint32_t i = 0; i < 3; i++)
+                    g_streamTraceCamera[i] = std::bit_cast<float>(ByteSwap(aluRaw[15 * 4 + i]));
+                g_streamTraceCameraFrame = g_frameIndex;
+            }
+        }
         if (s_cameraFrame != g_frameIndex && psContainer != nullptr && TextureLogEnabled())
         {
             GuestShader* sunPs = GetShader(psContainer, ResourceType::PixelShader);
@@ -5493,9 +5579,14 @@ namespace XenosBridge
         {
             // RB_COLORCONTROL: bits 0-2 alpha func, bit 3 alpha test enable, bit 4 alpha-to-mask.
             // The host shader can only do "alpha >= ref" (clip), which covers GREATER/GEQUAL, what
-            // games use for cut-outs. Alpha-to-mask (foliage, fences) has no MSAA here, so it becomes
-            // a test at 0.5, like the 360's 1-sample coverage would give.
+            // games use for cut-outs. Alpha-to-mask (foliage, fences, and GTA IV's fade of buildings
+            // in and out: globalScalars.x in the pixel shader's alpha) has no MSAA here; the threshold
+            // -1 makes the shader dither it on the guest pixel grid (XenosRecomp), so a building at
+            // fade 0.3 covers 30% of its pixels as on the 360. A hard test at 0.5 cut fading buildings
+            // to patches over the whole fade band (issue #34); RELIBERTY_XENOS_A2M_THRESHOLD keeps it.
+            // (Only for fading draws, see below.)
             static const bool s_noAlphaTest = Debug::Get("XENOS_NO_ALPHA_TEST") != nullptr;
+            static const bool s_a2mThreshold = Debug::Get("XENOS_A2M_THRESHOLD") != nullptr;
             const uint32_t colorControl = Reg(RB_COLORCONTROL);
             const uint32_t func = colorControl & 7;
             args.alphaTest = false;
@@ -5509,8 +5600,12 @@ namespace XenosBridge
             }
             else if (colorControl & 0x10)
             {
+                // Only while the object fades (globalScalars.x, PS c39.x, below 1): opaque foliage
+                // and fences keep the hard edge, where a 1-sample dither shows as a dot pattern.
+                const auto* alu = reinterpret_cast<const uint32_t*>(g_memory.base + 0x7FC80000 + SHADER_CONSTANT_ALU * 4);
+                const float fade = std::bit_cast<float>(ByteSwap(alu[(256 + 39) * 4]));
                 args.alphaTest = true;
-                args.alphaRef = 0.5f;
+                args.alphaRef = !s_a2mThreshold && fade < 0.999f ? -1.0f : 0.5f;
             }
         }
         // MRT: targets 1-3 are bound up to the last one with a non-zero write mask; the ones before

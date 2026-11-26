@@ -226,7 +226,7 @@ index e54c999..39dac32 100644
  {
      Texture2D<float4> texture = g_Texture2DDescriptorHeap[resourceDescriptorIndex];
 diff --git a/XenosRecomp/shader_recompiler.cpp b/XenosRecomp/shader_recompiler.cpp
-index 777050a..6a65673 100644
+index 777050a..d9234e8 100644
 --- a/XenosRecomp/shader_recompiler.cpp
 +++ b/XenosRecomp/shader_recompiler.cpp
 @@ -17,7 +17,7 @@ static constexpr const char* USAGE_TYPES[] =
@@ -597,7 +597,32 @@ index 777050a..6a65673 100644
              if (shouldReturn)
              {
                  if (isPixelShader)
-@@ -2224,6 +2369,26 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+@@ -2218,12 +2363,50 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+                     indent();
+                     out += "{\n";
+ 
++                    // A negative threshold is alpha-to-mask (RB_COLORCONTROL bit 4): the Xenos turns
++                    // alpha into sample coverage with a dither, so a fading object covers that share
++                    // of its pixels. Without MSAA an ordered 4x4 dither on the guest pixel grid
++                    // gives the same look (GTA IV fades buildings in and out this way).
++                    indent();
++                    out += "\tfloat alphaThreshold = g_AlphaThreshold;\n";
++                    indent();
++                    out += "\tif (alphaThreshold < 0.0)\n";
++                    indent();
++                    out += "\t{\n";
++                    indent();
++                    out += "\t\tconst float ditherMatrix[16] = { 0.0, 8.0, 2.0, 10.0, 12.0, 4.0, 14.0, 6.0, 3.0, 11.0, 1.0, 9.0, 15.0, 7.0, 13.0, 5.0 };\n";
++                    indent();
++                    out += "\t\tuint2 ditherPos = uint2(input.iPos.xy * g_PixelPositionScale) & 3;\n";
++                    indent();
++                    out += "\t\talphaThreshold = (ditherMatrix[ditherPos.y * 4 + ditherPos.x] + 0.5) / 16.0;\n";
++                    indent();
++                    out += "\t}\n";
+                     indent();
+-                    out += "\tclip(output.oC0.w - g_AlphaThreshold);\n";
++                    out += "\tclip(output.oC0.w - alphaThreshold);\n";
+ 
                      indent();
                      out += "}\n";
  

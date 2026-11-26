@@ -1,5 +1,6 @@
 #include <app.h>
 #include <kernel/io/rpf_overlay.h>
+#include <kernel/thread_profile.h>
 #include <cstdint>
 #include <cstdio>
 #include <mutex>
@@ -2223,6 +2224,7 @@ uint32_t XamLoaderSetLaunchData()
 
 uint32_t NtWaitForSingleObjectEx(uint32_t Handle, uint32_t WaitMode, uint32_t Alertable, be<int64_t>* Timeout)
 {
+    ThreadProfile::Scope profile(ThreadProfile::Kind::Wait, g_ppcContext != nullptr ? uint32_t(g_ppcContext->lr) : 0u, g_ppcContext != nullptr ? g_ppcContext->r1.u32 : 0u);
     if (Handle == GUEST_INVALID_HANDLE_VALUE)
         return 0xFFFFFFFF;
 
@@ -2525,6 +2527,7 @@ uint32_t RtlUnicodeToMultiByteN(char* MultiByteString, uint32_t MaxBytesInMultiB
 
 uint32_t KeDelayExecutionThread(uint32_t WaitMode, bool Alertable, be<int64_t>* Timeout)
 {
+    ThreadProfile::Scope profile(ThreadProfile::Kind::Sleep, g_ppcContext != nullptr ? uint32_t(g_ppcContext->lr) : 0u, g_ppcContext != nullptr ? g_ppcContext->r1.u32 : 0u);
     // Pump SDL events to keep window responsive
     PumpSdlEventsIfNeeded();
     
@@ -3297,11 +3300,14 @@ uint32_t NtReadFile(
     const auto* overlay = hFile->isRpf ? RpfOverlay::Get(hFile->path) : nullptr;
     const std::streamoff readPosition = ByteOffset != nullptr ? std::streamoff(fileOffset) : std::streamoff(hFile->stream.tellg());
     const bool streamLog = StreamLogEnabled();
-    const auto readStart = streamLog ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+    const bool threadProfile = ThreadProfile::Enabled();
+    const auto readStart = streamLog || threadProfile ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     hFile->stream.read(reinterpret_cast<char*>(Buffer), Length);
     uint32_t bytesRead = static_cast<uint32_t>(hFile->stream.gcount());
     if (streamLog)
         StreamLog(hFile->path, bytesRead, std::chrono::steady_clock::now() - readStart);
+    if (threadProfile)
+        ThreadProfile::Read(bytesRead, std::chrono::steady_clock::now() - readStart);
 
     // Files changed inside the archive (kernel/io/rpf_overlay.h); reads past the real end of the
     // file are served from the overlay.
@@ -3584,6 +3590,7 @@ void RtlEnterCriticalSection(XRTL_CRITICAL_SECTION* cs)
         }
 
         // printf("wait start %x\n", cs);
+        ThreadProfile::Scope profile(ThreadProfile::Kind::CriticalSection, uint32_t(g_ppcContext->lr), g_ppcContext->r1.u32);
         owningThread.wait(previousOwner);
         // printf("wait end\n");
     }
@@ -4092,6 +4099,7 @@ uint32_t KeWaitForSingleObject(XDISPATCHER_HEADER* Object, uint32_t WaitReason, 
     }
 
     uint32_t status;
+    ThreadProfile::Scope profile(ThreadProfile::Kind::Wait, caller, g_ppcContext != nullptr ? g_ppcContext->r1.u32 : 0u);
     switch (Object->Type)
     {
         case 0:
@@ -4614,6 +4622,7 @@ uint32_t NtReleaseSemaphore(Semaphore* Handle, uint32_t ReleaseCount, int32_t* P
 
 uint32_t NtWaitForMultipleObjectsEx(uint32_t Count, be<uint32_t>* Handles, uint32_t WaitType, uint32_t WaitMode, uint32_t Alertable, be<int64_t>* Timeout)
 {
+    ThreadProfile::Scope profile(ThreadProfile::Kind::Wait, g_ppcContext != nullptr ? uint32_t(g_ppcContext->lr) : 0u, g_ppcContext != nullptr ? g_ppcContext->r1.u32 : 0u);
     // WaitType 0 = wait all, 1 = wait any. Objects are polled with Wait(0), which consumes the
     // signal of auto-reset events and semaphores like a real satisfied wait.
     const uint32_t timeout = GuestTimeoutToMilliseconds(Timeout);
@@ -4923,6 +4932,7 @@ void NetDll_XNetGetTitleXnAddr()
 
 uint32_t KeWaitForMultipleObjects(uint32_t Count, xpointer<XDISPATCHER_HEADER>* Objects, uint32_t WaitType, uint32_t WaitReason, uint32_t WaitMode, uint32_t Alertable, be<int64_t>* Timeout)
 {
+    ThreadProfile::Scope profile(ThreadProfile::Kind::Wait, g_ppcContext != nullptr ? uint32_t(g_ppcContext->lr) : 0u, g_ppcContext != nullptr ? g_ppcContext->r1.u32 : 0u);
     // FIXME: This function is only accounting for events.
 
     const uint64_t timeout = GuestTimeoutToMilliseconds(Timeout);

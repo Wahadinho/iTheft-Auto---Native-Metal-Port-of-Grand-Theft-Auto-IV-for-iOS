@@ -5,6 +5,7 @@
 #include <kernel/heap.h>
 #include <kernel/function.h>
 #include "ppc_context.h"
+#include <kernel/thread_profile.h>
 
 constexpr size_t PCR_SIZE = 0xAB0;
 constexpr size_t TLS_SIZE = 0x100; // minimum; the executable's TLS info can make it larger
@@ -198,6 +199,7 @@ uint32_t GuestThread::Start(const GuestThreadParams& params)
     ctx.ppcContext.r3.u64 = params.value;
     ctx.ppcContext.r4.u64 = params.value2;
 
+    ThreadProfile::SetEntry(params.function, params.value);
     g_memory.FindFunction(params.function)(ctx.ppcContext, g_memory.base);
 
     return ctx.ppcContext.r3.u32;
