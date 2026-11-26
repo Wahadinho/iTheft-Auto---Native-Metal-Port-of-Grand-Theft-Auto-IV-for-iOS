@@ -144,6 +144,10 @@ namespace XenosBridge
         }
     }
 
+    // Color surfaces whose last draw had a user clip plane: planar reflections (mirrors, issue #28),
+    // resolved at guest resolution (see GetResolveTexture).
+    static std::unordered_set<GuestSurface*> g_clipPlaneSurfaces;
+
     static uint64_t LastSurfaceWrite(GuestSurface* surface)
     {
         auto it = g_surfaceWrites.find(surface);
@@ -807,6 +811,7 @@ namespace XenosBridge
         uint32_t sampleSelect;
         int32_t expBias; // RB_COPY_DEST_INFO exponent bias: the copy is scaled by 2^expBias
         bool clamp7e3;   // the source is a 7e3 render target: clamp to [0, 31.875] (blending may leave it signed)
+        bool reflection; // planar reflection: the texture is at guest resolution, each texel the average of its k x k block
         float color[4];
         float z;
         uint32_t stencil;
@@ -834,8 +839,11 @@ namespace XenosBridge
         const uint32_t pointDown = args.texture != nullptr && args.downsampleSource == nullptr && args.texture->scale == 1.0f &&
             args.surface->scale > 1.0f && args.texture->format == RenderFormat::R32_FLOAT && args.texture->width == 1280 && args.texture->height == 1280 ?
             uint32_t(args.surface->scale + 0.5f) : 0u;
+        // Planar reflections kept at guest resolution: box downsample by the integer ratio.
+        const uint32_t boxDown = args.reflection && args.texture != nullptr && args.downsampleSource == nullptr && args.texture->scale == 1.0f &&
+            args.surface->scale > 1.0f ? uint32_t(args.surface->scale + 0.5f) : 0u;
         if (args.copy && args.texture != nullptr && !RenderFormatIsDepth(args.surface->format) &&
-            (args.downsampleSource != nullptr || args.expBias != 0 || args.clamp7e3 || pointDown >= 2))
+            (args.downsampleSource != nullptr || args.expBias != 0 || args.clamp7e3 || pointDown >= 2 || boxDown >= 2))
         {
             static std::unique_ptr<RenderShader> s_shader;
             static std::unordered_map<RenderFormat, std::unique_ptr<RenderPipeline>> s_pipelines;
@@ -879,7 +887,7 @@ namespace XenosBridge
             }
             RenderRect target(rect.left, rect.top, std::min<int32_t>(rect.right, textureWidth),
                 std::min<int32_t>(rect.bottom, textureHeight));
-            if (pointDown >= 2)
+            if (pointDown >= 2 || boxDown >= 2)
             {
                 const RenderRect r = ScaleRect(RenderRect(std::clamp<int32_t>(args.rect.left, 0, args.surface->width), std::clamp<int32_t>(args.rect.top, 0, args.surface->height),
                     std::clamp<int32_t>(args.rect.right, 0, args.surface->width), std::clamp<int32_t>(args.rect.bottom, 0, args.surface->height)), args.texture->scale);
@@ -887,7 +895,8 @@ namespace XenosBridge
             }
             // The guest's sample selects >= 4 (averages) all mean "average all four" in the shader; 5-7
             // are the shader's point downsample (pointDown) and must not leak through from the guest.
-            const uint32_t sampleSelect = pointDown >= 2 ? std::min(pointDown, 4u) + 3 : std::min(args.sampleSelect, 4u);
+            // With bit 27 clear (no 2x2 source), 5-7 are the shader's box downsample (boxDown).
+            const uint32_t sampleSelect = pointDown >= 2 ? std::min(pointDown, 4u) + 3 : boxDown >= 2 ? std::min(boxDown, 4u) + 3 : std::min(args.sampleSelect, 4u);
             commandList->setPipeline(pipeline.get());
             commandList->setViewports(RenderViewport(0.0f, 0.0f, float(textureWidth), float(textureHeight), 0.0f, 1.0f));
             commandList->setScissors(target);
@@ -3364,10 +3373,10 @@ namespace XenosBridge
         }
     }
 
-    static GuestTexture* GetResolveTexture(uint32_t destBase, GuestSurface* surface, uint32_t width, uint32_t height)
+    static GuestTexture* GetResolveTexture(uint32_t destBase, GuestSurface* surface, uint32_t width, uint32_t height, bool reflection = false)
     {
         const uint64_t textureKey = (uint64_t(destBase) << 32) ^ (uint64_t(width) << 20) ^
-            (uint64_t(height) << 8) ^ uint64_t(surface->format);
+            (uint64_t(height) << 8) ^ uint64_t(surface->format) ^ (reflection ? (1ull << 62) : 0);
         auto& texture = g_resolveTextures[textureKey];
         if (texture == nullptr)
         {
@@ -3379,8 +3388,13 @@ namespace XenosBridge
             // only; RELIBERTY_XENOS_SHADOW_MAP_SCALED=1 keeps it scaled (A/B).
             static const bool s_shadowMapScaled = Debug::Get("XENOS_SHADOW_MAP_SCALED") != nullptr;
             const float k = surface->scale;
-            const bool guestScale = !s_shadowMapScaled && surface->format == RenderFormat::R32_FLOAT && width == 1280 && height == 1280 &&
-                (k == 2.0f || k == 3.0f || k == 4.0f);
+            // Planar reflections (surfaces drawn with a user clip plane, issue #28) too: the mirror
+            // shader blurs its 320x180 reflection with 4 taps one guest texel apart, smooth on the
+            // console's bilinear but 4 sharp copies of every edge on a scaled texture. The resolve
+            // averages each k x k block, like the console's 4x MSAA resolve.
+            const bool integerScale = k == 2.0f || k == 3.0f || k == 4.0f;
+            const bool guestScale = integerScale && (reflection ||
+                (!s_shadowMapScaled && surface->format == RenderFormat::R32_FLOAT && width == 1280 && height == 1280));
             const float scale = guestScale ? 1.0f : surface->scale;
             texture = g_userHeap.AllocPhysical<GuestTexture>(ResourceType::Texture);
             // Depth resolves are written by video.cpp's depth copy pass (a depth attachment) and
@@ -3644,7 +3658,11 @@ namespace XenosBridge
             textureWidth = surface->width;
         if (textureHeight == 0 || textureHeight > surface->height)
             textureHeight = surface->height;
-        args.texture = copy ? GetResolveTexture(destBase, surface, textureWidth, textureHeight) : nullptr;
+        static const bool s_reflectionScaled = Debug::Get("XENOS_REFLECTION_SCALED") != nullptr;
+        args.reflection = copy && !fromDepth && !s_reflectionScaled && g_clipPlaneSurfaces.count(surface) != 0;
+        args.texture = copy ? GetResolveTexture(destBase, surface, textureWidth, textureHeight, args.reflection) : nullptr;
+        if (args.texture != nullptr && args.texture->scale == surface->scale)
+            args.reflection = false; // non-integer scale: plain scaled copy
 
         const uint32_t destInfo = Reg(RB_COPY_DEST_INFO);
         args.expBias = int32_t((destInfo >> 16) << 26) >> 26;
@@ -5579,7 +5597,13 @@ namespace XenosBridge
             LOGF_IMPL(Utility, "Xenos", "trace f{} draw writes color at the depth base 0x{:X} format {} pitch {} vs 0x{:08X} ps 0x{:08X}", g_frameIndex,
                 Reg(RB_COLOR_INFO) & 0xFFF, (Reg(RB_COLOR_INFO) >> 16) & 0xF, Reg(RB_SURFACE_INFO) & 0x3FFF, info.vertexShaderAddress, info.pixelShaderAddress);
         if (args.colorWriteEnable != 0)
+        {
             NoteSurfaceWrite(GetColorSurface(0));
+            if (args.clipPlaneEnabled)
+                g_clipPlaneSurfaces.insert(GetColorSurface(0));
+            else
+                g_clipPlaneSurfaces.erase(GetColorSurface(0));
+        }
         for (uint32_t i = 0; i < 3; i++)
         {
             if (args.extraTargets[i] != nullptr && args.extraWriteMasks[i] != 0)
@@ -5699,6 +5723,7 @@ namespace XenosBridge
         g_surfaceDrawMsaa.clear();
         g_surfaceWrites.clear();
         g_pendingDepthRestores.clear();
+        g_clipPlaneSurfaces.clear();
         g_resolveTextures.clear();
         g_resolveSources.clear();
         g_resolveByAddress.clear();

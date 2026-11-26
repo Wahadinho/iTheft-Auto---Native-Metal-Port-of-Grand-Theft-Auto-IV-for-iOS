@@ -1332,6 +1332,14 @@ functor copied from `obj+576 +72`, the member earlier sessions logged as freed (
   use (`output.clipDistance = dot(oPos, g_ClipPlane)`, as Xenia does). Only plane 0 is emulated; a
   draw with other planes logs `user clip planes ... enabled` (none seen so far).
   `XENOS_NO_CLIP_PLANES` restores the old behaviour.
+- **Streaks at higher scales:** `mirror/1` blurs the reflection with 4 taps one guest texel apart
+  (`tfetch` offsets (0,0) (1,0) (0,1) (1,1), scaled by `g_FetchScale`). On the console that is a
+  bilinear tent over a 320x180 image; on a k-times larger resolve it is 4 sharp copies of every
+  edge k host texels apart (user report at 3x: lines crossing out of bright parts; Xenia's trace of
+  the same view, `545407F2_7704.xtr`, resolve 0x06412000, is a plain soft blur). Surfaces whose last
+  color draw had a user clip plane are now resolved into a guest-resolution texture, each texel the
+  average of its k x k block (as the console's 4x MSAA resolve averages its samples), for integer
+  scales 2-4; 1.5 keeps the scaled copy. `XENOS_REFLECTION_SCALED` keeps the scaled texture (A/B).
 - **Test:** `test/replays/mirror.txt` with the penthouse save (Playboy X's penthouse after his
   mission, SGTA403), `CAPTURE_AT=12`: the mirror shows the room (red wall, window, floor) instead
   of grey bricks. `walk-out2` renders the same frame as before (no draw there enables a plane).

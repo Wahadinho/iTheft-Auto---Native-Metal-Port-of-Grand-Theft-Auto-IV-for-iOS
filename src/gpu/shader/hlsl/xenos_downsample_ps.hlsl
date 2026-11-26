@@ -8,7 +8,9 @@
 //               point downsample by 2, 3, 4 from a scaled surface, reading texel k * p + k / 2, the
 //               guest sample position of each destination texel (see GetResolveTexture)
 //   bit  27     1: the source is a 1x surface twice as wide and tall as the 4x MSAA view being
-//               resolved (each destination pixel is a 2x2 block); 0: 1:1 copy
+//               resolved (each destination pixel is a 2x2 block); 0: 1:1 copy, or with sample
+//               select 5, 6, 7 the average of each 2x2, 3x3, 4x4 block of a scaled surface (planar
+//               reflections kept at guest resolution, see GetResolveTexture)
 //   bits 28-31  signed exponent bias (RB_COPY_DEST_INFO): the result is scaled by 2^bias
 
 Texture2D<float4> g_Texture2DDescriptorHeap[] : register(t0, space0);
@@ -27,7 +29,16 @@ float4 shaderMain(in float4 position : SV_Position) : SV_Target
     uint select = (pushConstant >> 24) & 7;
     float scale = exp2(float(int(pushConstant) >> 28));
     if (((pushConstant >> 27) & 1) == 0)
-        return LoadSample(source, int2(position.xy), clamp7e3) * scale;
+    {
+        if (select < 5)
+            return LoadSample(source, int2(position.xy), clamp7e3) * scale;
+        int k = int(select) - 3;
+        float4 sum = 0.0;
+        for (int y = 0; y < k; y++)
+            for (int x = 0; x < k; x++)
+                sum += LoadSample(source, int2(position.xy) * k + int2(x, y), clamp7e3);
+        return sum * (scale / float(k * k));
+    }
     if (select >= 5)
     {
         int k = int(select) - 3;
