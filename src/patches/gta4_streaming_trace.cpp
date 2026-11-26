@@ -210,6 +210,12 @@ void StreamTraceRangeTest(uint32_t focus, uint32_t head)
     static uint64_t s_second = 0;
     static uint32_t s_calls = 0, s_entities = 0, s_inRange = 0;
     static std::vector<float> s_ratios, s_inRangeModelDistance;
+    // Entities seen for the first time (they exist once their block's placement file is loaded):
+    // their distance to the camera then, against their model's distance. Below 1 means the entity
+    // appeared already inside the distance at which its model should be loaded.
+    static std::unordered_map<uint32_t, int16_t> s_seen;
+    static std::vector<float> s_firstSeen, s_firstSeenFar;
+    static uint32_t s_new = 0;
     std::lock_guard lock(s_lock);
     ++s_calls;
     uint32_t node = GuestU32(head);
@@ -233,6 +239,15 @@ void StreamTraceRangeTest(uint32_t focus, uint32_t head)
         const uint32_t matrix = GuestU32(entity + 32);
         const uint32_t position = matrix >= 0x10000 ? matrix + 48 : entity + 16;
         const float dx = f32(position) - fx, dy = f32(position + 4) - fy, dz = f32(position + 8) - fz;
+        if (auto [it, inserted] = s_seen.try_emplace(entity, model); inserted || it->second != model)
+        {
+            it->second = model;
+            ++s_new;
+            if (modelDistance > 1.0f && modelDistance < 300.0f && s_firstSeen.size() < 100000)
+                s_firstSeen.push_back(std::sqrt(dx * dx + dy * dy + dz * dz) / modelDistance);
+            else if (modelDistance >= 300.0f && s_firstSeenFar.size() < 100000)
+                s_firstSeenFar.push_back(std::sqrt(dx * dx + dy * dy + dz * dz) / modelDistance);
+        }
         if (dx * dx + dy * dy + dz * dz < (radius + 20.0f) * (radius + 20.0f))
         {
             ++s_inRange;
@@ -246,9 +261,13 @@ void StreamTraceRangeTest(uint32_t focus, uint32_t head)
     auto pct = [](std::vector<float>& v, float p) { if (v.empty()) return 0.0f; std::sort(v.begin(), v.end()); return v[size_t(p * (v.size() - 1))]; };
     const float cx = g_streamTraceCamera[0], cy = g_streamTraceCamera[1], cz = g_streamTraceCamera[2];
     const float offset = std::sqrt((cx - fx) * (cx - fx) + (cy - fy) * (cy - fy) + (cz - fz) * (cz - fz));
-    LOGF_IMPL(Utility, "StreamTrace", "range t{} calls {} entities {} in range {}: radius / model distance p10 {:.2f} p50 {:.2f} p90 {:.2f}, model distance of in-range p50 {:.0f}; focus {:.1f} {:.1f} {:.1f} (r3 0x{:08X}) camera {:.1f} {:.1f} {:.1f}, {:.1f} m apart",
+    const size_t detailed = s_firstSeen.size(), far = s_firstSeenFar.size();
+    LOGF_IMPL(Utility, "StreamTrace", "range t{} calls {} entities {} in range {}: radius / model distance p10 {:.2f} p50 {:.2f} p90 {:.2f}, model distance of in-range p50 {:.0f}; focus {:.1f} {:.1f} {:.1f} (r3 0x{:08X}) camera {:.1f} {:.1f} {:.1f}, {:.1f} m apart; new entities {}: distance / model distance, models < 300 m ({}) p10 {:.2f} p50 {:.2f} p90 {:.2f}, others ({}) p50 {:.2f}",
         second * 1000, s_calls, s_entities, s_inRange, pct(s_ratios, 0.1f), pct(s_ratios, 0.5f), pct(s_ratios, 0.9f), pct(s_inRangeModelDistance, 0.5f),
-        fx, fy, fz, focus, cx, cy, cz, offset);
+        fx, fy, fz, focus, cx, cy, cz, offset, s_new, detailed, pct(s_firstSeen, 0.1f), pct(s_firstSeen, 0.5f), pct(s_firstSeen, 0.9f), far, pct(s_firstSeenFar, 0.5f));
+    s_new = 0;
+    s_firstSeen.clear();
+    s_firstSeenFar.clear();
     s_second = second;
     s_calls = s_entities = s_inRange = 0;
     s_ratios.clear();
