@@ -68,6 +68,7 @@ XENOS_FRAME_SUMMARY = true
 | `XENOS_NO_CONSTANT_FETCHES` | old vertex fetch for inputs missing from the declaration |
 | `XENOS_CLAMP_BLEND_SOURCE` | old 7e3 blend clamping |
 | `XENOS_DUMP_FETCHES=<shader>` | log original and patched vertex fetches of matching shaders |
+| `XENOS_A2M_THRESHOLD` | alpha-to-mask as a hard alpha test at 0.5 for every draw (old behaviour); by default draws that are fading (pixel shader `globalScalars.x`, c39.x, below 1) get an ordered 4x4 dither on the guest pixel grid instead, as the 360's coverage gives (issue #34) |
 | `XENOS_NO_CLIP_PLANES` | ignore the user clip planes (`PA_CL_CLIP_CNTL` UCP_ENA): old behaviour, mirrors show the wall behind them (issue #28) |
 | `XENOS_REFLECTION_SCALED` | keep planar reflections (surfaces drawn with a user clip plane) at the internal scale instead of resolving them to guest resolution (old behaviour at 2-4x: streaks in mirrors, issue #28) |
 | `XENOS_NO_TEXTURES`, `XENOS_NO_STENCIL`, `XENOS_NO_CULL`, `XENOS_NO_DEPTH_TEST`, `XENOS_NO_MRT`, `XENOS_NO_ALPHA_TEST`, ... | turn one emulated feature off (A/B tests) |
