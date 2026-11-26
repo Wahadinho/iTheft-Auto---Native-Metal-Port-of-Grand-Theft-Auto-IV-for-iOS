@@ -37,6 +37,8 @@ namespace
         // not access.
         { "RL_GYRO",     "Gyro aim",          "PREF_EPISODIC_GAMEMODE_0",  77, "MENU_DISPLAY_ON_OFF", 2 },
         { "RL_GSENS",    "Gyro sensitivity",  "PREF_EPISODIC_GAMEMODE_1",  78, "MENU_DISPLAY_SLIDERBAR", 11 },
+        // Resource heap and streaming budget (patches/gta4_streaming_heap.cpp), set up at start.
+        { "RL_STREAM",   "Streaming memory (needs restart)", "PREF_EPISODIC_GAMEMODE_2", 79, "MENU_DISPLAY_EXTRA_6", 3 },
     };
 
     constexpr const char* kDisplayModes[] = { "RL_FULLSCR", "RL_WINDOWED" };
@@ -46,6 +48,7 @@ namespace
     constexpr const char* kFilters[] = { "MO_OFF", "RL_ANISO2", "RL_ANISO4", "RL_ANISO8", "RL_ANISO16" };
     // 4x and 8x are not offered: long 8x sessions fell through the map and hung (issue #21).
     constexpr const char* kDrawDistances[] = { "RL_DD1", "RL_DD2" };
+    constexpr const char* kStreamingMemory[] = { "RL_SMCON", "RL_SM40", "RL_SM52" };
 
     constexpr GameMenuSettings::ValueList kValueLists[] =
     {
@@ -55,6 +58,7 @@ namespace
         { "MENU_DISPLAY_EXTRA_3", kFrameLimits, 4 },
         { "MENU_DISPLAY_EXTRA_4", kFilters, 5 },
         { "MENU_DISPLAY_EXTRA_5", kDrawDistances, 2 },
+        { "MENU_DISPLAY_EXTRA_6", kStreamingMemory, 3 },
     };
 
     constexpr GameMenuSettings::Text kTexts[] =
@@ -70,6 +74,7 @@ namespace
         { "RL_DD1", "1x" }, { "RL_DD2", "2x" },
         { "RL_MSENS", "Mouse sensitivity" }, { "RL_MINV", "Invert mouse" },
         { "RL_GYRO", "Gyro aim" }, { "RL_GSENS", "Gyro sensitivity" },
+        { "RL_STREAM", "Streaming memory (needs restart)" }, { "RL_SMCON", "Console" }, { "RL_SM40", "+40 MB" }, { "RL_SM52", "+52 MB" },
     };
 
     constexpr float kScales[] = { 1.0f, 1.5f, 2.0f, 3.0f };
@@ -103,6 +108,7 @@ namespace
         case 8: return Config::InvertMouse ? 1 : 0;
         case 9: return Config::GyroAim ? 1 : 0;
         case 10: return int32_t(std::lround(std::clamp(float(Config::GyroSensitivity), 0.0f, 10.0f)));
+        case 11: return std::clamp<int32_t>(Config::StreamingMemory, 0, 2);
         }
         return 0;
     }
@@ -164,6 +170,11 @@ namespace
             break;
         case 10:
             Config::GyroSensitivity = float(value);
+            break;
+        case 11:
+            // Read at the next start (gta4_streaming_heap.cpp): the heap is created once.
+            Config::StreamingMemory = value;
+            LOGF_UTILITY("Pause menu: streaming memory {} takes effect on the next start", value);
             break;
         }
         g_savePending = true;

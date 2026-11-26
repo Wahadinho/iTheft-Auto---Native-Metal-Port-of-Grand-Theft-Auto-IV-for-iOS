@@ -4091,15 +4091,16 @@ uint32_t KeWaitForSingleObject(XDISPATCHER_HEADER* Object, uint32_t WaitReason, 
         // which executes the GPU's fences and interrupts.)
     }
 
+    uint32_t status;
     switch (Object->Type)
     {
         case 0:
         case 1:
-            QueryKernelObject<Event>(*Object)->Wait(timeout);
+            status = QueryKernelObject<Event>(*Object)->Wait(timeout);
             break;
 
         case 5:
-            QueryKernelObject<Semaphore>(*Object)->Wait(timeout);
+            status = QueryKernelObject<Semaphore>(*Object)->Wait(timeout);
             break;
 
         default:
@@ -4107,7 +4108,19 @@ uint32_t KeWaitForSingleObject(XDISPATCHER_HEADER* Object, uint32_t WaitReason, 
             return STATUS_TIMEOUT;
     }
 
-    return STATUS_SUCCESS;
+    // A wait that timed out returned STATUS_SUCCESS, so a worker polling with a timeout took the
+    // object as signalled (issue #32). RELIBERTY_KEWAIT_TIMEOUT_SUCCESS: that old behaviour (A/B).
+    if (status != STATUS_SUCCESS)
+    {
+        static const bool s_timeoutSuccess = Debug::Get("KEWAIT_TIMEOUT_SUCCESS") != nullptr;
+        static std::atomic<int> s_logged{ 0 };
+        if (caller != 0x829DDD48 && s_logged.fetch_add(1, std::memory_order_relaxed) < 20) // not the GPU poll thread's 30 ms waits
+            LOGF_IMPL(Utility, "KeWaitForSingleObject", "timeout type={} obj=0x{:08X} caller=0x{:08X} timeout={}{}",
+                Object->Type, objAddr, caller, timeout, s_timeoutSuccess ? " (reported as success)" : "");
+        if (s_timeoutSuccess)
+            return STATUS_SUCCESS;
+    }
+    return status;
 }
 
 static std::vector<size_t> g_tlsFreeIndices;
