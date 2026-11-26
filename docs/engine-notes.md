@@ -1512,36 +1512,25 @@ The 360's own per-quad offsets (RB_COLORCONTROL bits 24-31) are not used.
   3840x3840 map: GPU time on the laptop went from 80 to 134 ms per frame (replays desync at that
   rate). A 2x map at 3x render scale would need the shadow surface at its own scale (the resolve's
   point downsample only handles integer ratios).
-- **Edges still crawled while moving (filtering on).** Traced `deferred_lighting/21`'s
-  `gShadowMatrix` (c60-c63; `s = p.x * row0 + p.y * row1 + p.z * row2 + row3`) over consecutive
-  frames: the camera is at light space (0, 0, -256) to within the log's precision, so the map is
-  centred exactly on the camera, unsnapped. Map coordinate `0.5 + 0.5 * k * s.xy /
-  (k * max(|s.x|, |s.y|) + 2)` with k = gShadowParam0123.z (0.125): a centre texel is
-  4 / (1280 k) = 2.5 cm, ~7 cm at 10 m, ~40 cm at 50 m. Walking moves the camera about a texel per
-  frame, and the third-person camera swings with every turn, so casters land on the grid
-  differently every frame. The rotation also follows the sun (~5e-5 per frame); applied around
-  the world origin (~1000 units away) that alone moves the translation ~2 texels per frame.
-- **Stabilization:** the casters' vertex shaders (`shadowzdir`, `VS_WarpDepth[Skin]`) and all 55
-  readers' pixel shaders have gShadowMatrix in c60-c63; XenosRecomp tags them
-  `SHADER_TRAIT_SHADOW_MATRIX`. For tagged draws the bridge replaces block 15 with
-  `StabilizeShadowMatrix(game matrix)`: the rotation is held until a component drifts by more than
-  0.005 (`RELIBERTY_XENOS_SHADOW_HOLD`), and the translation (x, y and the depth offset z) moves
-  in steps of 2 light space units (`RELIBERTY_XENOS_SHADOW_STEP`), when the camera is 3/4 of a step
-  away (the camera: the sun pass's gViewInverse row 3 from the previous frame, else the point at
-  light space (0, 0, -256)). One result per game matrix (cached), so casters and readers agree.
-  `[Graphics] ShadowStabilization` (default off, see below), live file `shadow_stabilize`. All 318 shaders that
-  use gShadowMatrix (127 vertex, 191 pixel) have it at c60.
-- **First version snapped to whole centre texels only:** the user still saw flicker. The warp
-  makes texels larger away from the centre (k / (k * |s| + 2)^2: 6.6 cm at 10 m), so a centre
-  moved by 2.5 cm still moved distant content by ~0.4 of its texels. With coarse steps the map
-  does not change at all within a step; the camera is at most 1.5 m from the centre (~20 % coarser
-  texels next to it).
-- **Checked** (`walk-rot4`, sun map `0x1CF3B000` dumped twice 0.3 s apart): idle camera 98 %
-  bit-identical texels on, 42 % off; walking 99.9 % on (100 % in the central 512²), 34 % off.
-  Screenshots on/off: shadows in the same place. A map change remains at each step (walking:
-  every ~1-1.5 m) and each held-rotation update (the sun turns ~2.6e-5 every second frame).
-- **Off by default.** In game (4K) the user preferred the game's behaviour: with the steps the
-  shadows visibly update at a different rate than the rest of the frame, and some jump at each
-  step. The crawl it removes is the game's own (the console has it too, at 720p). Kept as an
-  option (`[Graphics] ShadowStabilization = true`, live file `shadow_stabilize`). A temporal
-  filter of the shadow term would be the way to calm the crawl without steps.
+- **Crawl while moving: stabilization tried and removed** (commits d951027, 6f2f1ca; removed in
+  the PR that added the filtering). Edges still crawl when the camera moves, as on the console.
+  - Cause: the game centres the sun map exactly on the camera, unsnapped (traced
+    `deferred_lighting/21`'s gShadowMatrix, c60-c63, `s = p.x * row0 + p.y * row1 + p.z * row2 +
+    row3`: the camera is at light space (0, 0, -256) every frame), and turns it with the sun
+    (~2.6e-5 every second frame; around the world origin ~1000 units away that alone moves the
+    translation ~2 texels per frame). The rotation does not follow the camera. Map coordinate
+    `0.5 + 0.5 * k * s.xy / (k * max(|s.x|, |s.y|) + 2)`, k = gShadowParam0123.z (0.125): a texel
+    is 4 / (1280 k) = 2.5 cm at the centre, k / (k * |s| + 2)^2 further out (6.6 cm at 10 m).
+  - Every shader using gShadowMatrix has it at c60 (127 vertex shaders: the casters, e.g.
+    `shadowzdir` `VS_WarpDepth[Skin]`; 191 pixel shaders: the readers), so a host-side
+    substitute is consistent. Tried: XenosRecomp tagged them (a shader trait), and the bridge
+    replaced block 15 with a stabilized matrix: rotation held until it drifted by 0.005, translation
+    snapped. One result per game matrix, cached, so casters and readers agreed; shadows stayed in
+    place.
+  - Snapping to whole centre texels barely helped: the warp makes far texels bigger, so a 2.5 cm
+    move still shifts distant content by ~0.4 of its texels.
+  - Moving the centre (and depth offset) in 2 m steps with hysteresis made the map bit-identical
+    while walking (sun map dumped 0.3 s apart: 99.9 % vs 34 %; idle 98 % vs 42 %), but in game
+    shadows then updated in visible steps, at a different rate than the rest of the frame, and some
+    jumped at each step. The user preferred the crawl. A temporal filter of the shadow term would
+    be the way to calm it without steps.

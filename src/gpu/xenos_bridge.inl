@@ -4143,134 +4143,6 @@ namespace XenosBridge
     // and shadow_bias, the PCF depth bias, override it). Updated at each swap.
     static bool g_shadowFiltering = true;
     static float g_shadowBias = 0.0f;
-
-    // Sun shadow stabilization (Config::ShadowStabilization; dev builds: the live file
-    // shadow_stabilize, 0 or 1). The game centres its sun shadow map exactly on the camera and
-    // turns it with the sun every frame, so the casters land on the map's texel grid differently
-    // in every frame and shadow edges crawl whenever the camera moves. gShadowMatrix (c60-c63 of
-    // the casters' vertex shaders and of every reader's pixel shader) maps a world position p to
-    // light space: s = p.x * row0 + p.y * row1 + p.z * row2 + row3; the map coordinate is
-    // 0.5 + 0.5 * k * s.xy / (k * max(|s.x|, |s.y|) + 2), k = gShadowParam0123.z (0.125), so a
-    // texel at the centre is 4 / (1280 * k) light space units (2.5 cm), but k / (k * |s| + 2)^2
-    // further out (~6.6 cm at 10 m): a centre moved by whole centre texels still moves distant
-    // content by fractions of its texels.
-    // The stabilized matrix keeps the rotation until the sun has turned by more than a threshold,
-    // and moves the centre in coarse steps (2 m, with hysteresis, on a grid of whole centre
-    // texels): while the camera stays within a step the map does not change at all, and the
-    // camera is at most ~1.5 m from the centre (shadows near it ~20 % coarser). Each game matrix
-    // gets one result (cached), so the casters and the readers of a frame always agree.
-    static bool g_shadowStabilization = false;
-    static float g_shadowCamera[3]{};
-    static uint32_t g_shadowCameraFrame = ~0u; // frame of the last sun pass (indoors there is none)
-
-    static void StabilizeShadowMatrix(const float in[16], float mapScale, float out[16])
-    {
-        static float s_lastIn[16]{}, s_lastScale = 0.0f, s_lastOut[16]{};
-        static bool s_cached = false;
-        if (s_cached && mapScale == s_lastScale && memcmp(in, s_lastIn, sizeof(s_lastIn)) == 0)
-        {
-            memcpy(out, s_lastOut, sizeof(s_lastOut));
-            return;
-        }
-        // RELIBERTY_XENOS_SHADOW_HOLD=<x>: how far a rotation component may drift before the held
-        // rotation follows the sun (default 0.005, the sun turns ~5e-5 per frame).
-        static const double s_hold = [] { const char* v = Debug::Get("XENOS_SHADOW_HOLD"); return v != nullptr ? atof(v) : 0.005; }();
-        static double s_held[3][3];
-        static bool s_heldValid = false;
-
-        double rows[3][3], t[3];
-        for (uint32_t r = 0; r < 3; r++)
-            for (uint32_t c = 0; c < 3; c++)
-                rows[r][c] = in[r * 4 + c];
-        for (uint32_t c = 0; c < 3; c++)
-            t[c] = in[12 + c];
-        double drift = 0.0;
-        for (uint32_t r = 0; r < 3; r++)
-            for (uint32_t c = 0; c < 3; c++)
-                drift = std::max(drift, s_heldValid ? std::abs(rows[r][c] - s_held[r][c]) : 1.0);
-        static double s_centre[3];
-        static bool s_centreValid = false;
-        if (drift > s_hold)
-        {
-            memcpy(s_held, rows, sizeof(rows));
-            s_heldValid = true;
-            s_centreValid = false;
-        }
-
-        // The camera: from the sun pass (previous frame), else the point the game puts at
-        // light space (0, 0, -256): solve q.x * row0 + q.y * row1 + q.z * row2 = target - t.
-        double q[3];
-        if (g_shadowCameraFrame != ~0u && g_frameIndex - g_shadowCameraFrame <= 2)
-        {
-            for (uint32_t c = 0; c < 3; c++)
-                q[c] = g_shadowCamera[c];
-        }
-        else
-        {
-            const double v[3] = { -t[0], -t[1], -256.0 - t[2] };
-            const double (&m)[3][3] = rows; // columns of the system are the rows
-            const double det = m[0][0] * (m[1][1] * m[2][2] - m[2][1] * m[1][2]) - m[1][0] * (m[0][1] * m[2][2] - m[2][1] * m[0][2]) +
-                m[2][0] * (m[0][1] * m[1][2] - m[1][1] * m[0][2]);
-            if (std::abs(det) < 1e-9)
-            {
-                memcpy(out, in, 16 * sizeof(float));
-                return;
-            }
-            for (uint32_t k = 0; k < 3; k++)
-            {
-                double a[3][3];
-                memcpy(a, m, sizeof(a));
-                for (uint32_t c = 0; c < 3; c++)
-                    a[k][c] = v[c];
-                q[k] = (a[0][0] * (a[1][1] * a[2][2] - a[2][1] * a[1][2]) - a[1][0] * (a[0][1] * a[2][2] - a[2][1] * a[0][2]) +
-                    a[2][0] * (a[0][1] * a[1][2] - a[1][1] * a[0][2])) / det;
-            }
-        }
-        // The camera's light space position under the game's matrix, and the held rotation's
-        // translation that keeps it there, rounded to whole centre texels.
-        double translation[3];
-        for (uint32_t c = 0; c < 3; c++)
-        {
-            const double game = q[0] * rows[0][c] + q[1] * rows[1][c] + q[2] * rows[2][c] + t[c];
-            const double held = q[0] * s_held[0][c] + q[1] * s_held[1][c] + q[2] * s_held[2][c];
-            translation[c] = game - held;
-        }
-        // RELIBERTY_XENOS_SHADOW_STEP=<x>: the centre's step in light space units (default 2); it
-        // moves when the camera is 3/4 of a step away from it (no back and forth at a boundary).
-        static const double s_step = [] { const char* v = Debug::Get("XENOS_SHADOW_STEP"); return v != nullptr ? atof(v) : 2.0; }();
-        if (mapScale > 0.0f)
-        {
-            const double texel = 4.0 / (1280.0 * mapScale);
-            const double step = std::max(1.0, std::round(s_step / texel)) * texel;
-            // The depth offset (z) moves in the same steps, so a map drawn within a step is the same
-            // to the bit (the compares would shift with it anyway).
-            bool move = !s_centreValid;
-            for (uint32_t c = 0; c < 3; c++)
-                move |= std::abs(translation[c] - s_centre[c]) > 0.75 * step;
-            if (move)
-            {
-                for (uint32_t c = 0; c < 3; c++)
-                    s_centre[c] = std::round(translation[c] / step) * step;
-                s_centreValid = true;
-            }
-            for (uint32_t c = 0; c < 3; c++)
-                translation[c] = s_centre[c];
-        }
-        for (uint32_t r = 0; r < 3; r++)
-        {
-            for (uint32_t c = 0; c < 3; c++)
-                out[r * 4 + c] = float(s_held[r][c]);
-            out[r * 4 + 3] = in[r * 4 + 3];
-        }
-        for (uint32_t c = 0; c < 3; c++)
-            out[12 + c] = float(translation[c]);
-        out[15] = in[15];
-
-        memcpy(s_lastIn, in, sizeof(s_lastIn));
-        memcpy(s_lastOut, out, sizeof(s_lastOut));
-        s_lastScale = mapScale;
-        s_cached = true;
-    }
     // Sun shadow caster bookkeeping for the frame (batches start at the stencil marking draws of
     // the sector passes) and the debug skip read from <debug dir>/skip_casters (swap handler):
     //   b<first>[-<last>]  skip the caster draws of those batches (1-4)
@@ -5231,7 +5103,7 @@ namespace XenosBridge
             const uint32_t colorControl = Reg(RB_COLORCONTROL);
             bool needed = ((colorControl & 8) && (colorControl & 7) != 7) || (colorControl & 0x10);
             if (ps != nullptr && ps->shaderCacheEntry != nullptr &&
-                (ps->shaderCacheEntry->specConstantsMask & (SHADER_TRAIT_HAS_KILL | SHADER_TRAIT_WRITES_DEPTH)) != 0)
+                (ps->shaderCacheEntry->specConstantsMask & SHADER_TRAIT_MASK) != 0)
                 needed = true;
             if (!needed)
             {
@@ -5378,51 +5250,6 @@ namespace XenosBridge
         {
             const uint32_t block = std::countr_zero(bits);
             memcpy(&g_device->pixelShaderFloatConstants[block * 16], aluConstants + 0x400 + block * 16, 64);
-        }
-        // Sun shadow stabilization (see StabilizeShadowMatrix): shaders tagged
-        // SHADER_TRAIT_SHADOW_MATRIX (the casters' vertex shaders, the shadow map readers' pixel
-        // shaders) get the stabilized gShadowMatrix in c60-c63 (block 15); other draws get the
-        // game's values back.
-        {
-            static bool s_replaced[2] = {};
-            GuestShader* const shaders[2] = { vs, ps };
-            for (uint32_t stage = 0; stage < 2; stage++)
-            {
-                uint32_t* constants = stage == 0 ? g_device->vertexShaderFloatConstants : g_device->pixelShaderFloatConstants;
-                const uint32_t* source = aluConstants + (stage == 0 ? 0 : 0x400);
-                uint64_t& dirty = stage == 0 ? dirtyConstants.vertex : dirtyConstants.pixel;
-                const char* name = shaders[stage] != nullptr && shaders[stage]->shaderCacheEntry != nullptr ? shaders[stage]->shaderCacheEntry->filename : nullptr;
-                const bool uses = g_shadowStabilization && name != nullptr &&
-                    (shaders[stage]->shaderCacheEntry->specConstantsMask & SHADER_TRAIT_SHADOW_MATRIX) != 0;
-                if (stage == 1 && name != nullptr &&
-                    (strcmp(name, "shaders/deferred_lighting/21.xsh") == 0 || strcmp(name, "shaders/deferred_lighting/22.xsh") == 0))
-                {
-                    // The sun passes' gViewInverse row 3 (c15): the camera position for the next
-                    // frame's matrices.
-                    for (uint32_t i = 0; i < 3; i++)
-                        g_shadowCamera[i] = std::bit_cast<float>(ByteSwap(source[15 * 4 + i]));
-                    g_shadowCameraFrame = g_frameIndex;
-                }
-                if (uses)
-                {
-                    float matrix[16], stable[16];
-                    for (uint32_t i = 0; i < 16; i++)
-                        matrix[i] = std::bit_cast<float>(ByteSwap(source[60 * 4 + i]));
-                    // gShadowParam0123.z (c57): the light space scale of the map coordinates.
-                    const float mapScale = std::bit_cast<float>(ByteSwap(source[57 * 4 + 2]));
-                    StabilizeShadowMatrix(matrix, mapScale, stable);
-                    for (uint32_t i = 0; i < 16; i++)
-                        constants[60 * 4 + i] = ByteSwap(std::bit_cast<uint32_t>(stable[i]));
-                    dirty |= 1ull << 15;
-                    s_replaced[stage] = true;
-                }
-                else if (s_replaced[stage])
-                {
-                    memcpy(&constants[60 * 4], source + 60 * 4, 64);
-                    dirty |= 1ull << 15;
-                    s_replaced[stage] = false;
-                }
-            }
         }
         if (dirtyConstants.booleans)
         {
@@ -6544,18 +6371,6 @@ void Video::XenosSwap()
                 LOGF_IMPL(Utility, "Xenos", "shadow filtering {}, bias {}", filtering ? "on" : "off", bias);
             XenosBridge::g_shadowFiltering = filtering;
             XenosBridge::g_shadowBias = bias;
-
-            bool stabilization = Config::ShadowStabilization;
-            if (FILE* f = fopen(Debug::Live("shadow_stabilize").c_str(), "r"))
-            {
-                int v = 0;
-                if (fscanf(f, "%d", &v) == 1)
-                    stabilization = v != 0;
-                fclose(f);
-            }
-            if (stabilization != XenosBridge::g_shadowStabilization)
-                LOGF_IMPL(Utility, "Xenos", "shadow stabilization {}", stabilization ? "on" : "off");
-            XenosBridge::g_shadowStabilization = stabilization;
         }
     }
     {
