@@ -1309,6 +1309,76 @@ namespace XenosBridge
         g_dirtyStates.depthBias = true;
     }
 
+    // ---------------------------------------------------------------------------------------
+    // Edge anti-aliasing (see xenos_edge_codes_ps): before the final composite, write the edge
+    // codes PS_AAMergeFragments finds in the console's 2x MSAA G-buffer into G-buffer 2's alpha,
+    // found in the scene depth the composite also binds.
+    // ---------------------------------------------------------------------------------------
+    struct EdgeCodesArgs
+    {
+        GuestTexture* target; // G-buffer 2 (composite slot 0), RGBA8
+        GuestTexture* depth;  // scene depth (composite slot 1)
+        uint32_t flags;       // see xenos_edge_codes_ps
+    };
+
+    static void ProcEdgeCodes(const RenderCommand& cmd)
+    {
+        const auto& args = *reinterpret_cast<const EdgeCodesArgs*>(cmd.xenos.args);
+        auto& commandList = g_commandLists[g_frame];
+
+        static std::unique_ptr<RenderShader> s_shader;
+        static std::unique_ptr<RenderPipeline> s_pipeline;
+        static std::unordered_map<const RenderTexture*, std::unique_ptr<RenderFramebuffer>> s_framebuffers;
+        if (s_pipeline == nullptr)
+        {
+            s_shader = ::g_device->createShader(g_xenos_edge_codes_ps_spirv, sizeof(g_xenos_edge_codes_ps_spirv), "shaderMain", RenderShaderFormat::SPIRV);
+            RenderGraphicsPipelineDesc desc;
+            desc.pipelineLayout = g_pipelineLayout.get();
+            desc.vertexShader = g_copyShader.get();
+            desc.pixelShader = s_shader.get();
+            desc.renderTargetFormat[0] = RenderFormat::R8G8B8A8_UNORM;
+            desc.renderTargetBlend[0] = RenderBlendDesc::Copy();
+            desc.renderTargetBlend[0].renderTargetWriteMask = uint8_t(RenderColorWriteEnable::ALPHA);
+            desc.renderTargetCount = 1;
+            s_pipeline = ::g_device->createGraphicsPipeline(desc);
+        }
+
+        AddBarrier(args.depth, RenderTextureLayout::SHADER_READ);
+        AddBarrier(args.target, RenderTextureLayout::COLOR_WRITE);
+        FlushBarriers();
+        auto& framebuffer = s_framebuffers[args.target->texture];
+        if (framebuffer == nullptr)
+        {
+            RenderFramebufferDesc desc;
+            desc.colorAttachments = const_cast<const RenderTexture**>(&args.target->texture);
+            desc.colorAttachmentsCount = 1;
+            framebuffer = ::g_device->createFramebuffer(desc);
+        }
+        if (g_framebuffer != framebuffer.get())
+        {
+            commandList->setFramebuffer(framebuffer.get());
+            g_framebuffer = framebuffer.get();
+        }
+        commandList->setPipeline(s_pipeline.get());
+        const uint32_t width = ScaledSize(args.target->width, args.target->scale), height = ScaledSize(args.target->height, args.target->scale);
+        commandList->setViewports(RenderViewport(0.0f, 0.0f, float(width), float(height), 0.0f, 1.0f));
+        commandList->setScissors(RenderRect(0, 0, width, height));
+        const uint32_t pushConstants[2] = { args.depth->descriptorIndex, args.flags };
+        commandList->setGraphicsPushConstants(0, pushConstants, 0, sizeof(pushConstants));
+        commandList->drawInstanced(6, 1, 0, 0);
+        AddBarrier(args.target, RenderTextureLayout::SHADER_READ);
+        FlushBarriers();
+
+        g_dirtyStates.renderTargetAndDepthStencil = true;
+        g_dirtyStates.viewport = true;
+        g_dirtyStates.pipelineState = true;
+        g_dirtyStates.scissorRect = true;
+        g_dirtyStates.vertexShaderConstants = true; // the push constants invalidate them (Vulkan)
+        g_dirtyStates.pixelShaderConstants = true;
+        g_dirtyStates.sharedConstants = true;
+        g_dirtyStates.depthBias = true;
+    }
+
     static GuestTexture* GetDepthAsColor(uint32_t address, GuestTexture* depth, uint32_t swizzle, bool unormDepth)
     {
         auto& entry = g_depthAsColor[(uint64_t(address) << 32) | (uint64_t(swizzle) << 1) | (unormDepth ? 1 : 0)];
@@ -2558,6 +2628,7 @@ namespace XenosBridge
         bool halfPixelFromFramebuffer; // old behaviour: from the framebuffer size
         bool guestHalfPixel; // geometry offset by half a guest pixel, not half a host pixel (sun shadow map geometry)
         bool barrierBefore; // debug: global memory barrier before the draw (<debug dir>/barrier_shader)
+        uint32_t hostTexelOffsetSlots; // bit i: fetch constant i's texel offsets are host texels in this draw (g_FetchScale 1)
     };
 
     static RenderComparisonFunction ConvertCompare(uint32_t value)
@@ -2955,6 +3026,9 @@ namespace XenosBridge
             SetDirtyValue(g_dirtyStates.sharedConstants, g_sharedConstants.interpolantShift[0], args.halfPixelX != 0.0f ? rest : 0.0f);
             SetDirtyValue(g_dirtyStates.sharedConstants, g_sharedConstants.interpolantShift[1], args.halfPixelY != 0.0f ? rest : 0.0f);
         }
+        for (uint32_t slot = 0; slot < std::size(g_sharedConstants.fetchScale); slot++)
+            if ((args.hostTexelOffsetSlots >> slot) & 1)
+                SetDirtyValue(g_dirtyStates.sharedConstants, g_sharedConstants.fetchScale[slot], 1.0f);
 
         FlushRenderStateForRenderThread();
 
@@ -2978,6 +3052,9 @@ namespace XenosBridge
             g_commandLists[g_frame]->drawIndexedInstanced(indexCount, 1, 0, args.indexSize != 0 ? args.baseVertex : 0, 0);
         else
             g_commandLists[g_frame]->drawInstanced(args.vertexCount, 1, uint32_t(args.baseVertex), 0);
+        for (uint32_t slot = 0; slot < std::size(g_sharedConstants.fetchScale); slot++)
+            if ((args.hostTexelOffsetSlots >> slot) & 1)
+                SetDirtyValue(g_dirtyStates.sharedConstants, g_sharedConstants.fetchScale[slot], g_textures[slot] != nullptr ? g_textures[slot]->scale : 1.0f);
 
         if (dumpLight)
         {
@@ -4056,6 +4133,9 @@ namespace XenosBridge
     // Tone-mapping compensation (Config::ExposureScale; dev builds: RELIBERTY_XENOS_EXPOSURE_SCALE
     // or the live file exposure_scale override it). Updated at each swap.
     static float g_exposureScale = 1.0f;
+    // Edge anti-aliasing on (Config::EdgeAntiAliasing; dev builds: the live file edge_aa, 0 or 1,
+    // overrides it for A/B shots). Updated at each swap.
+    static bool g_edgeAntiAliasing = true;
     // Sun shadow caster bookkeeping for the frame (batches start at the stencil marking draws of
     // the sector passes) and the debug skip read from <debug dir>/skip_casters (swap handler):
     //   b<first>[-<last>]  skip the caster draws of those batches (1-4)
@@ -5833,6 +5913,45 @@ namespace XenosBridge
             static const bool s_shadowHostHalfPixel = Debug::Get("XENOS_SHADOW_HOST_HALF_PIXEL") != nullptr;
             args.guestHalfPixel = shadowMapGeometry && !s_shadowHostHalfPixel && args.viewport.width > 0.0f && args.viewport.width == args.viewport.height;
         }
+        // Edge anti-aliasing: the final composites (rage_postfx/12-19) blend each pixel flagged in
+        // G-buffer 2 alpha (slot 0) with an HDR tap (slot 2) 0.5-1.5 texels away on the flagged
+        // side. Write the flags from the depth in slot 1 first (EdgeCodesArgs), and keep the taps
+        // in host texels: scaled by the resolution scale they reached 4.5 host pixels at 4K.
+        // RELIBERTY_XENOS_EDGE_THRESHOLD=<x>: the second difference of 1 / z that counts as an
+        // edge, relative to 1 / z (default 0.05). GTA IV's depth is reversed (far = 0);
+        // RELIBERTY_XENOS_EDGE_STANDARD_DEPTH=1 assumes far = 1.
+        if (g_edgeAntiAliasing && ps != nullptr && ps->shaderCacheEntry != nullptr &&
+            strncmp(ps->shaderCacheEntry->filename, "shaders/rage_postfx/1", 21) == 0 &&
+            ps->shaderCacheEntry->filename[21] >= '2' && ps->shaderCacheEntry->filename[21] <= '9' &&
+            strcmp(ps->shaderCacheEntry->filename + 22, ".xsh") == 0)
+        {
+            static const uint32_t s_flags = [] {
+                const char* threshold = Debug::Get("XENOS_EDGE_THRESHOLD");
+                const float value = threshold != nullptr ? float(atof(threshold)) : 0.05f;
+                return uint32_t(std::clamp(value, 0.0f, 0.99f) * 65536.0f) |
+                    (Debug::Get("XENOS_EDGE_STANDARD_DEPTH") == nullptr ? 0x80000000u : 0u);
+            }();
+            GuestTexture* target = g_boundTextures[0];
+            GuestTexture* depth = g_boundTextures[1];
+            const bool valid = target != nullptr && depth != nullptr && uintptr_t(target) != 1 && uintptr_t(depth) != 1 &&
+                target->format == RenderFormat::R8G8B8A8_UNORM && RenderFormatIsDepth(depth->format) && target->scale == depth->scale;
+            if (valid)
+            {
+                EdgeCodesArgs edgeArgs{ target, depth, s_flags };
+                auto& edgeCmd = queue.enqueue();
+                edgeCmd.type = RenderCommandType::XenosEdgeCodes;
+                edgeCmd.xenos.args = g_intermediaryUploadAllocator.allocate(&edgeArgs, sizeof(edgeArgs));
+                args.hostTexelOffsetSlots = 1u << 2;
+            }
+            else
+            {
+                static uint32_t s_logged = 0;
+                if (s_logged++ < 5)
+                    LOGF_IMPL(Utility, "Xenos", "edge AA: unexpected composite inputs (slot 0 fmt {} scale {}, slot 1 fmt {} scale {})",
+                        uintptr_t(target) > 1 ? int(target->format) : -1, uintptr_t(target) > 1 ? target->scale : 0.0f,
+                        uintptr_t(depth) > 1 ? int(depth->format) : -1, uintptr_t(depth) > 1 ? depth->scale : 0.0f);
+            }
+        }
         auto& cmd = queue.enqueue();
         cmd.type = RenderCommandType::XenosDraw;
         cmd.xenos.args = g_intermediaryUploadAllocator.allocate(&args, sizeof(args));
@@ -6206,6 +6325,23 @@ void Video::XenosSwap()
             if (scale != XenosBridge::g_exposureScale)
                 LOGF_IMPL(Utility, "Xenos", "exposure scale {:.2f}", scale);
             XenosBridge::g_exposureScale = scale;
+        }
+    }
+    {
+        static uint32_t s_check = 0;
+        if ((++s_check % 30) == 1)
+        {
+            bool enabled = Config::EdgeAntiAliasing;
+            if (FILE* f = fopen(Debug::Live("edge_aa").c_str(), "r"))
+            {
+                int v = 0;
+                if (fscanf(f, "%d", &v) == 1)
+                    enabled = v != 0;
+                fclose(f);
+            }
+            if (enabled != XenosBridge::g_edgeAntiAliasing)
+                LOGF_IMPL(Utility, "Xenos", "edge anti-aliasing {}", enabled ? "on" : "off");
+            XenosBridge::g_edgeAntiAliasing = enabled;
         }
     }
     {

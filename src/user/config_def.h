@@ -69,6 +69,9 @@ CONFIG_DEFINE("Graphics", float, ExposureScale, 1.0f, false);
 // 1 = sRGB, 2 = BT.709 (HDTV, like Xenia), 3 = power 2.22.
 CONFIG_DEFINE("Graphics", bool, DisplayGammaRamp, true, false);
 CONFIG_DEFINE("Graphics", int32_t, DisplayGammaType, 2, true);
+// EdgeAntiAliasing: GTA IV's own edge blend in the final composite, fed with edges found in the
+// scene depth (the console finds them by comparing the two samples of its 2x MSAA G-buffer).
+CONFIG_DEFINE("Graphics", bool, EdgeAntiAliasing, true, false);
 // AdrenoGmemRendering: let Turnip (Adreno GPUs) render in tiles (GMEM). Off by default: direct
 // (sysmem) rendering is faster for GTA IV's many small draws.
 CONFIG_DEFINE("Graphics", bool, AdrenoGmemRendering, false, true);
