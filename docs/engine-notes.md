@@ -1372,10 +1372,15 @@ missing for several frames after looking away and back, every time.
   allocation: the game evicts to stay under the budget, so out-of-view models go first.
 - `[Graphics] StreamingMemory = 1` (default) grows the heap by 40 MB at creation (the block, the
   node array and the node count) and raises the budget by 56 MB (277 MB); physical use goes to
-  489 of 512 MB. On the balcony replay, swings after the first visit have ~75-105 draws one frame
+  489 of 512 MB. `2` grows it by 52 MB (324 MB heap, 289 MB budget, 501 of 512 MB physical); the
+  balcony only needs ~270 MB, so 2 is for denser places. Pause > Game > PC settings has the row
+  ("Streaming memory (needs restart)": Console, +40 MB, +52 MB) on `PREF_EPISODIC_GAMEMODE_2` (79). On the balcony replay, swings after the first visit have ~75-105 draws one frame
   after the switch instead of ~600 over ~50 frames, no texture uploads (0 on 9 of 11 swings, was
   ~150), streaming 0.5 MB/s instead of 5.4; the heap peaks at 270 of 312 MB. A budget of 245 MB in
   the console's heap did nearly as well but left the heap's other users 5 MB.
+- In the user's play test level 1 removed the pop-in on camera turns entirely. Buildings and road
+  pieces drawn late while driving were not improved by the budget or the draw distance: that is
+  a separate issue.
 - Physical memory cannot simply grow past 512 MB: GPU addresses are 29 bits (fetch constants mask
   `0x1FFFF000`). More headroom would need the 96 MB block or the D3D allocations shrunk.
 - `KeWaitForSingleObject` returned `STATUS_SUCCESS` for timed-out waits; it now returns the wait

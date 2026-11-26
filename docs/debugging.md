@@ -71,7 +71,7 @@ XENOS_FRAME_SUMMARY = true
 | `XENOS_NO_TEXTURES`, `XENOS_NO_STENCIL`, `XENOS_NO_CULL`, `XENOS_NO_DEPTH_TEST`, `XENOS_NO_MRT`, `XENOS_NO_ALPHA_TEST`, ... | turn one emulated feature off (A/B tests) |
 | `XENOS_NO_TEXTURE_MIPS`, `XENOS_NO_RESOLVE_MIPS`, `XENOS_NO_EDRAM_ALIASING`, `XENOS_NO_DEPTH_AS_COLOR`, `XENOS_NO_INDEX_CACHE`, `XENOS_NO_BUFFER_CACHE` | turn one optimisation or emulation path off |
 | `HEAP_LOG` | the game's resource heap (the buddy allocator at `0x82AA18A8`, `src/patches/gta4_streaming_heap.cpp`): once a second `[Heap] buddy ... used / available / largest free`, allocations, frees and failures; the first failed allocations with size and caller; who reads its used / available sizes (issue #32) |
-| `STREAMING_BUDGET_MB=<n>` | physical streaming budget in MB instead of `stream.ini`'s (221 MB, or 277 MB with `[Graphics] StreamingMemory = 1`); the log's `streaming physical budget` line shows what was stored |
+| `STREAMING_BUDGET_MB=<n>` | physical streaming budget in MB instead of `stream.ini`'s (221 MB; 277 / 289 MB with `[Graphics] StreamingMemory = 1 / 2`); the log's `streaming physical budget` line shows what was stored |
 | `KEWAIT_TIMEOUT_SUCCESS` | `KeWaitForSingleObject` reports a timed-out wait as `STATUS_SUCCESS` (old behaviour, A/B for issue #32); the first 20 timeouts are logged either way |
 | `XMA_TRACE`, `XMA_DUMP`, `AUDIO_DUMP=<file>` | audio decoder tracing and dumps |
 | `FUNC_TRACE` | guest function call counters (slow) |

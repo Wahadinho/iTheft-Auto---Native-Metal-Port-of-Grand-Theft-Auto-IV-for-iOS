@@ -15,6 +15,7 @@
 #include <kernel/memory.h>
 #include <os/logger.h>
 #include <user/config.h>
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -150,11 +151,19 @@ namespace
 {
     constexpr uint32_t kHeap = 0x82AA18A8;
     constexpr uint32_t kHeapSize = 0x11000000, kHeapBlock = 0x2000;
-    constexpr uint32_t kExtraHeap = 40u << 20, kExtraBudget = 56u << 20;
+    // Per [Graphics] StreamingMemory level: the heap's growth, and the budget's (16 MB more, so the
+    // heap's other users keep ~13 MB). Level 2 leaves ~11 MB of the 512 MB physical memory free.
+    constexpr uint32_t kExtraHeap[] = { 0, 40u << 20, 52u << 20 };
+    constexpr uint32_t kExtraBudget[] = { 0, 56u << 20, 68u << 20 };
+
+    uint32_t Level()
+    {
+        return uint32_t(std::clamp<int32_t>(Config::StreamingMemory, 0, 2));
+    }
 
     bool GrowHeap()
     {
-        return Config::StreamingMemory != 0;
+        return Level() != 0;
     }
 }
 
@@ -163,7 +172,7 @@ extern "C" PPC_FUNC(__imp__sub_827D87D8);
 PPC_FUNC(sub_827D87D8)
 {
     if (uint32_t(ctx.lr) == 0x8218C0FC && ctx.r3.u32 == (kHeapSize / kHeapBlock) * 6 && GrowHeap())
-        ctx.r3.u64 = ((kHeapSize + kExtraHeap) / kHeapBlock) * 6;
+        ctx.r3.u64 = ((kHeapSize + kExtraHeap[Level()]) / kHeapBlock) * 6;
     __imp__sub_827D87D8(ctx, base);
 }
 
@@ -171,7 +180,7 @@ extern "C" PPC_FUNC(__imp__sub_827D87F0);
 PPC_FUNC(sub_827D87F0)
 {
     if (uint32_t(ctx.lr) == 0x8218C13C && ctx.r3.u32 == kHeapSize && GrowHeap())
-        ctx.r3.u64 = kHeapSize + kExtraHeap;
+        ctx.r3.u64 = kHeapSize + kExtraHeap[Level()];
     __imp__sub_827D87F0(ctx, base);
 }
 
@@ -180,9 +189,9 @@ PPC_FUNC(sub_827D9108)
 {
     if (ctx.r3.u32 == kHeap && ctx.r5.u32 == kHeapBlock && ctx.r6.u32 == kHeapSize / kHeapBlock && GrowHeap())
     {
-        ctx.r6.u64 = (kHeapSize + kExtraHeap) / kHeapBlock;
+        ctx.r6.u64 = (kHeapSize + kExtraHeap[Level()]) / kHeapBlock;
         LOGF_IMPL(Utility, "Heap", "resource heap 0x{:08X}: {} MB (console {} MB), base 0x{:08X}", kHeap,
-            (kHeapSize + kExtraHeap) >> 20, kHeapSize >> 20, ctx.r4.u32);
+            (kHeapSize + kExtraHeap[Level()]) >> 20, kHeapSize >> 20, ctx.r4.u32);
     }
     __imp__sub_827D9108(ctx, base);
 }
@@ -212,8 +221,7 @@ extern "C" PPC_FUNC(__imp__sub_824DF780);
 PPC_FUNC(sub_824DF780)
 {
     const uint32_t engine = ctx.r3.u32, requested = ctx.r4.u32;
-    if (Config::StreamingMemory != 0)
-        ctx.r4.u64 = ctx.r4.u32 + kExtraBudget;
+    ctx.r4.u64 = ctx.r4.u32 + kExtraBudget[Level()];
     // RELIBERTY_STREAMING_BUDGET_MB=<n>: physical streaming budget in MB instead (A/B).
     if (const char* v = Debug::Get("STREAMING_BUDGET_MB"); v != nullptr && atoi(v) > 0)
         ctx.r4.u64 = uint32_t(atoi(v)) << 20;
