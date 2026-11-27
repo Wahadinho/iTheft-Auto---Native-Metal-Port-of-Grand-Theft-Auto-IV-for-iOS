@@ -51,6 +51,9 @@ namespace
     // The refresh measured from the shown times: refreshes counted since g_measureStart.
     int64_t g_measureStart = 0;
     int64_t g_measureRefreshes = 0;
+    int64_t g_measureLogged = 0;
+    // Samples in a row further than kPhaseOutlier from the phase, on the same side.
+    int32_t g_outliers = 0;
     uint32_t g_shown[5]{};  // frames by refreshes on screen: 0 (replaced), 1, 2, 3, 4+
     int64_t g_holdNs = 0;
     uint32_t g_holds = 0;
@@ -118,8 +121,10 @@ namespace
                 {
                     const int64_t measured = (t - g_measureStart) / g_measureRefreshes;
                     if (std::abs(measured - refresh) > refresh / 20000)
-                    {
                         g_refresh = measured;
+                    if (std::abs(measured - g_measureLogged) > refresh / 10000)
+                    {
+                        g_measureLogged = measured;
                         LOGF_IMPL(Utility, "DisplaySync", "refresh measured {:.3f} Hz over {} refreshes", 1e9 / double(measured), g_measureRefreshes);
                     }
                 }
@@ -141,17 +146,36 @@ namespace
         if (s_log)
             LOGF_IMPL(Utility, "DisplaySync", "shown at {:.3f} ms of the refresh, phase {:.3f}", Mod(t, refresh) / 1e6, g_phase.load() / 1e6);
 
-        // The reports come after the refresh, late by a varying amount: follow the earliest ones
-        // quickly and the late ones slowly.
+        // The reports jitter: under gamescope they are its composite times, spread over ~3 ms and
+        // shifting as it adapts its timing. Releases go out ~7 ms before the next composite, so
+        // a phase off by a few ms is harmless while moving it costs frames: after a quick first
+        // lock, follow slowly, ignore samples further than kPhaseOutlier and lock again only
+        // after half a second of them on the same side.
+        constexpr int64_t kPhaseOutlier = 5 * kMs / 2;
         const int64_t sample = Mod(t, refresh);
+        const int64_t error = Wrap(sample - g_phase.load(), refresh);
         if (g_samples == 0)
         {
             g_phase = sample;
         }
+        else if (g_samples < 30)
+        {
+            g_phase = Mod(g_phase.load() + error / 4, refresh);
+        }
+        else if (std::abs(error) <= kPhaseOutlier)
+        {
+            g_phase = Mod(g_phase.load() + error / 64, refresh);
+            g_outliers = 0;
+        }
         else
         {
-            const int64_t error = Wrap(sample - g_phase.load(), refresh);
-            g_phase = Mod(g_phase.load() + (error < 0 ? error / 4 : error / 32), refresh);
+            g_outliers = (g_outliers > 0) == (error > 0) ? g_outliers + (error > 0 ? 1 : -1) : (error > 0 ? 1 : -1);
+            if (std::abs(g_outliers) >= 30)
+            {
+                g_phase = sample;
+                g_outliers = 0;
+                LOGF_IMPL(Utility, "DisplaySync", "phase moved by {:.2f} ms", error / 1e6);
+            }
         }
         if (++g_samples >= 30)
             g_phaseKnown = true;
