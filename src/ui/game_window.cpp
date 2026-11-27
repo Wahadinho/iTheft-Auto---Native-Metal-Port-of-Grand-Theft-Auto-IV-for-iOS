@@ -8,6 +8,7 @@
 #include <sdl_listener.h>
 #include <debugging/debug_options.h>
 #include <atomic>
+#include <cmath>
 
 extern std::atomic<bool> g_captureRequested; // kernel/xam.cpp
 
@@ -19,6 +20,8 @@ extern std::atomic<bool> g_captureRequested; // kernel/xam.cpp
 
 bool m_isFullscreenKeyReleased = true;
 bool m_isResizing = false;
+
+static std::atomic<bool> s_renderSizePending{ false };
 
 bool Window_OnSDLEvent(void*, SDL_Event* event)
 {
@@ -77,7 +80,10 @@ bool Window_OnSDLEvent(void*, SDL_Event* event)
                     }
                     else
                     {
-                        Config::WindowState = GameWindow::SetMaximised(Config::WindowState == EWindowState::Maximised);
+                        // Windowed mode stays at the render resolution size: undo a maximised
+                        // state instead of restoring it.
+                        GameWindow::SetMaximised(false);
+                        Config::WindowState = EWindowState::Normal;
                     }
 
                     // Block holding ALT+ENTER spamming window changes.
@@ -86,10 +92,11 @@ bool Window_OnSDLEvent(void*, SDL_Event* event)
                     break;
                 }
 
-                // Restore original window dimensions on F2.
+                // Restore the render resolution's window size and centre the window on F2.
                 case SDLK_F2:
                     Config::Fullscreen = GameWindow::SetFullscreen(false);
                     GameWindow::ResetDimensions();
+                    GameWindow::SetDimensions(GameWindow::s_width, GameWindow::s_height);
                     break;
 
                 // Recentre window on F3.
@@ -139,7 +146,9 @@ bool Window_OnSDLEvent(void*, SDL_Event* event)
             break;
 
         case SDL_EVENT_WINDOW_MAXIMIZED:
-            Config::WindowState = EWindowState::Maximised;
+            // Windowed mode has a fixed size (the render resolution); undo a maximise request.
+            GameWindow::SetMaximised(false);
+            Config::WindowState = EWindowState::Normal;
             break;
 
         case SDL_EVENT_WINDOW_RESIZED:
@@ -158,6 +167,7 @@ bool Window_OnSDLEvent(void*, SDL_Event* event)
         case SDL_EVENT_WINDOW_DISPLAY_CHANGED:
         case SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED:
             GameWindow::UpdateRefreshRate();
+            GameWindow::UpdateDesktopSize();
             break;
     }
 
@@ -193,27 +203,12 @@ void GameWindow::Init(const char* sdlVideoDriver)
 
     s_x = Config::WindowX;
     s_y = Config::WindowY;
-    s_width = Config::WindowWidth;
-    s_height = Config::WindowHeight;
 
-    // If window size is default (1280x720 from old config), use native display resolution
-    if (s_width == 1280 && s_height == 720)
-    {
-        const SDL_DisplayMode* displayMode = SDL_GetDesktopDisplayMode(SDL_GetPrimaryDisplay());
-        if (displayMode != nullptr)
-        {
-            s_width = displayMode->w;
-            s_height = displayMode->h;
-            LOGFN("Using native display resolution: {}x{}", s_width, s_height);
-        }
-        else
-        {
-            // Fallback to 1920x1080 if detection fails
-            s_width = DEFAULT_WIDTH;
-            s_height = DEFAULT_HEIGHT;
-            LOGFN("Display detection failed, using fallback: {}x{}", s_width, s_height);
-        }
-    }
+    // Windowed mode is not resizable: the window is the render resolution. Fullscreen keeps the
+    // desktop size and scales the render to it.
+    GetRenderSize(&s_width, &s_height);
+    Config::WindowWidth = s_width;
+    Config::WindowHeight = s_height;
 
     if (s_x == -1 && s_y == -1)
         s_x = s_y = SDL_WINDOWPOS_CENTERED;
@@ -269,6 +264,7 @@ void GameWindow::Init(const char* sdlVideoDriver)
 
     SDL_ShowWindow(s_pWindow);
     UpdateRefreshRate();
+    UpdateDesktopSize();
 }
 
 void GameWindow::UpdateRefreshRate()
@@ -285,6 +281,11 @@ void GameWindow::UpdateRefreshRate()
 
 void GameWindow::Update()
 {
+    // Resolution changes go through RequestRenderSize (the menu and the live switch run on other
+    // threads); windowed mode's window follows them.
+    if (s_renderSizePending.exchange(false))
+        SetRenderSize();
+
     if (!GameWindow::IsFullscreen() && !GameWindow::IsMaximised() && !s_isChangingDisplay)
     {
         Config::WindowX = GameWindow::s_x;
@@ -350,7 +351,9 @@ bool GameWindow::SetFullscreen(bool isEnabled)
         SDL_SetWindowFullscreen(s_pWindow, false);
         SDL_ShowCursor();
 
-        SetDimensions(Config::WindowWidth, Config::WindowHeight, Config::WindowX, Config::WindowY);
+        int width = 0, height = 0;
+        GetRenderSize(&width, &height);
+        SetDimensions(width, height, Config::WindowX, Config::WindowY);
     }
 
     return isEnabled;
@@ -407,8 +410,59 @@ void GameWindow::GetSizeInPixels(int *w, int *h)
     SDL_GetWindowSizeInPixels(s_pWindow, w, h);
 }
 
+void GameWindow::GetRenderSize(int *w, int *h)
+{
+    // The game renders at 1280x720; the resolution setting scales the host images (XenosBridge).
+    *w = int(std::lround(1280.0f * float(Config::ResolutionScale)));
+    *h = int(std::lround(720.0f * float(Config::ResolutionScale)));
+}
+
+bool GameWindow::GetDesktopSize(int *w, int *h)
+{
+    if (s_desktopWidth <= 0 || s_desktopHeight <= 0)
+        return false;
+
+    *w = s_desktopWidth;
+    *h = s_desktopHeight;
+    return true;
+}
+
+void GameWindow::UpdateDesktopSize()
+{
+    const SDL_DisplayID display = s_pWindow != nullptr ? SDL_GetDisplayForWindow(s_pWindow) : SDL_GetPrimaryDisplay();
+    const SDL_DisplayMode* mode = SDL_GetDesktopDisplayMode(display);
+
+    if (mode == nullptr)
+    {
+        s_desktopWidth = s_desktopHeight = 0;
+        return;
+    }
+
+    s_desktopWidth = mode->w;
+    s_desktopHeight = mode->h;
+}
+
+void GameWindow::RequestRenderSize()
+{
+    s_renderSizePending = true;
+}
+
+void GameWindow::SetRenderSize()
+{
+    if (IsFullscreen())
+        return;
+
+    int width = 0, height = 0;
+    GetRenderSize(&width, &height);
+
+    const SDL_DisplayID display = SDL_GetDisplayForWindow(s_pWindow);
+    SetDimensions(width, height, SDL_WINDOWPOS_CENTERED_DISPLAY(display), SDL_WINDOWPOS_CENTERED_DISPLAY(display));
+}
+
 void GameWindow::SetDimensions(int w, int h, int x, int y)
 {
+    LOGF_UTILITY("Window: {}x{}", w, h);
+
     s_width = w;
     s_height = h;
     s_x = x;
@@ -425,8 +479,7 @@ void GameWindow::ResetDimensions()
 {
     s_x = SDL_WINDOWPOS_CENTERED;
     s_y = SDL_WINDOWPOS_CENTERED;
-    s_width = DEFAULT_WIDTH;
-    s_height = DEFAULT_HEIGHT;
+    GetRenderSize(&s_width, &s_height);
 
     Config::WindowX = s_x;
     Config::WindowY = s_y;
@@ -436,10 +489,9 @@ void GameWindow::ResetDimensions()
 
 SDL_WindowFlags GameWindow::GetWindowFlags()
 {
-    SDL_WindowFlags flags = SDL_WINDOW_HIDDEN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
-
-    if (Config::WindowState == EWindowState::Maximised)
-        flags |= SDL_WINDOW_MAXIMIZED;
+    // Not resizable: in windowed mode the window always has the render resolution's size (changed
+    // by the resolution setting, see SetRenderSize).
+    SDL_WindowFlags flags = SDL_WINDOW_HIDDEN | SDL_WINDOW_HIGH_PIXEL_DENSITY;
 
     if (Config::Fullscreen)
         flags |= SDL_WINDOW_FULLSCREEN;
@@ -610,10 +662,6 @@ bool GameWindow::IsPositionValid()
         {
             auto x = s_x;
             auto y = s_y;
-
-            // Window spans across the entire display in windowed mode, which is invalid.
-            if (!Config::Fullscreen && s_width == bounds.w && s_height == bounds.h)
-                return false;
 
             if (SDL_WINDOWPOS_ISCENTERED(x))
                 x = bounds.w / 2 - s_width / 2;
