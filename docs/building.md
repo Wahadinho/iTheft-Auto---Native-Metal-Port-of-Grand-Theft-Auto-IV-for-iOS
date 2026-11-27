@@ -18,11 +18,15 @@ tools/build/build.sh [preset] [--shell]
 `JOBS=<n>` sets the parallel jobs (default: all CPUs minus one, so the machine stays usable). `--shell` opens a shell in the container.
 The arm64 binaries need glibc 2.39 (Fedora 40+, Ubuntu 24.04+).
 
+`tools/patches/apply.sh` applies (or refreshes) the submodule patches and their pinned commits
+on its own, for build paths that do not go through `tools/build/build.sh`.
+
 ## What happens
 
 1. Our patches (`tools/patches/`) are applied to XenonRecomp, XenosRecomp, plume and imgui at
    the commits pinned by the submodules. A clean submodule checkout on another commit is
-   restored to the pin first; local changes there stop the build.
+   restored to the pin first. A checkout carrying an older committed version of the patch is
+   reset and patched again; any other local changes there stop the build.
 2. Host tools are built (`tools/hosttools`): XenonRecomp, XenosRecomp, file_to_c and
    `xex_tool`, which reads the RPF archive key and the embedded shaders from `default.xex`.
 3. From your game files, into `build/generated/` (never committed):

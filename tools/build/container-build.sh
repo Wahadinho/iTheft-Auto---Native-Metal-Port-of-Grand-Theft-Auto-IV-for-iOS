@@ -54,54 +54,9 @@ if [ ! -f "$GAMEFILES/default.xex" ] || [ ! -f "$GAMEFILES/common.rpf" ]; then
 fi
 
 # ---------------------------------------------------------------------------
-# Our changes to submodules, kept as patches (applied once).
-#
-# The superproject pins every patched submodule (gitlink); builds always use that commit, not
-# whatever branch the checkout happens to be on. A clean checkout at another commit (e.g. after
-# `git submodule update --remote`) is moved back to the pin; local changes are never discarded.
+# Our changes to submodules, kept as patches (applied once; see tools/patches/apply.sh).
 # ---------------------------------------------------------------------------
-apply_patch() {
-    local path="$1" name="$2"
-    local dir="$SRC/$path" patch="$SRC/tools/patches/$name" pinned head
-    pinned=$(git -C "$SRC" rev-parse "HEAD:$path") || {
-        echo "ERROR: $path is not recorded in the repository" >&2
-        exit 1
-    }
-    head=$(git -C "$dir" rev-parse HEAD) || {
-        echo "ERROR: $path is not checked out (git submodule update --init $path)" >&2
-        exit 1
-    }
-
-    if [ "$head" != "$pinned" ]; then
-        if [ -n "$(git -C "$dir" status --porcelain --untracked-files=no)" ]; then
-            echo "ERROR: $path is at ${head:0:12} with local changes, but the repository pins" \
-                 "${pinned:0:12}." >&2
-            echo "       Commit, stash or discard them, then run:" >&2
-            echo "       git submodule update --init --checkout $path" >&2
-            exit 1
-        fi
-        echo "$path is at ${head:0:12}; restoring the pinned ${pinned:0:12}"
-        git -C "$dir" checkout --quiet --detach "$pinned"
-    fi
-
-    if git -C "$dir" apply --check --reverse "$patch" 2>/dev/null; then
-        echo "tools/patches/$name already applied"
-        return
-    fi
-
-    if ! git -C "$dir" apply --check "$patch" 2>/dev/null; then
-        echo "ERROR: tools/patches/$name does not apply to $path at the pinned ${pinned:0:12}." >&2
-        echo "       Local changes or a stale patch; inspect 'git -C $path status' and regenerate" >&2
-        echo "       the patch from the pinned commit if needed." >&2
-        exit 1
-    fi
-    git -C "$dir" apply "$patch"
-    echo "Applied $name"
-}
-apply_patch tools/XenonRecomp XenonRecomp.patch
-apply_patch tools/XenosRecomp XenosRecomp.patch
-apply_patch thirdparty/plume plume.patch
-apply_patch thirdparty/imgui imgui.patch
+"$SRC/tools/patches/apply.sh" "$SRC"
 
 # ---------------------------------------------------------------------------
 # Stage 1: native code-generation tools.

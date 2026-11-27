@@ -49,7 +49,8 @@ dependencies on other issues.
   patch is made against; when bumping a submodule, check out the new commit, regenerate the
   patch and commit the gitlink and the patch together. The build uses the pinned commit (a
   clean checkout on another commit, e.g. after `git submodule update --remote`, is restored to
-  it) and stops if local changes or a stale patch prevent applying.
+  it), refreshes a checkout that still carries an older committed version of the patch, and
+  stops on any other local changes or a stale patch.
 - Never commit game data or binaries; the repository must stay publishable.
 
 ## Testing
