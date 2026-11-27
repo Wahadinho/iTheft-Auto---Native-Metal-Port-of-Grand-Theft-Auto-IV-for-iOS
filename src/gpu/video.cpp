@@ -99,6 +99,7 @@
 #include "shader/hlsl/xenos_depth_to_color_ps.hlsl.spirv.h"
 #include "shader/hlsl/xenos_downsample_ps.hlsl.spirv.h"
 #include "shader/hlsl/xenos_edge_codes_ps.hlsl.spirv.h"
+#include "shader/hlsl/xenos_taa_ps.hlsl.spirv.h"
 #include "shader/hlsl/copy_vs.hlsl.spirv.h"
 #include "shader/hlsl/copy_color_ps.hlsl.spirv.h"
 #include "shader/hlsl/copy_depth_ps.hlsl.spirv.h"
@@ -1114,6 +1115,7 @@ enum class RenderCommandType
     XenosColorToDepth,
     XenosDepthToColor,
     XenosEdgeCodes,
+    XenosTaa,
     XenosRestoreDepth,
     XenosCopyRegion,
     XenosUploadBuffer,
@@ -6517,6 +6519,7 @@ static std::thread g_renderThread([]
                 case RenderCommandType::XenosColorToDepth:                 XenosBridge::ProcColorToDepth(cmd); XenosBridge::PassBarrier(8); break;
                 case RenderCommandType::XenosDepthToColor:                 XenosBridge::ProcDepthToColor(cmd); XenosBridge::PassBarrier(16); break;
                 case RenderCommandType::XenosEdgeCodes:                    XenosBridge::ProcEdgeCodes(cmd); break;
+                case RenderCommandType::XenosTaa:                         XenosBridge::ProcTaa(cmd); break;
                 case RenderCommandType::XenosRestoreDepth:                 XenosBridge::ProcRestoreDepth(cmd); XenosBridge::PassBarrier(32); break;
                 case RenderCommandType::XenosCopyRegion:                   XenosBridge::ProcCopyRegion(cmd); XenosBridge::PassBarrier(64); break;
                 case RenderCommandType::XenosUploadBuffer:                 XenosBridge::ProcUploadBuffer(cmd); break;

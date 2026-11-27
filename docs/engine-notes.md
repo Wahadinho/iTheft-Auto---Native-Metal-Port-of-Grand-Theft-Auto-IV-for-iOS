@@ -1672,3 +1672,60 @@ Mission scripts drive the game through named commands, and the host can call the
 
 Live files `script_cmd`, `teleport`, `time`, `weather`, `position`, `spawn_car`, `spawn_ped`,
 `setup` and switches `SETUP`, `LOCATIONS` in `docs/debugging.md`.
+
+## Temporal anti-aliasing on the composite (2026-11-28, issue #47)
+
+- **What the console had.** The G-buffer is drawn with 2x MSAA and `PS_AAMergeFragments` feeds the
+  composite's edge blend (see "Edge anti-aliasing"); sub-pixel geometry, specular and alpha-tested
+  shimmer while moving were never addressed on the console, and the notes there already concluded
+  "need temporal AA".
+- **The camera projection is a named constant.** The `.xsh` containers carry the game's own D3DX
+  constant tables; XenosRecomp turns them into the translated shaders' constant names
+  (`gViewInverse(1)` etc.). A scan of all 1370 `.xsh` (`ctab-scan.py` in the session notes) shows
+  `gWorldViewProj` at float4 registers c8-c11 in 467 vertex shaders, and **no other constant is
+  ever placed at c8-c11** in any shader (the families without it are exactly the non-camera passes:
+  postfx, shadow maps, water). Other named finds: `gWorldView` at c4, `gShadowMatrix` c60-c63,
+  `WorldViewProjInverse` (c67/c68, rain emitters), `motionBlurMatrix` at c213 in the motion blur
+  composites `rage_postfx/13/15/17/19`, `gDepthViewProjMtx` c222. The rows are the row-vector
+  convention: clip = p.x*c8 + p.y*c9 + p.z*c10 + c11 (the scene draw clip-bounds debug log uses the
+  same formula).
+- **Jitter.** XenosRecomp tags the shaders that have `gWorldViewProj` with the trait bit
+  `SHADER_TRAIT_WORLD_VIEW_PROJ` (recorded in the cache entry's spec constant mask like
+  HAS_KILL / WRITES_DEPTH, never set as a spec constant). At each draw of such a shader the bridge
+  re-stages block 2 from the guest registers and adds the frame's Halton(2,3) offset:
+  rows[0] += ndcJitterX * rows[3], rows[1] += ndcJitterY * rows[3] (one guest pixel is 1/xScale in
+  NDC), amplitude +-1/2 host texel, i.e. 1/(2*scale) guest pixels, so the jitter stays within one
+  rendered pixel at every scale. HUD and 2D draws have no such shader and stay crisp; shadow casters
+  transform through `gShadowMatrix` and are untouched; the sun map is unjittered.
+- **Capture.** Every jittered scene draw that writes the bound depth (and does not use the mirror
+  clip plane) records its matrix and `PA_CL_VPORT_*` registers in `g_taaViews[depthSurface]`; a
+  depth resolve copies the record onto the resolve texture. The composite's slot 1 is that resolve,
+  so at the composite the current and previous frame's matrices are one map lookup away. The maps
+  rotate at the swap; a record miss (first frame, load, cut) or a frame gap resets the history.
+- **The pass.** After the final composite (`rage_postfx/12-19`, `/22`) the bridge enqueues
+  `ProcTaa`: a copy of the composite target (a bound target cannot be sampled), then
+  `xenos_taa_ps` into [target, history] - the composite's clip position is reconstructed from
+  depth (`z/w = (d - zOffset)/zScale`, GTA IV's reversed depth included), unprojected with the
+  inverse of this frame's matrix, reprojected with the previous frame's, the history sampled
+  bilinearly there (manual, like the present pass's smooth scaling) and clamped to the current
+  frame's 3x3 neighbourhood min/max, then blended at 0.85 (rejected above 64 px of velocity; on a
+  reset the frame passes through and seeds the history). The D3D9 half-pixel offset the translated
+  shaders apply to oPos is subtracted on the way in and re-applied on the way out, or the history
+  would be sampled half a host pixel off. The blended result goes back into the composite target,
+  so the resolve and present are unchanged; what the game draws after the composite (HUD) stays
+  unaccumulated. Cost: one copy + one fullscreen pass with 9 colour loads and a depth load.
+- **Settings.** Pause > Game > Graphics has an "Anti-aliasing" row (Off / Game edges / TAA /
+  TAA + edges; default Game edges, today's behaviour) driving `[Graphics] EdgeAntiAliasing` and
+  `[Graphics] TemporalAA` - rows 1 and 2 are the pure pair for a live A/B. Dev builds: the live
+  file `taa` overrides, like `edge_aa`. A resolution scale change drops the history (size-keyed)
+  and the view records (the depth resolves are recreated), so the next composite resets.
+- **Prototype limits.** Camera reprojection only: no per-object motion vectors, so a fast moving
+  car or ped ghosts briefly where the neighbourhood clamp cannot bound it (thin bright movers
+  smear a frame or two). The game's own motion blur composites (`/13` etc.) read
+  `motionBlurMatrix` and blur over the jittered frame; the accumulation softens that too.
+- **Checked** (laptop, headless replays): `walk-rot4` with the camera turning: TAA holds the
+  scene's high-frequency detail (wires, railings, specular glints on cars) still where the game's
+  edge blend still shimmers; still camera: identical to off after the history settles (first frames
+  converge). `phone-turn`: the phone UI (drawn after the composite) stays crisp. No crashes over a
+  10-minute drive replay at 2x with TAA on; GPU time at 2x: +0.7 ms (laptop iGPU) for the two
+  passes.
