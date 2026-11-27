@@ -7,6 +7,8 @@
 #include <app.h>
 #include <cpu/guest_thread.h>
 #include <chrono>
+#include <condition_variable>
+#include <optional>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -1909,10 +1911,117 @@ static void CreateImGuiBackend()
 
 }
 
+// Vulkan with present wait: presents go out from their own thread once the GPU has finished the
+// frame, at the point of the refresh cycle the display sync picks (gpu/display_sync.h), while the
+// command processor goes on with the next frame. A present released before the GPU was done
+// showed a refresh late whenever the GPU took longer than the time left (4K, driving).
+struct PresentJob
+{
+    uint32_t backBuffer;
+    size_t frame;
+    bool submitted;  // the frame's command list signals g_commandFences[frame]
+    uint64_t serial;
+};
+
+static std::mutex g_presentMutex;
+static std::condition_variable g_presentCondition;
+static std::optional<PresentJob> g_presentJob;
+static uint64_t g_presentSerial = 0;    // jobs queued (command processor)
+static uint64_t g_presentedSerial = 0;  // jobs done (g_presentMutex)
+static std::atomic<bool> g_presentFailed{ false };
+
+static bool UsePresentThread()
+{
+#if !defined(RELIBERTY_RECOMP_D3D12) && !defined(RELIBERTY_RECOMP_METAL)
+    return g_capabilities.presentWait;
+#else
+    return false;
+#endif
+}
+
+static bool PresentFrame(uint32_t backBuffer, size_t frame)
+{
+    RenderCommandSemaphore* signalSemaphores[] = { g_renderSemaphores[frame].get() };
+    bool valid;
+    {
+        std::lock_guard lock(g_swapChainMutex);
+        valid = g_swapChain->present(backBuffer, signalSemaphores, std::size(signalSemaphores));
+    }
+
+#if !defined(RELIBERTY_RECOMP_D3D12) && !defined(RELIBERTY_RECOMP_METAL)
+    // When each frame reaches the screen, for the display sync.
+    if (valid && g_capabilities.presentWait)
+    {
+        auto* swapChain = static_cast<plume::VulkanSwapChain*>(g_swapChain.get());
+        DisplaySync::AfterPresent(swapChain->currentPresentId, [swapChain](uint64_t id)
+        {
+            std::lock_guard lock(g_swapChainMutex);
+            if (static_cast<plume::VulkanSwapChain*>(g_swapChain.get()) != swapChain)
+                return -1;
+            const VkResult result = vkWaitForPresentKHR(swapChain->commandQueue->device->vk, swapChain->vk, id, 0);
+            return result == VK_SUCCESS ? 1 : result == VK_TIMEOUT ? 0 : -1;
+        });
+    }
+#endif
+    return valid;
+}
+
+static void PresentThread()
+{
+    while (true)
+    {
+        PresentJob job;
+        {
+            std::unique_lock lock(g_presentMutex);
+            g_presentCondition.wait(lock, [] { return g_presentJob.has_value(); });
+            job = *g_presentJob;
+        }
+
+#if !defined(RELIBERTY_RECOMP_D3D12) && !defined(RELIBERTY_RECOMP_METAL)
+        // Not plume's waitForCommandFence: that resets the fence the command processor waits on.
+        if (job.submitted)
+        {
+            auto* fence = static_cast<plume::VulkanCommandFence*>(g_commandFences[job.frame].get());
+            vkWaitForFences(fence->device->vk, 1, &fence->vk, VK_TRUE, 1'000'000'000);
+        }
+#endif
+        DisplaySync::BeforePresent(Config::VSync);
+        if (!PresentFrame(job.backBuffer, job.frame))
+            g_presentFailed = true;
+
+        {
+            std::lock_guard lock(g_presentMutex);
+            g_presentJob.reset();
+            g_presentedSerial = job.serial;
+        }
+        g_presentCondition.notify_all();
+    }
+}
+
+static void QueuePresent(uint32_t backBuffer, size_t frame, bool submitted)
+{
+    static std::once_flag s_started;
+    std::call_once(s_started, [] { std::thread(PresentThread).detach(); });
+
+    std::unique_lock lock(g_presentMutex);
+    g_presentCondition.wait(lock, [] { return !g_presentJob.has_value(); });
+    g_presentJob = PresentJob{ backBuffer, frame, submitted, ++g_presentSerial };
+    lock.unlock();
+    g_presentCondition.notify_all();
+}
+
+// Until the present thread has presented job `serial` (and with it the frame's semaphore and fence).
+static void WaitForPresents(uint64_t serial)
+{
+    std::unique_lock lock(g_presentMutex);
+    g_presentCondition.wait(lock, [serial] { return g_presentedSerial >= serial; });
+}
+
 static void CheckSwapChain()
 {
     g_swapChain->setVsyncEnabled(Config::VSync);
     g_swapChainValid &= !g_swapChain->needsResize();
+    g_swapChainValid &= !g_presentFailed.exchange(false);
 
     if (!g_swapChainValid)
     {
@@ -2433,6 +2542,7 @@ static uint32_t g_waitForGPUCount = 0;
 void Video::WaitForGPU()
 {
     g_waitForGPUCount++;
+    WaitForPresents(g_presentSerial);
 
     // Wait for all queued frames to finish.
     for (size_t i = 0; i < NUM_FRAMES; i++)
@@ -3232,7 +3342,6 @@ void Video::WaitOnSwapChain()
         if (g_swapChainValid)
         {
             g_presentWaitProfiler.Begin();
-            std::lock_guard lock(g_swapChainMutex);
             g_swapChain->wait();
             g_presentWaitProfiler.End();
         }
@@ -3304,43 +3413,25 @@ void Video::Present()
         {
             statStart = std::chrono::steady_clock::now();
             g_presentWaitProfiler.Begin();
-            {
-                std::lock_guard lock(g_swapChainMutex);
-                g_swapChain->wait(); // Never gonna happen outside loading threads as explained above.
-            }
+            g_swapChain->wait(); // Never gonna happen outside loading threads as explained above.
             g_presentWaitProfiler.End();
             s_swapWaitMs += msSince(statStart);
         }
 
-        DisplaySync::BeforePresent(Config::VSync);
-
-        RenderCommandSemaphore* signalSemaphores[] = { g_renderSemaphores[g_frame].get() };
-        {
-            std::lock_guard lock(g_swapChainMutex);
-            g_swapChainValid = g_swapChain->present(g_backBufferIndex, signalSemaphores, std::size(signalSemaphores));
-        }
-
-#if !defined(RELIBERTY_RECOMP_D3D12) && !defined(RELIBERTY_RECOMP_METAL)
-        // When each frame reaches the screen, for the display sync.
-        if (g_swapChainValid && g_capabilities.presentWait)
-        {
-            auto* swapChain = static_cast<plume::VulkanSwapChain*>(g_swapChain.get());
-            DisplaySync::AfterPresent(swapChain->currentPresentId, [swapChain](uint64_t id)
-            {
-                std::lock_guard lock(g_swapChainMutex);
-                if (static_cast<plume::VulkanSwapChain*>(g_swapChain.get()) != swapChain)
-                    return -1;
-                const VkResult result = vkWaitForPresentKHR(swapChain->commandQueue->device->vk, swapChain->vk, id, 0);
-                return result == VK_SUCCESS ? 1 : result == VK_TIMEOUT ? 0 : -1;
-            });
-        }
-#endif
+        if (UsePresentThread())
+            QueuePresent(g_backBufferIndex, g_frame, g_commandListStates[g_frame]);
+        else
+            g_swapChainValid = PresentFrame(g_backBufferIndex, g_frame);
     }
 
     g_pendingWaitOnSwapChain = true;
 
     g_frame = g_nextFrame;
     g_nextFrame = (g_frame + 1) % NUM_FRAMES;
+
+    // The previous frame used this slot's fence and semaphore; its present must be out.
+    if (g_presentSerial != 0)
+        WaitForPresents(g_presentSerial - 1);
 
     if (g_commandListStates[g_frame])
     {

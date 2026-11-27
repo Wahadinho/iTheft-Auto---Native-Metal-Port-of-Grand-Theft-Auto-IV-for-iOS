@@ -23,8 +23,9 @@ namespace DisplaySync
     // Vblank thread: the time of the next vblank after `previous` (steady_clock nanoseconds).
     int64_t NextVblank(int64_t previous);
 
-    // Present thread, around each swap chain present. `poll(id)` reports whether present `id`
-    // has reached the screen (1), not yet (0), or never will (-1); it must not block.
+    // Present thread, around each swap chain present; BeforePresent once the GPU has finished
+    // the frame. `poll(id)` reports whether present `id` has reached the screen (1), not yet (0),
+    // or never will (-1); it must not block.
     void BeforePresent(bool vsync);
     void AfterPresent(uint64_t presentId, std::function<int(uint64_t)> poll);
     // The swap chain was recreated: pending present ids are dropped.

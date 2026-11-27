@@ -48,11 +48,18 @@ namespace
     bool g_watcherStarted = false;
     int64_t g_lastShown = 0;
     uint32_t g_samples = 0;
+    // The refresh measured from the shown times: refreshes counted since g_measureStart.
+    int64_t g_measureStart = 0;
+    int64_t g_measureRefreshes = 0;
     uint32_t g_shown[5]{};  // frames by refreshes on screen: 0 (replaced), 1, 2, 3, 4+
     int64_t g_holdNs = 0;
     uint32_t g_holds = 0;
 
-    int64_t g_lastRelease = 0;  // present thread only
+    // Present thread only.
+    int64_t g_lastRelease = 0;
+    int64_t g_minSlack = INT64_MAX;  // since g_slackStart
+    int64_t g_slackStart = 0;
+    uint32_t g_late = 0;
 
     int64_t Now()
     {
@@ -97,8 +104,42 @@ namespace
             return;
 
         if (g_lastShown != 0)
-            g_shown[std::min<int64_t>(std::llround(double(t - g_lastShown) / double(refresh)), 4)]++;
+        {
+            const int64_t delta = t - g_lastShown;
+            const int64_t refreshes = std::llround(double(delta) / double(refresh));
+            g_shown[std::clamp<int64_t>(refreshes, 0, 4)]++;
+
+            // The display mode can be off (gamescope's X11 mode says 119.976 Hz on a 120 Hz
+            // output): measure it over a growing window of refreshes and use that.
+            if (refreshes >= 1 && refreshes <= 8 && std::abs(delta - refreshes * refresh) < refresh / 4)
+            {
+                g_measureRefreshes += refreshes;
+                if (g_measureRefreshes >= 1200)
+                {
+                    const int64_t measured = (t - g_measureStart) / g_measureRefreshes;
+                    if (std::abs(measured - refresh) > refresh / 20000)
+                    {
+                        g_refresh = measured;
+                        LOGF_IMPL(Utility, "DisplaySync", "refresh measured {:.3f} Hz over {} refreshes", 1e9 / double(measured), g_measureRefreshes);
+                    }
+                }
+            }
+            else
+            {
+                g_measureStart = t;
+                g_measureRefreshes = 0;
+            }
+        }
+        else
+        {
+            g_measureStart = t;
+            g_measureRefreshes = 0;
+        }
         g_lastShown = t;
+
+        static const bool s_log = Debug::Get("DISPLAY_SYNC_LOG") != nullptr;
+        if (s_log)
+            LOGF_IMPL(Utility, "DisplaySync", "shown at {:.3f} ms of the refresh, phase {:.3f}", Mod(t, refresh) / 1e6, g_phase.load() / 1e6);
 
         // The reports come after the refresh, late by a varying amount: follow the earliest ones
         // quickly and the late ones slowly.
@@ -138,10 +179,11 @@ namespace
         std::lock_guard lock(g_mutex);
         const int64_t refresh = g_refresh.load();
         const int64_t period = FramePeriod(refresh);
-        LOGF_IMPL(Utility, "DisplaySync", "mode {} refresh {:.3f} Hz, vblank {:.3f} ms, phase {} | shown for 0/1/2/3/4+ refreshes: {} {} {} {} {} | hold {:.2f} ms avg over {}",
+        LOGF_IMPL(Utility, "DisplaySync", "mode {} refresh {:.3f} Hz, vblank {:.3f} ms, phase {} | shown for 0/1/2/3/4+ refreshes: {} {} {} {} {} | hold {:.2f} ms avg over {}, {} late",
             kModeNames[int(g_mode.load())], refresh ? 1e9 / double(refresh) : 0.0, (period ? period : kGameFrame) / 1e6,
             g_phaseKnown ? fmt::format("{:.2f} ms", g_phase.load() / 1e6) : std::string("unknown"),
-            g_shown[0], g_shown[1], g_shown[2], g_shown[3], g_shown[4], g_holds ? g_holdNs / 1e6 / g_holds : 0.0, g_holds);
+            g_shown[0], g_shown[1], g_shown[2], g_shown[3], g_shown[4], g_holds ? g_holdNs / 1e6 / g_holds : 0.0, g_holds, g_late);
+        g_late = 0;
         std::fill(std::begin(g_shown), std::end(g_shown), 0u);
         g_holdNs = 0;
         g_holds = 0;
@@ -235,17 +277,44 @@ void BeforePresent(bool vsync)
         return;
     }
 
-    // The first release point (a refresh + kReleaseOffset) at least half a refresh short of a
-    // frame after the previous release: each frame goes out a whole frame after the last.
+    // Called once the GPU has finished the frame. Release points are a refresh + kReleaseOffset.
+    // Each frame goes out a whole frame after the previous one; a frame the GPU finishes too
+    // late takes the next release point and the cadence continues from there (one refresh more
+    // latency, a single long frame instead of a long and a short one). After 10 s with more
+    // than a refresh to spare on every frame, the cadence moves a refresh earlier again.
     const int64_t now = Now();
-    const int64_t earliest = std::max(now, g_lastRelease + period - refresh / 2);
-    const int64_t release = earliest + Mod(g_phase.load() + kReleaseOffset - earliest, refresh);
+    const auto align = [&](int64_t t) { return t + Mod(g_phase.load() + kReleaseOffset - t, refresh); };
+    int64_t release = align(now);
+    bool late = false;
+    if (g_lastRelease != 0 && now - g_lastRelease < 4 * period)
+    {
+        const int64_t target = align(g_lastRelease + period - refresh / 2);
+        if (now <= target)
+        {
+            release = target;
+            g_minSlack = std::min(g_minSlack, target - now);
+            if (now - g_slackStart > 10'000 * kMs)
+            {
+                if (g_minSlack > refresh + kMs && target - refresh > now)
+                    release = target - refresh;
+                g_minSlack = INT64_MAX;
+                g_slackStart = now;
+            }
+        }
+        else
+        {
+            late = true;
+            g_minSlack = INT64_MAX;
+            g_slackStart = now;
+        }
+    }
     SleepUntil(release);
     g_lastRelease = release;
 
     std::lock_guard lock(g_mutex);
     g_holdNs += release - now;
     g_holds++;
+    g_late += late;
 }
 
 void AfterPresent(uint64_t presentId, std::function<int(uint64_t)> poll)
