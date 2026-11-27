@@ -3370,8 +3370,9 @@ void Video::Present()
     cmd.type = RenderCommandType::BeginCommandList;
     g_renderQueue.enqueue(cmd);
 
-    if (Config::FPS >= FPS_MIN && Config::FPS < FPS_MAX)
+    // The game is locked to the 60 Hz vblank; higher settings from older configs mean 60.
     {
+        const int32_t fps = std::clamp(Config::FPS.Value, FPS_MIN, FPS_MAX);
         using namespace std::chrono_literals;
 
         static std::chrono::steady_clock::time_point s_next;
@@ -3390,7 +3391,7 @@ void Video::Present()
             s_next = now;
         }
 
-        s_next += 1000000000ns / Config::FPS;
+        s_next += 1000000000ns / fps;
     }
 
     g_presentProfiler.Reset();

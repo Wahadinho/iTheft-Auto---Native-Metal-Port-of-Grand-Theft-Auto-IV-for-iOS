@@ -23,7 +23,7 @@ namespace
         { "RL_RENDRES",  "Render resolution", "PREF_FRAME_LIMITER",      26, "MENU_DISPLAY_EXTRA_1", 4 },
         { "RL_ASPECT",   "Aspect ratio",      "PREF_NETWORK_GAME_PARAM_4", 40, "MENU_DISPLAY_EXTRA_2", 2 },
         { "RL_VSYNC",    "VSync",             "PREF_NETWORK_GAME_PARAM_3", 39, "MENU_DISPLAY_ON_OFF", 2 },
-        { "RL_FPSLIM",   "Frame limit",       "PREF_DISPLAY_BLIPS",      65, "MENU_DISPLAY_EXTRA_3", 4 },
+        { "RL_FPSLIM",   "Frame limit",       "PREF_DISPLAY_BLIPS",      65, "MENU_DISPLAY_EXTRA_3", 2 },
         { "RL_TEXFILT",  "Anisotropic filtering", "PREF_BASS",               28, "MENU_DISPLAY_EXTRA_4", 5 },
         // Applied when IDE files load, so the label says a restart is required. PREF_NETWORK_GAME_PARAM_5
         // is the same kind of unused multiplayer slot as 39 and 40; sub_82250378 ignores it.
@@ -44,7 +44,8 @@ namespace
     constexpr const char* kDisplayModes[] = { "RL_FULLSCR", "RL_WINDOWED" };
     constexpr const char* kResolutions[] = { "RL_R720", "RL_R1080", "RL_R1440", "RL_R2160" };
     constexpr const char* kAspects[] = { "RL_KEEP169", "RL_STRETCH" };
-    constexpr const char* kFrameLimits[] = { "RL_FPS30", "RL_FPS60", "RL_FPS120", "MO_OFF" };
+    // The game runs at most at the vblank rate (60 Hz), so there is nothing above 60 to offer.
+    constexpr const char* kFrameLimits[] = { "RL_FPS30", "RL_FPS60" };
     constexpr const char* kFilters[] = { "MO_OFF", "RL_ANISO2", "RL_ANISO4", "RL_ANISO8", "RL_ANISO16" };
     // 4x and 8x are not offered: long 8x sessions fell through the map and hung (issue #21).
     constexpr const char* kDrawDistances[] = { "RL_DD1", "RL_DD2" };
@@ -55,7 +56,7 @@ namespace
         { "MENU_DISPLAY_EXTRA_0", kDisplayModes, 2 },
         { "MENU_DISPLAY_EXTRA_1", kResolutions, 4 },
         { "MENU_DISPLAY_EXTRA_2", kAspects, 2 },
-        { "MENU_DISPLAY_EXTRA_3", kFrameLimits, 4 },
+        { "MENU_DISPLAY_EXTRA_3", kFrameLimits, 2 },
         { "MENU_DISPLAY_EXTRA_4", kFilters, 5 },
         { "MENU_DISPLAY_EXTRA_5", kDrawDistances, 2 },
         { "MENU_DISPLAY_EXTRA_6", kStreamingMemory, 3 },
@@ -68,7 +69,7 @@ namespace
         { "RL_FULLSCR", "Fullscreen" }, { "RL_WINDOWED", "Windowed" },
         { "RL_R720", "1280x720" }, { "RL_R1080", "1920x1080" }, { "RL_R1440", "2560x1440" }, { "RL_R2160", "3840x2160" },
         { "RL_KEEP169", "Keep 16:9" }, { "RL_STRETCH", "Stretch" },
-        { "RL_FPS30", "30" }, { "RL_FPS60", "60" }, { "RL_FPS120", "120" },
+        { "RL_FPS30", "30" }, { "RL_FPS60", "60" },
         { "RL_ANISO2", "2x" }, { "RL_ANISO4", "4x" }, { "RL_ANISO8", "8x" }, { "RL_ANISO16", "16x" },
         { "RL_DRAWDIST", "Draw distance (needs restart)" },
         { "RL_DD1", "1x" }, { "RL_DD2", "2x" },
@@ -78,7 +79,7 @@ namespace
     };
 
     constexpr float kScales[] = { 1.0f, 1.5f, 2.0f, 3.0f };
-    constexpr int32_t kFps[] = { 30, 60, 120, FPS_MAX };
+    constexpr int32_t kFps[] = { 30, 60 };
     constexpr uint32_t kAnisotropy[] = { 0, 2, 4, 8, 16 }; // 0: the filtering the game asks for
     constexpr int32_t kDrawDistance[] = { 1, 2 };
 
@@ -101,7 +102,7 @@ namespace
         case 1: return Nearest(kScales, Config::ResolutionScale);
         case 2: return Config::AspectRatio == EAspectRatio::Stretch ? 1 : 0;
         case 3: return Config::VSync ? 1 : 0;
-        case 4: return Config::FPS >= FPS_MAX ? 3 : Nearest(kFps, Config::FPS);
+        case 4: return Nearest(kFps, Config::FPS);
         case 5: return Nearest(kAnisotropy, Config::AnisotropicFiltering);
         case 6: return Nearest(kDrawDistance, Config::DrawDistance);
         case 7: return int32_t(std::lround(std::clamp(float(Config::MouseSensitivity), 0.0f, 10.0f)));

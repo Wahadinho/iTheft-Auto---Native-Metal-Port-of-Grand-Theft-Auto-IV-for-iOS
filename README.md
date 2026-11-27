@@ -67,7 +67,7 @@ Settings worth knowing (`config.toml`):
 | `[Video] AspectRatio` | `Fit` | `Fit` keeps the game's 16:9 with black bars on other screen shapes, `Stretch` fills the window |
 | `[Video] SmoothScaling` | `true` | bilinear scaling of the image to the window (nearest when `false`; 1:1 is always exact) |
 | `[Video] AnisotropicFiltering` | `16` | 0 = the filtering the game asks for, else 2-16 |
-| `[Video] Fullscreen`, `VSync`, `FPS`, `Brightness` | | `FPS` 241 = no limit |
+| `[Video] Fullscreen`, `VSync`, `FPS`, `Brightness` | | `FPS` 15-60 (the game runs at most at 60) |
 | `[Audio] MasterVolume`, `MusicVolume`, `EffectsVolume` | | |
 
 ## Testing

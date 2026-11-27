@@ -640,7 +640,7 @@ Captures from the laptop (all glitches reproduce there; Turnip set aside).
 
 - **The rows.** `user/game_menu_settings.cpp`: display mode, render resolution (1280x720,
   1920x1080, 2560x1440, 3840x2160), aspect ratio (Keep 16:9 / Stretch), VSync, frame limit
-  (30/60/120/off) and anisotropic filtering (off, 2x-16x). Applied at once, saved to config.toml.
+  (30/60) and anisotropic filtering (off, 2x-16x). Applied at once, saved to config.toml.
 - **How a row works.** `MENUOPT_ADJUST label=<GXT> value=PREF_<name> scaler=<count>
   displayValue=<value list>`: left/right steps `prefs[id]` (int32 BE `prefs[125]` at
   `0x82BEC638`) through 0..count-1. The setting name must exist in the game's table
@@ -1535,12 +1535,15 @@ The 360's own per-quad offsets (RB_COLORCONTROL bits 24-31) are not used.
     jumped at each step. The user preferred the crawl. A temporal filter of the shadow term would
     be the way to calm it without steps.
 
-## Frame rates above 60: the vblank rate (2026-11-27)
+## Frame rate: locked to 60 (2026-11-27)
 
-The frame limit's 120 and off settings stayed at 60 fps: the game presents on vblank, and the
-emulated vblank interrupt (`VblankThread` in `gpu/command_processor.cpp`) ran at a fixed 60 Hz.
-It now follows `[Video] FPS` above 60 (off: 240 Hz) and stays at 60 Hz for 60 and below; the host
-limiter in `video.cpp` still does the 30 fps cap. The game times itself from the timebase, not
-from vblanks, so nothing else changes speed: `walk-out2` at 60 and at 120 ends at the same spot
-with the same sun shadows. Laptop, x64-dev, `VSync = false`: menus and loading at 120 (off: 240),
-gameplay outdoors 68-83 fps (60 holds 60 there), the laptop's own limit.
+The game presents on vblank, and the emulated vblank (`VblankThread`, `gpu/command_processor.cpp`)
+is 60 Hz, so 60 fps is the ceiling; the frame limit offers 30 and 60 only, and `[Video] FPS` is
+clamped to 15-60. A test with the vblank at 120 Hz / 240 Hz ran menus at 120 / 240 but gameplay
+at a steady ~70 fps with uneven pacing. `THREAD_LOG` showed why: the audio thread (update
+`sub_82893308`) runs a fixed tick, timing its work and sleeping 15 ms minus that (`0x8208B52C` =
+15.0f, truncated to whole ms: ~69 ticks a second). The game thread hands it its state through a
+3-slot ring (`sub_828A7278`, called from `sub_8221D248` on the thread `sub_8221D858` loops on) and
+polls with `Sleep(0)` while the ring is full, so the game cannot run faster than that tick.
+Shortening the tick (a midasm hook on its `Sleep` at `0x82893438`, `f1` = elapsed ms) would be
+the place to start if more than 60 is ever wanted; audio at a different tick is untested.

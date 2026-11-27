@@ -78,7 +78,7 @@ enum class ETripleBuffering : uint32_t
 };
 
 static constexpr int32_t FPS_MIN = 15;
-static constexpr int32_t FPS_MAX = 241;
+static constexpr int32_t FPS_MAX = 60;
 
 template<typename T, bool isHidden = false>
 class ConfigDef final : public IConfigDef
