@@ -1422,7 +1422,9 @@ namespace XenosBridge
     }
 
     // Inverts a matrix stored as rows (clip = p.x*rows[0] + p.y*rows[1] + p.z*rows[2] + rows[3]);
-    // out receives the rows of the inverse. True when the matrix is invertible.
+    // out receives the rows of the inverse (checked against a shear matrix: the cofactor
+    // expansion, written for column-major storage, reads back as the row-major inverse here).
+    // True when the matrix is invertible.
     static bool InvertRows(const float rows[4][4], float out[4][4])
     {
         float inv[16], det;
@@ -1450,6 +1452,9 @@ namespace XenosBridge
         float* o = &out[0][0];
         for (uint32_t i = 0; i < 16; i++)
             o[i] = inv[i] * det;
+        return true;
+    }
+
     // ---------------------------------------------------------------------------------------
     // Temporal AA (see xenos_taa_ps): after the final composite, accumulate the composite target
     // into a history, reprojected from the scene depth with the matrices the scene draws used.
@@ -1496,7 +1501,7 @@ namespace XenosBridge
         // The matrices must be invertible before anything is drawn (a degenerate view would leave
         // the pass half-recorded otherwise).
         TaaConstants constants = {};
-        if (!InvertRows(args.cur.rows, constants.invCurViewProj))
+        if (!InvertRows(args.cur.rows, *reinterpret_cast<float(*)[4][4]>(constants.invCurViewProj)))
             return;
 
         static std::unique_ptr<RenderShader> s_shader;
@@ -4415,8 +4420,6 @@ namespace XenosBridge
     // and shadow_bias, the PCF depth bias, override it). Updated at each swap.
     static bool g_shadowFiltering = true;
     static float g_shadowBias = 0.0f;
-        return true;
-    }
 
     // Sun shadow caster bookkeeping for the frame (batches start at the stencil marking draws of
     // the sector passes) and the debug skip read from <debug dir>/skip_casters (swap handler):

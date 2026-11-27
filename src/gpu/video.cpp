@@ -1316,6 +1316,7 @@ namespace XenosBridge
     static void ProcColorToDepth(const RenderCommand& cmd);
     static void ProcDepthToColor(const RenderCommand& cmd);
     static void ProcEdgeCodes(const RenderCommand& cmd);
+    static void ProcTaa(const RenderCommand& cmd);
     static void ProcRestoreDepth(const RenderCommand& cmd);
     static void ProcCopyRegion(const RenderCommand& cmd);
     static void ProcUploadBuffer(const RenderCommand& cmd);

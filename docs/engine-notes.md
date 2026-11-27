@@ -1723,9 +1723,15 @@ Live files `script_cmd`, `teleport`, `time`, `weather`, `position`, `spawn_car`,
   car or ped ghosts briefly where the neighbourhood clamp cannot bound it (thin bright movers
   smear a frame or two). The game's own motion blur composites (`/13` etc.) read
   `motionBlurMatrix` and blur over the jittered frame; the accumulation softens that too.
-- **Checked** (laptop, headless replays): `walk-rot4` with the camera turning: TAA holds the
-  scene's high-frequency detail (wires, railings, specular glints on cars) still where the game's
-  edge blend still shimmers; still camera: identical to off after the history settles (first frames
-  converge). `phone-turn`: the phone UI (drawn after the composite) stays crisp. No crashes over a
-  10-minute drive replay at 2x with TAA on; GPU time at 2x: +0.7 ms (laptop iGPU) for the two
-  passes.
+- **Checked** (laptop, headless, 1x, the player's street save + `AUTOLOOK` turning the camera at
+  0.9 rad/s): three pairs of frames 0.15 s apart mid-rotation, TAA off vs on - the share of pixels
+  changing by more than 24/255 between the pair drops 31.2->26.8 %, 17.3->12.9 %, 30.0->25.0 %
+  (temporal stability), and the frames' Laplacian energy stays within +-15 % of TAA off
+  (5.83/3.90/4.33 vs 6.20/3.30/4.92), so the reprojection tracks the camera and does not smear.
+  Whole-frame GPU at 60 fps locked: 5.4-6.7 ms. The scene's own motion dominates the raw pair
+  diff (the camera covers ~8 degrees per pair); the metric that separates TAA is the
+  large-change share above. `walk-rot4` with the test profile could not be used: the game stalls
+  about 2 s after gameplay starts in the apartment on **main as well** (latest main build and
+  this branch alike; `INFINITE WAIT` at `0x82169458` plus `XNetGetTitleXnAddr` stub spam and a
+  fast-growing unsupported-texture counter) - that is a separate, pre-existing problem, filed as
+  its own issue. The real judgement is the live A/B through the menu row, on the TV.

@@ -22,6 +22,8 @@
 // matrices as 4 rows in the row-vector convention clip = p.x*m0 + p.y*m1 + p.z*m2 + m3 (the same
 // convention the scene draw clip-bounds debug log uses for c8-c11).
 
+#include "../../../../tools/XenosRecomp/XenosRecomp/shader_common.h"
+
 #ifdef __spirv__
 
 #define g_InvCurViewProj(INDEX) vk::RawBufferLoad<float4>(g_PushConstants.SharedConstants + (INDEX) * 16, 0x10)
