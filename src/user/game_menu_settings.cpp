@@ -3,6 +3,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <string>
 #include <kernel/memory.h>
 #include <gpu/video.h>
 #include <os/logger.h>
@@ -42,7 +43,20 @@ namespace
     };
 
     constexpr const char* kDisplayModes[] = { "RL_FULLSCR", "RL_WINDOWED" };
-    constexpr const char* kResolutions[] = { "RL_R720", "RL_R1080", "RL_R1440", "RL_R2160" };
+    // Render resolutions (host images of the game's 1280x720 EDRAM, see XenosBridge). The menu
+    // only offers those that fit the screen in pixels (not DPI-scaled screen coordinates), plus
+    // the one from the configuration when launching (the screen may have been larger then), so
+    // the setting stays visible.
+    struct Resolution { int width, height; float scale; const char* key; };
+    constexpr Resolution kResolutions[] =
+    {
+        { 1280, 720,  1.0f, "RL_R720" },
+        { 1920, 1080, 1.5f, "RL_R1080" },
+        { 2560, 1440, 2.0f, "RL_R1440" },
+        { 3840, 2160, 3.0f, "RL_R2160" },
+    };
+    constexpr uint32_t kResolutionRow = 1;
+    constexpr uint32_t kResolutionList = 1;
     constexpr const char* kAspects[] = { "RL_KEEP169", "RL_STRETCH" };
     // The game runs at most at the vblank rate (60 Hz), so there is nothing above 60 to offer.
     constexpr const char* kFrameLimits[] = { "RL_FPS30", "RL_FPS60" };
@@ -54,7 +68,7 @@ namespace
     constexpr GameMenuSettings::ValueList kValueLists[] =
     {
         { "MENU_DISPLAY_EXTRA_0", kDisplayModes, 2 },
-        { "MENU_DISPLAY_EXTRA_1", kResolutions, 4 },
+        { "MENU_DISPLAY_EXTRA_1", nullptr, 0 }, // filled in by BuildMenuData
         { "MENU_DISPLAY_EXTRA_2", kAspects, 2 },
         { "MENU_DISPLAY_EXTRA_3", kFrameLimits, 2 },
         { "MENU_DISPLAY_EXTRA_4", kFilters, 5 },
@@ -78,7 +92,6 @@ namespace
         { "RL_STREAM", "Streaming memory (needs restart)" }, { "RL_SMCON", "Console" }, { "RL_SM40", "+40 MB" }, { "RL_SM52", "+52 MB" },
     };
 
-    constexpr float kScales[] = { 1.0f, 1.5f, 2.0f, 3.0f };
     constexpr int32_t kFps[] = { 30, 60 };
     constexpr uint32_t kAnisotropy[] = { 0, 2, 4, 8, 16 }; // 0: the filtering the game asks for
     constexpr int32_t kDrawDistance[] = { 1, 2 };
@@ -93,13 +106,82 @@ namespace
         return best;
     }
 
+    // The menu data with the render resolutions this screen offers. Built once, when the game
+    // first reads its files (the window exists then) or on the first input poll; either way before
+    // the player can change a row. File loading and input polling run on different threads, so the
+    // build goes through a function-local static (its initialization is thread-safe).
+    int32_t s_resolutions[std::size(kResolutions)];
+    uint32_t s_resolutionCount = 0;
+    const char* s_resolutionKeys[std::size(kResolutions)];
+    GameMenuSettings::Row s_rows[std::size(kRows)];
+    GameMenuSettings::ValueList s_valueLists[std::size(kValueLists)];
+
+    bool BuildMenuDataImpl()
+    {
+        int screenWidth = 0, screenHeight = 0;
+        const bool haveScreen = GameWindow::GetDesktopSize(&screenWidth, &screenHeight);
+
+        for (uint32_t i = 0; i < std::size(kResolutions); i++)
+        {
+            const Resolution& resolution = kResolutions[i];
+            const bool fits = !haveScreen || (resolution.width <= screenWidth && resolution.height <= screenHeight);
+            // 720p is always offered, even if the screen reports a smaller or broken size.
+            const bool fallback = resolution.scale == 1.0f;
+            // Keep the resolution from the configuration even when the screen is smaller now (a
+            // larger one may have been used when it was set), so the menu shows the setting the
+            // game was started with.
+            const bool configured = std::fabs(resolution.scale - Config::ResolutionScale) < 0.001f;
+            if (!fits && !fallback && !configured)
+                continue;
+            s_resolutionKeys[s_resolutionCount] = resolution.key;
+            s_resolutions[s_resolutionCount++] = int32_t(i);
+        }
+
+        for (uint32_t i = 0; i < std::size(kRows); i++)
+            s_rows[i] = kRows[i];
+        s_rows[kResolutionRow].count = s_resolutionCount;
+
+        if constexpr (Debug::kEnabled)
+        {
+            std::string resolutions;
+            for (uint32_t i = 0; i < s_resolutionCount; i++)
+            {
+                const Resolution& resolution = kResolutions[s_resolutions[i]];
+                resolutions += fmt::format("{}{}x{}", i == 0 ? "" : ", ", resolution.width, resolution.height);
+            }
+            LOGF_UTILITY("Pause menu: render resolutions for a {}x{} screen: {}", screenWidth, screenHeight, resolutions);
+        }
+
+        for (uint32_t i = 0; i < std::size(kValueLists); i++)
+            s_valueLists[i] = kValueLists[i];
+        s_valueLists[kResolutionList].keys = s_resolutionKeys;
+        s_valueLists[kResolutionList].count = s_resolutionCount;
+
+        return true;
+    }
+
+    void BuildMenuData()
+    {
+        static const bool s_built = BuildMenuDataImpl();
+        (void)s_built;
+    }
+
+    int32_t ResolutionIndex(float scale)
+    {
+        BuildMenuData();
+        for (uint32_t i = 0; i < s_resolutionCount; i++)
+            if (std::fabs(kResolutions[s_resolutions[i]].scale - scale) < 0.001f)
+                return int32_t(i);
+        return 0;
+    }
+
     // The value index each row shows for the current host configuration.
     int32_t FromConfig(uint32_t row)
     {
         switch (row)
         {
         case 0: return Config::Fullscreen ? 0 : 1;
-        case 1: return Nearest(kScales, Config::ResolutionScale);
+        case 1: return ResolutionIndex(Config::ResolutionScale);
         case 2: return Config::AspectRatio == EAspectRatio::Stretch ? 1 : 0;
         case 3: return Config::VSync ? 1 : 0;
         case 4: return Nearest(kFps, Config::FPS);
@@ -139,9 +221,14 @@ namespace
             g_windowPending = true;
             break;
         case 1:
-            Config::ResolutionScale = kScales[value];
-            Video::RequestResolutionScale(kScales[value]);
+        {
+            value = std::clamp<int32_t>(value, 0, int32_t(s_resolutionCount) - 1);
+            const float scale = kResolutions[s_resolutions[value]].scale;
+            Config::ResolutionScale = scale;
+            // Also resizes a windowed window to the new render resolution (GameWindow).
+            Video::RequestResolutionScale(scale);
             break;
+        }
         case 2:
             Config::AspectRatio = value == 1 ? EAspectRatio::Stretch : EAspectRatio::Fit;
             g_needsResize = true;
@@ -189,14 +276,16 @@ namespace
 
 const GameMenuSettings::Row* GameMenuSettings::Rows(uint32_t* count)
 {
-    *count = uint32_t(std::size(kRows));
-    return kRows;
+    BuildMenuData();
+    *count = uint32_t(std::size(s_rows));
+    return s_rows;
 }
 
 const GameMenuSettings::ValueList* GameMenuSettings::ValueLists(uint32_t* count)
 {
-    *count = uint32_t(std::size(kValueLists));
-    return kValueLists;
+    BuildMenuData();
+    *count = uint32_t(std::size(s_valueLists));
+    return s_valueLists;
 }
 
 const GameMenuSettings::Text* GameMenuSettings::Texts(uint32_t* count)
@@ -207,12 +296,13 @@ const GameMenuSettings::Text* GameMenuSettings::Texts(uint32_t* count)
 
 void GameMenuSettings::Poll(int32_t currentScreen, int32_t settingsScreen)
 {
+    BuildMenuData();
     static int32_t s_shown[std::size(kRows)];
     static bool s_initialised = false;
     static int32_t s_previousScreen = -1;
     const bool onDisplay = currentScreen == settingsScreen;
     const int64_t now = NowNs();
-    const int32_t first = int32_t(ByteSwap(uint32_t(*Pref(kRows[0].prefId))));
+    const int32_t first = int32_t(ByteSwap(uint32_t(*Pref(s_rows[0].prefId))));
     if (onDisplay && s_previousScreen != settingsScreen && s_initialised)
     {
         g_refresh = Refresh::Right;
@@ -259,7 +349,7 @@ void GameMenuSettings::Poll(int32_t currentScreen, int32_t settingsScreen)
 
     for (uint32_t i = 0; i < std::size(kRows); i++)
     {
-        int32_t* slot = Pref(kRows[i].prefId);
+        int32_t* slot = Pref(s_rows[i].prefId);
         const int32_t guest = int32_t(ByteSwap(uint32_t(*slot)));
         if (!onDisplay || !s_initialised)
         {
@@ -270,7 +360,7 @@ void GameMenuSettings::Poll(int32_t currentScreen, int32_t settingsScreen)
                 if (s_initialised && guest != s_shown[i] && ++s_changes[i] == 2)
                 {
                     LOGF_WARNING("Pause menu: the game changed setting slot {} ({}) from {} to {}; it is not free",
-                        kRows[i].prefId, kRows[i].pref, s_shown[i], guest);
+                        s_rows[i].prefId, s_rows[i].pref, s_shown[i], guest);
                 }
             }
             // Show the host value (also undoes the game resetting or loading the slot).
@@ -295,9 +385,9 @@ void GameMenuSettings::Poll(int32_t currentScreen, int32_t settingsScreen)
         }
         if (guest != s_shown[i])
         {
-            const int32_t value = std::clamp<int32_t>(guest, 0, int32_t(kRows[i].count) - 1);
+            const int32_t value = std::clamp<int32_t>(guest, 0, int32_t(s_rows[i].count) - 1);
             s_shown[i] = value;
-            LOGF_UTILITY("Pause menu: {} -> value {}", kRows[i].labelText, value);
+            LOGF_UTILITY("Pause menu: {} -> value {}", s_rows[i].labelText, value);
             ToConfig(i, value);
         }
     }

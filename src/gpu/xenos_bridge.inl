@@ -6089,7 +6089,12 @@ namespace XenosBridge
 
     static void RequestResolutionScale(float scale)
     {
-        g_requestedResolutionScale = SnapResolutionScale(scale);
+        scale = SnapResolutionScale(scale);
+        Config::ResolutionScale = scale;
+        g_requestedResolutionScale = scale;
+        // Also from the live switch (<debug dir>/resolution_scale): the window follows (windowed
+        // mode is the render resolution's size, issue #45).
+        GameWindow::RequestRenderSize();
     }
 
     struct RescaleArgs
