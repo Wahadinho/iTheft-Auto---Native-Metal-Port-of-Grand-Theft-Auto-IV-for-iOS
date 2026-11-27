@@ -3398,7 +3398,7 @@ void Video::Present()
 
     // Frame timing stats (logged every 300 presents): render thread recording wait, swap chain
     // wait, previous-frame GPU fence wait and GPU frame time from the timestamp queries.
-    static double s_recordWaitMs = 0, s_swapWaitMs = 0, s_fenceWaitMs = 0, s_gpuMs = 0, s_gpuMaxMs = 0;
+    static double s_recordWaitMs = 0, s_swapWaitMs = 0, s_fenceWaitMs = 0, s_presentThreadWaitMs = 0, s_gpuMs = 0, s_gpuMaxMs = 0;
     static uint32_t s_statFrames = 0;
     auto statStart = std::chrono::steady_clock::now();
     auto msSince = [](std::chrono::steady_clock::time_point t) { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count(); };
@@ -3431,7 +3431,11 @@ void Video::Present()
 
     // The previous frame used this slot's fence and semaphore; its present must be out.
     if (g_presentSerial != 0)
+    {
+        statStart = std::chrono::steady_clock::now();
         WaitForPresents(g_presentSerial - 1);
+        s_presentThreadWaitMs += msSince(statStart);
+    }
 
     if (g_commandListStates[g_frame])
     {
@@ -3474,15 +3478,15 @@ void Video::Present()
         std::sort(sorted.begin(), sorted.end());
         float sum = 0;
         for (float v : sorted) sum += v;
-        LOGF_IMPL(Utility, "Video", "frame stats (avg ms over 300): frame {:.2f} (p50 {:.1f} p95 {:.1f} p99 {:.1f} max {:.1f}), gpu {:.2f} (max {:.2f}), wait for render thread {:.2f}, swap chain wait {:.2f}, gpu fence wait {:.2f}",
+        LOGF_IMPL(Utility, "Video", "frame stats (avg ms over 300): frame {:.2f} (p50 {:.1f} p95 {:.1f} p99 {:.1f} max {:.1f}), gpu {:.2f} (max {:.2f}), wait for render thread {:.2f}, swap chain wait {:.2f}, gpu fence wait {:.2f}, present thread wait {:.2f}",
             sum / 300, sorted[150], sorted[284], sorted[296], sorted[299],
-            s_gpuMs / 300, s_gpuMaxMs, s_recordWaitMs / 300, s_swapWaitMs / 300, s_fenceWaitMs / 300);
+            s_gpuMs / 300, s_gpuMaxMs, s_recordWaitMs / 300, s_swapWaitMs / 300, s_fenceWaitMs / 300, s_presentThreadWaitMs / 300);
         const auto& c = g_renderCounters;
         LOGF_IMPL(Utility, "Video", "per frame: {} draws flushed, {} framebuffer changes, {} pipeline binds, {} vs / {} ps / {} shared constant uploads, {} vertex / {} index buffer binds",
             c.flushes / 300, c.framebufferChanges / 300, c.pipelineBinds / 300, c.vsUploads / 300, c.psUploads / 300, c.sharedUploads / 300,
             c.vertexBinds / 300, c.indexBinds / 300);
         g_renderCounters = {};
-        s_recordWaitMs = s_swapWaitMs = s_fenceWaitMs = s_gpuMs = s_gpuMaxMs = 0;
+        s_recordWaitMs = s_swapWaitMs = s_fenceWaitMs = s_presentThreadWaitMs = s_gpuMs = s_gpuMaxMs = 0;
         s_statFrames = 0;
     }
 
