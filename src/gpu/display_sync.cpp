@@ -36,6 +36,8 @@ namespace
     std::atomic<int64_t> g_phase{ 0 };
     std::atomic<bool> g_phaseKnown{ false };
 
+    std::atomic<int64_t> g_vblankDelay{ 0 };  // for the next vblank, from the present thread
+
     struct Pending
     {
         uint64_t id;
@@ -63,6 +65,7 @@ namespace
     int64_t g_minSlack = INT64_MAX;  // since g_slackStart
     int64_t g_slackStart = 0;
     uint32_t g_late = 0;
+    uint32_t g_vblankDelays = 0;
 
     int64_t Now()
     {
@@ -97,6 +100,19 @@ namespace
     void SleepUntil(int64_t ns)
     {
         std::this_thread::sleep_until(std::chrono::steady_clock::time_point(std::chrono::nanoseconds(ns)));
+    }
+
+    // Calls `poll` about every 250 us until `ns`.
+    void SleepUntil(int64_t ns, const std::function<void()>& poll)
+    {
+        while (true)
+        {
+            poll();
+            const int64_t left = ns - Now();
+            if (left <= 0)
+                break;
+            SleepUntil(Now() + std::min(left, kMs / 4));
+        }
     }
 
     // A present reached the screen at `t` (watcher thread, g_mutex held).
@@ -203,11 +219,12 @@ namespace
         std::lock_guard lock(g_mutex);
         const int64_t refresh = g_refresh.load();
         const int64_t period = FramePeriod(refresh);
-        LOGF_IMPL(Utility, "DisplaySync", "mode {} refresh {:.3f} Hz, vblank {:.3f} ms, phase {} | shown for 0/1/2/3/4+ refreshes: {} {} {} {} {} | hold {:.2f} ms avg over {}, {} late",
+        LOGF_IMPL(Utility, "DisplaySync", "mode {} refresh {:.3f} Hz, vblank {:.3f} ms, phase {} | shown for 0/1/2/3/4+ refreshes: {} {} {} {} {} | hold {:.2f} ms avg over {}, {} late, {} vblanks delayed",
             kModeNames[int(g_mode.load())], refresh ? 1e9 / double(refresh) : 0.0, (period ? period : kGameFrame) / 1e6,
             g_phaseKnown ? fmt::format("{:.2f} ms", g_phase.load() / 1e6) : std::string("unknown"),
-            g_shown[0], g_shown[1], g_shown[2], g_shown[3], g_shown[4], g_holds ? g_holdNs / 1e6 / g_holds : 0.0, g_holds, g_late);
+            g_shown[0], g_shown[1], g_shown[2], g_shown[3], g_shown[4], g_holds ? g_holdNs / 1e6 / g_holds : 0.0, g_holds, g_late, g_vblankDelays);
         g_late = 0;
+        g_vblankDelays = 0;
         std::fill(std::begin(g_shown), std::end(g_shown), 0u);
         g_holdNs = 0;
         g_holds = 0;
@@ -282,16 +299,17 @@ int64_t NextVblank(int64_t previous)
     const int64_t now = Now();
     const int64_t refresh = g_refresh.load();
     const int64_t period = g_mode != Mode::Off ? FramePeriod(refresh) : 0;
+    const int64_t delay = g_vblankDelay.exchange(0);
     if (period == 0)
         return std::max(previous + kGameFrame, now - kGameFrame);
 
-    int64_t next = std::max(previous + period, now - period);
+    int64_t next = std::max(previous + period + std::min(delay, period), now - period);
     if (g_mode == Mode::Full && g_phaseKnown)
         next += std::clamp(Wrap(g_phase.load() + kVblankOffset - next, refresh) / 8, -kMs / 4, kMs / 4);
     return next;
 }
 
-void BeforePresent(bool vsync)
+void BeforePresent(bool vsync, int64_t ready, const std::function<void()>& poll)
 {
     const int64_t refresh = g_refresh.load();
     const int64_t period = FramePeriod(refresh);
@@ -301,26 +319,33 @@ void BeforePresent(bool vsync)
         return;
     }
 
-    // Called once the GPU has finished the frame. Release points are a refresh + kReleaseOffset.
-    // Each frame goes out a whole frame after the previous one; a frame the GPU finishes too
-    // late takes the next release point and the cadence continues from there (one refresh more
-    // latency, a single long frame instead of a long and a short one). After 10 s with more
-    // than a refresh to spare on every frame, the cadence moves a refresh earlier again.
+    // Called once the GPU has finished the frame (at `ready`). Release points are a refresh +
+    // kReleaseOffset. Each frame goes out a whole frame after the previous one; a frame the GPU
+    // finishes too late takes the next release point and the cadence continues from there (one
+    // refresh more latency, a single long frame instead of a long and a short one). After 10 s
+    // with more than a refresh to spare on every frame, the next vblank comes a refresh later:
+    // the game makes its frames a refresh later from then on, a refresh less latency (again a
+    // single long frame). Releasing a refresh earlier instead would only queue the frame behind
+    // the previous one at 60 Hz, where a frame is one refresh.
     const int64_t now = Now();
     const auto align = [&](int64_t t) { return t + Mod(g_phase.load() + kReleaseOffset - t, refresh); };
     int64_t release = align(now);
     bool late = false;
+    uint32_t delayed = 0;
     if (g_lastRelease != 0 && now - g_lastRelease < 4 * period)
     {
         const int64_t target = align(g_lastRelease + period - refresh / 2);
         if (now <= target)
         {
             release = target;
-            g_minSlack = std::min(g_minSlack, target - now);
+            g_minSlack = std::min(g_minSlack, target - std::min(ready, now));
             if (now - g_slackStart > 10'000 * kMs)
             {
-                if (g_minSlack > refresh + kMs && target - refresh > now)
-                    release = target - refresh;
+                if (g_minSlack > refresh + kMs)
+                {
+                    g_vblankDelay += refresh;
+                    delayed = 1;
+                }
                 g_minSlack = INT64_MAX;
                 g_slackStart = now;
             }
@@ -332,13 +357,14 @@ void BeforePresent(bool vsync)
             g_slackStart = now;
         }
     }
-    SleepUntil(release);
+    SleepUntil(release, poll);
     g_lastRelease = release;
 
     std::lock_guard lock(g_mutex);
     g_holdNs += release - now;
     g_holds++;
     g_late += late;
+    g_vblankDelays += delayed;
 }
 
 void AfterPresent(uint64_t presentId, std::function<int(uint64_t)> poll)
