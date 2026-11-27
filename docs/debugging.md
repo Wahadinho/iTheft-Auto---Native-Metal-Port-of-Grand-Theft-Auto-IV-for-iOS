@@ -80,6 +80,7 @@ XENOS_FRAME_SUMMARY = true
 | `KEWAIT_TIMEOUT_SUCCESS` | `KeWaitForSingleObject` reports a timed-out wait as `STATUS_SUCCESS` (old behaviour, A/B for issue #32); the first 20 timeouts are logged either way |
 | `XMA_TRACE`, `XMA_DUMP`, `AUDIO_DUMP=<file>` | audio decoder tracing and dumps |
 | `FUNC_TRACE` | guest function call counters (slow) |
+| `DISPLAY_SYNC_LOG` | one `[DisplaySync] shown at <ms> of the refresh` line per frame that reached the screen (present wait), with the phase estimate; the 5 s `[DisplaySync] mode ...` summary (frames by refreshes on screen, hold, late) is always logged |
 
 `grep -rn 'Debug::Get("' src` lists them all.
 
@@ -132,6 +133,7 @@ too.
 | `pass_barrier` (bit mask) | global memory barrier after internal passes |
 | `skip_casters` (`b<n>[-<m>]`, `c<a>-<b>`, `s`) | skip shadow caster batches / casters / skinned casters |
 | `no_constant_fetches`, `clamp_blend`, `upload_barrier`, `barrier_split`, `barrier_rebind` (exist) | A/B switches |
+| `display_sync` (`off`, `rate`, `full`) | frame pacing against the display (`gpu/display_sync.h`): `off` the old free 60.000 Hz vblank with presents at once, `rate` the vblank at whole display refreshes, `full` (default) also locked to the refreshes with presents released at a fixed point of the refresh cycle. Read once a second; stays until changed |
 | `dump_mem` (`<gpu address hex> <size hex>` lines) | write guest memory to `mem_<address>.bin` |
 | `ps_const` (`<ps name substring> c<reg>.<xyzw>=<value>` lines) | override pixel shader constants of matching draws (A/B tests) |
 

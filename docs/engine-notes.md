@@ -1547,3 +1547,44 @@ at a steady ~70 fps with uneven pacing. `THREAD_LOG` showed why: the audio threa
 polls with `Sleep(0)` while the ring is full, so the game cannot run faster than that tick.
 Shortening the tick (a midasm hook on its `Sleep` at `0x82893438`, `f1` = elapsed ms) would be
 the place to start if more than 60 is ever wanted; audio at a different tick is untested.
+
+## Frame pacing against the display (2026-11-27)
+
+The emulated vblank was a free 60.000 Hz timer and nothing tied it to the display. On a
+119.88 Hz TV (KWin) or under gamescope without its limiter, frames slid against the refreshes:
+every few seconds some stayed on screen one refresh shorter or longer, a stutter at a steady
+60 fps (12-37 of 300 frames in a 5 s window on the HTPC). `gpu/display_sync.cpp` now:
+
+- runs the vblank at the whole number of refreshes nearest 1/60 s (59.94 Hz on 119.88 Hz; a
+  display that is not within 1% of a multiple of 60, e.g. 144 Hz, keeps 60.000 Hz). The rate
+  comes from the display mode and then from the shown times: gamescope's X11 mode is not exact;
+- times every present with `vkWaitForPresentKHR` (a watcher thread polls with timeout 0) and
+  keeps the refresh phase; the vblank is locked just after the release point;
+- presents from a present thread (`video.cpp`, `PresentThread`) once the frame's fence has
+  signalled, at a release point (a refresh + 1 ms) a whole frame after the previous present.
+  Releasing before the GPU was done made frames show a refresh late whenever the GPU took longer
+  than the time left: at 4K (GPU 10.5 ms, up to 13) pairs of 1- and 3-refresh frames while
+  driving. A late frame takes the next release point and the cadence continues from there (a
+  refresh more latency). After 10 s in which every frame was ready more than a refresh before
+  its release (the present thread stamps when the GPU finished the next queued frame while it
+  holds one), the next vblank comes a refresh later: the game makes its frames a refresh later,
+  a refresh less latency, one long frame. Releasing a refresh earlier instead, as at first, only
+  queued the frame behind the previous one at 60 Hz, and the slack it measured (from when the
+  present thread got to the frame) never showed a backlog;
+- keeps the command processor off the releases: it waits only for the GPU (the frame slot's
+  fence), as without the thread. Waiting for the previous frame's present before the next frame
+  held it up to a refresh per frame, so heavy scenes lost frames main kept (GPU 13.6 ms: 21.3 ms
+  frames against 17.3 on main). Render semaphores and the present thread's GPU-done fences are
+  per present (3 slots, `NUM_PRESENT_SLOTS`), the fence signalled by an empty submit after the
+  frame; at most 2 presents are queued when the next image is acquired, the swap chain gets 2
+  images over the surface minimum and the acquire polls (timeout 0) so it never holds the swap
+  chain lock while it waits for an image. Headless (60 Hz, GPU 15.5 ms of 16.7): 0-7 late
+  frames per 5 s against 7-18, frames 16.7-17.0 ms against 17.1-17.7. `[Video] present thread`
+  stats every 300 presents: queue depth, GPU wait, hold, present call.
+
+Under gamescope the shown times are its composite times, spread over ~3 ms and moving when it
+adapts its timing, so the phase follows slowly and ignores outliers. Result on the HTPC (4K,
+gamescope without limiter): 0-3 of 300 frames off per 5 s, windows where the game itself ran slow
+aside; the user found it smooth. The host frame limiter is no longer used at 60 (the vblank does
+it). Live file `display_sync` (off | rate | full) and switch `DISPLAY_SYNC_LOG` in
+`docs/debugging.md`.

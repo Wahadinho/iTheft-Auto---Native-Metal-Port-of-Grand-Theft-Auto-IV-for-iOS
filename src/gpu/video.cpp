@@ -1,11 +1,14 @@
 #include "video.h"
 #include "command_processor.h"
+#include "display_sync.h"
 
 #include "imgui/imgui_common.h"
 
 #include <app.h>
 #include <cpu/guest_thread.h>
 #include <chrono>
+#include <condition_variable>
+#include <deque>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -16,6 +19,9 @@
 #include <kernel/memory.h>
 #include <kernel/xdbf.h>
 #include <plume_render_interface.h>
+#if !defined(RELIBERTY_RECOMP_D3D12) && !defined(RELIBERTY_RECOMP_METAL)
+#include <plume_vulkan.h>
+#endif
 #include <shader/shader_cache.h>
 #include <Liberty.h>
 #include <ui/game_window.h>
@@ -465,6 +471,10 @@ static constexpr Backend g_backend = Backend::VULKAN;
 static Backend g_backend;
 #endif
 
+// Swap chain calls (present, wait, acquire, resize) and the display sync's present wait polls
+// from its own thread: Vulkan wants the swap chain externally synchronised.
+static std::mutex g_swapChainMutex;
+
 static bool g_triangleStripWorkaround = false;
 
 static std::unique_ptr<RenderInterface> g_interface;
@@ -495,7 +505,14 @@ static bool g_swapChainValid;
 static constexpr RenderFormat BACKBUFFER_FORMAT = RenderFormat::B8G8R8A8_UNORM;
 
 static std::unique_ptr<RenderCommandSemaphore> g_acquireSemaphores[NUM_FRAMES];
-static std::unique_ptr<RenderCommandSemaphore> g_renderSemaphores[NUM_FRAMES];
+
+// Per present rather than per frame slot: with the present thread a frame's present can still be
+// queued when the command processor reuses the frame's slot.
+static constexpr size_t NUM_PRESENT_SLOTS = 3;
+static constexpr uint64_t MAX_QUEUED_PRESENTS = NUM_PRESENT_SLOTS - 1;
+static uint32_t g_presentSlot = 0;  // of the frame being recorded
+static std::unique_ptr<RenderCommandSemaphore> g_renderSemaphores[NUM_PRESENT_SLOTS];
+static std::unique_ptr<RenderCommandFence> g_presentFences[NUM_PRESENT_SLOTS];  // GPU done, for the present thread
 static uint32_t g_backBufferIndex;
 static std::unique_ptr<GuestSurface> g_backBufferHolder;
 static GuestSurface* g_backBuffer;
@@ -1901,23 +1918,217 @@ static void CreateImGuiBackend()
 
 }
 
+// Vulkan with present wait: presents go out from their own thread once the GPU has finished the
+// frame, at the point of the refresh cycle the display sync picks (gpu/display_sync.h), while the
+// command processor goes on with the next frames. A present released before the GPU was done
+// showed a refresh late whenever the GPU took longer than the time left (4K, driving). The
+// command processor waits only for the GPU, as without the thread: waiting for the previous
+// frame's release cost up to a refresh per frame in heavy scenes.
+struct PresentJob
+{
+    uint32_t backBuffer;
+    uint32_t slot;
+    bool submitted;  // the frame's submission signals g_presentFences[slot]
+    uint64_t serial;
+    int64_t ready;  // when the present thread saw the GPU done (steady_clock ns), 0 = not yet
+};
+
+static std::mutex g_presentMutex;
+static std::condition_variable g_presentCondition;
+static std::deque<PresentJob> g_presentJobs;
+static uint64_t g_presentSerial = 0;    // jobs queued (command processor)
+static uint64_t g_presentedSerial = 0;  // jobs done (g_presentMutex)
+static std::atomic<bool> g_presentFailed{ false };
+
+static bool UsePresentThread()
+{
+#if !defined(RELIBERTY_RECOMP_D3D12) && !defined(RELIBERTY_RECOMP_METAL)
+    return g_capabilities.presentWait;
+#else
+    return false;
+#endif
+}
+
+static bool PresentFrame(uint32_t backBuffer, uint32_t slot)
+{
+    RenderCommandSemaphore* signalSemaphores[] = { g_renderSemaphores[slot].get() };
+    bool valid;
+    {
+        std::lock_guard lock(g_swapChainMutex);
+        valid = g_swapChain->present(backBuffer, signalSemaphores, std::size(signalSemaphores));
+    }
+
+#if !defined(RELIBERTY_RECOMP_D3D12) && !defined(RELIBERTY_RECOMP_METAL)
+    // When each frame reaches the screen, for the display sync.
+    if (valid && g_capabilities.presentWait)
+    {
+        auto* swapChain = static_cast<plume::VulkanSwapChain*>(g_swapChain.get());
+        DisplaySync::AfterPresent(swapChain->currentPresentId, [swapChain](uint64_t id)
+        {
+            std::lock_guard lock(g_swapChainMutex);
+            if (static_cast<plume::VulkanSwapChain*>(g_swapChain.get()) != swapChain)
+                return -1;
+            const VkResult result = vkWaitForPresentKHR(swapChain->commandQueue->device->vk, swapChain->vk, id, 0);
+            return result == VK_SUCCESS ? 1 : result == VK_TIMEOUT ? 0 : -1;
+        });
+    }
+#endif
+    return valid;
+}
+
+// While a frame is held: when the GPU finishes the next one, for the display sync's slack.
+static void StampNextReady()
+{
+#if !defined(RELIBERTY_RECOMP_D3D12) && !defined(RELIBERTY_RECOMP_METAL)
+    std::lock_guard lock(g_presentMutex);
+    if (g_presentJobs.empty())
+        return;
+
+    PresentJob& next = g_presentJobs.front();
+    if (!next.submitted || next.ready != 0)
+        return;
+
+    auto* fence = static_cast<plume::VulkanCommandFence*>(g_presentFences[next.slot].get());
+    if (vkGetFenceStatus(fence->device->vk, fence->vk) == VK_SUCCESS)
+        next.ready = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+#endif
+}
+
+static void PresentThread()
+{
+    while (true)
+    {
+        PresentJob job;
+        {
+            std::unique_lock lock(g_presentMutex);
+            g_presentCondition.wait(lock, [] { return !g_presentJobs.empty(); });
+            job = g_presentJobs.front();
+            g_presentJobs.pop_front();
+        }
+
+        // Stats (logged every 300 presents): queue depth, GPU wait, release hold, present call.
+        static double s_queued = 0, s_fenceMs = 0, s_holdMs = 0, s_presentMs = 0, s_presentMaxMs = 0;
+        static uint32_t s_count = 0;
+        auto msSince = [](std::chrono::steady_clock::time_point t) { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count(); };
+        {
+            std::lock_guard lock(g_presentMutex);
+            s_queued += double(g_presentSerial - job.serial);
+        }
+
+        auto start = std::chrono::steady_clock::now();
+        if (job.submitted)
+            g_queue->waitForCommandFence(g_presentFences[job.slot].get());
+        s_fenceMs += msSince(start);
+        if (job.ready == 0)
+            job.ready = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+
+        start = std::chrono::steady_clock::now();
+        DisplaySync::BeforePresent(Config::VSync, job.ready, StampNextReady);
+        s_holdMs += msSince(start);
+
+        start = std::chrono::steady_clock::now();
+        if (!PresentFrame(job.backBuffer, job.slot))
+            g_presentFailed = true;
+        const double presentMs = msSince(start);
+        s_presentMs += presentMs;
+        s_presentMaxMs = std::max(s_presentMaxMs, presentMs);
+
+        {
+            std::lock_guard lock(g_presentMutex);
+            g_presentedSerial = job.serial;
+        }
+        g_presentCondition.notify_all();
+
+        if (++s_count == 300)
+        {
+            LOGF_IMPL(Utility, "Video", "present thread (avg over 300): {:.2f} more queued, gpu wait {:.2f} ms, hold {:.2f} ms, present call {:.2f} ms (max {:.2f})",
+                s_queued / 300, s_fenceMs / 300, s_holdMs / 300, s_presentMs / 300, s_presentMaxMs);
+            s_queued = s_fenceMs = s_holdMs = s_presentMs = s_presentMaxMs = 0;
+            s_count = 0;
+        }
+    }
+}
+
+static void QueuePresent(uint32_t backBuffer, uint32_t slot, bool submitted)
+{
+    static std::once_flag s_started;
+    std::call_once(s_started, [] { std::thread(PresentThread).detach(); });
+
+    {
+        std::lock_guard lock(g_presentMutex);
+        g_presentJobs.push_back(PresentJob{ backBuffer, slot, submitted, ++g_presentSerial, 0 });
+    }
+    g_presentCondition.notify_all();
+}
+
+// Signals `fence` once everything submitted to the queue so far has finished: the present
+// thread's own GPU-done fence, as the command processor resets the frame's fence when it reuses
+// the slot, which can be before the present thread has got to it.
+static void SignalPresentFence(RenderCommandFence* fence)
+{
+#if !defined(RELIBERTY_RECOMP_D3D12) && !defined(RELIBERTY_RECOMP_METAL)
+    auto* queue = static_cast<plume::VulkanCommandQueue*>(g_queue.get())->queue;
+    std::lock_guard lock(*queue->mutex);
+    vkQueueSubmit(queue->vk, 0, nullptr, static_cast<plume::VulkanCommandFence*>(fence)->vk);
+#endif
+}
+
+// Until the present thread has presented job `serial` (and with it its slot's semaphore and fence).
+static void WaitForPresents(uint64_t serial)
+{
+    std::unique_lock lock(g_presentMutex);
+    g_presentCondition.wait(lock, [serial] { return g_presentedSerial >= serial; });
+}
+
+static bool AcquireBackBuffer()
+{
+#if !defined(RELIBERTY_RECOMP_D3D12) && !defined(RELIBERTY_RECOMP_METAL)
+    // Polled, so waiting for a free image never holds the swap chain lock the present thread needs
+    // for the present that frees one.
+    if (UsePresentThread())
+    {
+        auto* swapChain = static_cast<plume::VulkanSwapChain*>(g_swapChain.get());
+        auto* semaphore = static_cast<plume::VulkanCommandSemaphore*>(g_acquireSemaphores[g_frame].get());
+        while (!g_presentFailed)
+        {
+            VkResult result;
+            {
+                std::lock_guard lock(g_swapChainMutex);
+                result = vkAcquireNextImageKHR(swapChain->commandQueue->device->vk, swapChain->vk, 0, semaphore->vk, VK_NULL_HANDLE, &g_backBufferIndex);
+            }
+            if (result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR)
+                return true;
+            if (result != VK_NOT_READY && result != VK_TIMEOUT)
+                return false;
+            std::this_thread::sleep_for(std::chrono::microseconds(200));
+        }
+        return false;
+    }
+#endif
+    std::lock_guard lock(g_swapChainMutex);
+    return g_swapChain->acquireTexture(g_acquireSemaphores[g_frame].get(), &g_backBufferIndex);
+}
+
 static void CheckSwapChain()
 {
     g_swapChain->setVsyncEnabled(Config::VSync);
     g_swapChainValid &= !g_swapChain->needsResize();
+    g_swapChainValid &= !g_presentFailed.exchange(false);
 
     if (!g_swapChainValid)
     {
         Video::WaitForGPU();
         g_backBuffer->framebuffers.clear();
+        std::lock_guard lock(g_swapChainMutex);
         g_swapChainValid = g_swapChain->resize();
+        DisplaySync::Reset();
         g_needsResize = g_swapChainValid;
     }
 
     if (g_swapChainValid)
     {
         g_swapChainAcquireProfiler.Begin();
-        g_swapChainValid = g_swapChain->acquireTexture(g_acquireSemaphores[g_frame].get(), &g_backBufferIndex);
+        g_swapChainValid = AcquireBackBuffer();
         g_swapChainAcquireProfiler.End();
     }
 
@@ -2208,6 +2419,22 @@ bool Video::CreateHostDevice(const char *sdlVideoDriver, bool graphicsApiRetry)
     }
 
     g_swapChain = g_queue->createSwapChain(GameWindow::s_renderWindow, bufferCount, BACKBUFFER_FORMAT, Config::MaxFrameLatency);
+#if !defined(RELIBERTY_RECOMP_D3D12) && !defined(RELIBERTY_RECOMP_METAL)
+    if (UsePresentThread())
+    {
+        // Up to MAX_QUEUED_PRESENTS frames wait on the present thread when the next image is
+        // acquired; with fewer spare images the acquire waits for the next release. The images
+        // are made on the first resize.
+        auto* swapChain = static_cast<plume::VulkanSwapChain*>(g_swapChain.get());
+        VkSurfaceCapabilitiesKHR caps = {};
+        vkGetPhysicalDeviceSurfaceCapabilitiesKHR(swapChain->commandQueue->device->physicalDevice, swapChain->surface, &caps);
+        uint32_t count = caps.minImageCount + uint32_t(MAX_QUEUED_PRESENTS);
+        if (caps.maxImageCount != 0)
+            count = std::min(count, caps.maxImageCount);
+        swapChain->textureCount = std::max(swapChain->textureCount, count);
+        LOGF_IMPL(Utility, "Video", "swap chain: {} images requested (surface minimum {}, maximum {})", swapChain->textureCount, caps.minImageCount, caps.maxImageCount);
+    }
+#endif
     g_swapChain->setVsyncEnabled(Config::VSync);
     g_swapChainValid = !g_swapChain->needsResize();
 
@@ -2216,6 +2443,9 @@ bool Video::CreateHostDevice(const char *sdlVideoDriver, bool graphicsApiRetry)
     
     for (auto& renderSemaphore : g_renderSemaphores)
         renderSemaphore = g_device->createCommandSemaphore();
+
+    for (auto& presentFence : g_presentFences)
+        presentFence = g_device->createCommandFence();
 
     RenderPipelineLayoutBuilder pipelineLayoutBuilder;
     pipelineLayoutBuilder.begin(false, true);
@@ -2422,6 +2652,7 @@ static uint32_t g_waitForGPUCount = 0;
 void Video::WaitForGPU()
 {
     g_waitForGPUCount++;
+    WaitForPresents(g_presentSerial);
 
     // Wait for all queued frames to finish.
     for (size_t i = 0; i < NUM_FRAMES; i++)
@@ -3218,7 +3449,7 @@ void Video::WaitOnSwapChain()
 {
     if (g_pendingWaitOnSwapChain)
     {
-        if (g_swapChainValid)
+        if (g_swapChainValid && !UsePresentThread())
         {
             g_presentWaitProfiler.Begin();
             g_swapChain->wait();
@@ -3277,7 +3508,7 @@ void Video::Present()
 
     // Frame timing stats (logged every 300 presents): render thread recording wait, swap chain
     // wait, previous-frame GPU fence wait and GPU frame time from the timestamp queries.
-    static double s_recordWaitMs = 0, s_swapWaitMs = 0, s_fenceWaitMs = 0, s_gpuMs = 0, s_gpuMaxMs = 0;
+    static double s_recordWaitMs = 0, s_swapWaitMs = 0, s_fenceWaitMs = 0, s_presentThreadWaitMs = 0, s_gpuMs = 0, s_gpuMaxMs = 0;
     static uint32_t s_statFrames = 0;
     auto statStart = std::chrono::steady_clock::now();
     auto msSince = [](std::chrono::steady_clock::time_point t) { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count(); };
@@ -3288,7 +3519,8 @@ void Video::Present()
 
     if (g_swapChainValid)
     {
-        if (g_pendingWaitOnSwapChain)
+        // The present thread paces presents to the display itself.
+        if (g_pendingWaitOnSwapChain && !UsePresentThread())
         {
             statStart = std::chrono::steady_clock::now();
             g_presentWaitProfiler.Begin();
@@ -3297,14 +3529,28 @@ void Video::Present()
             s_swapWaitMs += msSince(statStart);
         }
 
-        RenderCommandSemaphore* signalSemaphores[] = { g_renderSemaphores[g_frame].get() };
-        g_swapChainValid = g_swapChain->present(g_backBufferIndex, signalSemaphores, std::size(signalSemaphores));
+        if (UsePresentThread())
+            QueuePresent(g_backBufferIndex, g_presentSlot, g_commandListStates[g_frame]);
+        else
+            g_swapChainValid = PresentFrame(g_backBufferIndex, g_presentSlot);
+
+        g_presentSlot = (g_presentSlot + 1) % NUM_PRESENT_SLOTS;
     }
 
     g_pendingWaitOnSwapChain = true;
 
     g_frame = g_nextFrame;
     g_nextFrame = (g_frame + 1) % NUM_FRAMES;
+
+    // The next frame reuses the present slot of the present MAX_QUEUED_PRESENTS + 1 back, which
+    // must be out; that also leaves at most MAX_QUEUED_PRESENTS images waiting when the next one
+    // is acquired. Normally long done: the frame slot's GPU fence below is the real wait.
+    if (g_presentSerial > MAX_QUEUED_PRESENTS)
+    {
+        statStart = std::chrono::steady_clock::now();
+        WaitForPresents(g_presentSerial - MAX_QUEUED_PRESENTS);
+        s_presentThreadWaitMs += msSince(statStart);
+    }
 
     if (g_commandListStates[g_frame])
     {
@@ -3347,15 +3593,15 @@ void Video::Present()
         std::sort(sorted.begin(), sorted.end());
         float sum = 0;
         for (float v : sorted) sum += v;
-        LOGF_IMPL(Utility, "Video", "frame stats (avg ms over 300): frame {:.2f} (p50 {:.1f} p95 {:.1f} p99 {:.1f} max {:.1f}), gpu {:.2f} (max {:.2f}), wait for render thread {:.2f}, swap chain wait {:.2f}, gpu fence wait {:.2f}",
+        LOGF_IMPL(Utility, "Video", "frame stats (avg ms over 300): frame {:.2f} (p50 {:.1f} p95 {:.1f} p99 {:.1f} max {:.1f}), gpu {:.2f} (max {:.2f}), wait for render thread {:.2f}, swap chain wait {:.2f}, gpu fence wait {:.2f}, present thread wait {:.2f}",
             sum / 300, sorted[150], sorted[284], sorted[296], sorted[299],
-            s_gpuMs / 300, s_gpuMaxMs, s_recordWaitMs / 300, s_swapWaitMs / 300, s_fenceWaitMs / 300);
+            s_gpuMs / 300, s_gpuMaxMs, s_recordWaitMs / 300, s_swapWaitMs / 300, s_fenceWaitMs / 300, s_presentThreadWaitMs / 300);
         const auto& c = g_renderCounters;
         LOGF_IMPL(Utility, "Video", "per frame: {} draws flushed, {} framebuffer changes, {} pipeline binds, {} vs / {} ps / {} shared constant uploads, {} vertex / {} index buffer binds",
             c.flushes / 300, c.framebufferChanges / 300, c.pipelineBinds / 300, c.vsUploads / 300, c.psUploads / 300, c.sharedUploads / 300,
             c.vertexBinds / 300, c.indexBinds / 300);
         g_renderCounters = {};
-        s_recordWaitMs = s_swapWaitMs = s_fenceWaitMs = s_gpuMs = s_gpuMaxMs = 0;
+        s_recordWaitMs = s_swapWaitMs = s_fenceWaitMs = s_presentThreadWaitMs = s_gpuMs = s_gpuMaxMs = 0;
         s_statFrames = 0;
     }
 
@@ -3370,9 +3616,10 @@ void Video::Present()
     cmd.type = RenderCommandType::BeginCommandList;
     g_renderQueue.enqueue(cmd);
 
-    // The game is locked to the 60 Hz vblank; higher settings from older configs mean 60.
+    // The game is locked to the vblank (60 Hz or the display's, gpu/display_sync.h), so 60 needs
+    // no host limit; higher settings from older configs mean 60.
+    if (const int32_t fps = std::clamp(Config::FPS.Value, FPS_MIN, FPS_MAX); fps < 60)
     {
-        const int32_t fps = std::clamp(Config::FPS.Value, FPS_MIN, FPS_MAX);
         using namespace std::chrono_literals;
 
         static std::chrono::steady_clock::time_point s_next;
@@ -3515,13 +3762,16 @@ static void ProcExecuteCommandList(const RenderCommand& cmd)
     {
         const RenderCommandList *commandLists[] = { commandList.get() };
         RenderCommandSemaphore *waitSemaphores[] = { g_acquireSemaphores[g_frame].get() };
-        RenderCommandSemaphore *signalSemaphores[] = { g_renderSemaphores[g_frame].get() };
+        RenderCommandSemaphore *signalSemaphores[] = { g_renderSemaphores[g_presentSlot].get() };
 
         g_queue->executeCommandLists(
             commandLists, std::size(commandLists),
             waitSemaphores, std::size(waitSemaphores),
             signalSemaphores, std::size(signalSemaphores),
             g_commandFences[g_frame].get());
+
+        if (UsePresentThread())
+            SignalPresentFence(g_presentFences[g_presentSlot].get());
     }
     else
     {
