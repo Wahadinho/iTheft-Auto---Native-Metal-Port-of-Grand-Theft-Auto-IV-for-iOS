@@ -1,5 +1,6 @@
 #include "game_window.h"
 #include <gpu/video.h>
+#include <gpu/display_sync.h>
 #include <os/logger.h>
 #include <os/user.h>
 #include <os/version.h>
@@ -153,6 +154,11 @@ bool Window_OnSDLEvent(void*, SDL_Event* event)
             GameWindow::s_x = event->window.data1;
             GameWindow::s_y = event->window.data2;
             break;
+
+        case SDL_EVENT_WINDOW_DISPLAY_CHANGED:
+        case SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED:
+            GameWindow::UpdateRefreshRate();
+            break;
     }
 
     return true;
@@ -262,6 +268,19 @@ void GameWindow::Init(const char* sdlVideoDriver)
     SetTitleBarColour();
 
     SDL_ShowWindow(s_pWindow);
+    UpdateRefreshRate();
+}
+
+void GameWindow::UpdateRefreshRate()
+{
+    // The exact rate (119.88 Hz is 119880/1000), for the vblank (gpu/display_sync.h).
+    const SDL_DisplayMode* mode = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(s_pWindow));
+    if (mode == nullptr)
+        DisplaySync::SetRefreshRate(0.0, "unknown");
+    else if (mode->refresh_rate_numerator > 0 && mode->refresh_rate_denominator > 0)
+        DisplaySync::SetRefreshRate(double(mode->refresh_rate_numerator) / mode->refresh_rate_denominator, "display mode");
+    else
+        DisplaySync::SetRefreshRate(mode->refresh_rate, "display mode");
 }
 
 void GameWindow::Update()

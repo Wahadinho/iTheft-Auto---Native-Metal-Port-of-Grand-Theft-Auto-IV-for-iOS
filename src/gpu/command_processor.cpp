@@ -6,6 +6,7 @@
 #include <kernel/memory.h>
 #include <os/logger.h>
 #include <gpu/video.h>
+#include <gpu/display_sync.h>
 
 #include <array>
 #include <memory>
@@ -951,13 +952,13 @@ namespace
         GuestThreadContext ctx(2);
         LOG_IMPL(Utility, "GpuCP", "VBlank thread started");
 
+        // 60 Hz, or a whole number of display refreshes locked to them (gpu/display_sync.h).
         using namespace std::chrono;
-        constexpr auto interval = nanoseconds(1000000000ll / 60);
-        auto next = steady_clock::now() + interval;
+        int64_t next = duration_cast<nanoseconds>(steady_clock::now().time_since_epoch()).count();
         while (true)
         {
-            std::this_thread::sleep_until(next);
-            next += interval;
+            next = DisplaySync::NextVblank(next);
+            std::this_thread::sleep_until(steady_clock::time_point(nanoseconds(next)));
             DispatchInterrupt(0, 2);
         }
     }

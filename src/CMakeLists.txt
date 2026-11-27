@@ -55,6 +55,7 @@ set(RELIBERTY_CXX_SOURCES
 
     "gpu/video.cpp"
     "gpu/command_processor.cpp"
+    "gpu/display_sync.cpp"
     "gpu/imgui/imgui_common.cpp"
 
     "apu/audio.cpp"

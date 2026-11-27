@@ -1,5 +1,6 @@
 #include "video.h"
 #include "command_processor.h"
+#include "display_sync.h"
 
 #include "imgui/imgui_common.h"
 
@@ -16,6 +17,9 @@
 #include <kernel/memory.h>
 #include <kernel/xdbf.h>
 #include <plume_render_interface.h>
+#if !defined(RELIBERTY_RECOMP_D3D12) && !defined(RELIBERTY_RECOMP_METAL)
+#include <plume_vulkan.h>
+#endif
 #include <shader/shader_cache.h>
 #include <Liberty.h>
 #include <ui/game_window.h>
@@ -464,6 +468,10 @@ static constexpr Backend g_backend = Backend::VULKAN;
 #else
 static Backend g_backend;
 #endif
+
+// Swap chain calls (present, wait, acquire, resize) and the display sync's present wait polls
+// from its own thread: Vulkan wants the swap chain externally synchronised.
+static std::mutex g_swapChainMutex;
 
 static bool g_triangleStripWorkaround = false;
 
@@ -1910,13 +1918,16 @@ static void CheckSwapChain()
     {
         Video::WaitForGPU();
         g_backBuffer->framebuffers.clear();
+        std::lock_guard lock(g_swapChainMutex);
         g_swapChainValid = g_swapChain->resize();
+        DisplaySync::Reset();
         g_needsResize = g_swapChainValid;
     }
 
     if (g_swapChainValid)
     {
         g_swapChainAcquireProfiler.Begin();
+        std::lock_guard lock(g_swapChainMutex);
         g_swapChainValid = g_swapChain->acquireTexture(g_acquireSemaphores[g_frame].get(), &g_backBufferIndex);
         g_swapChainAcquireProfiler.End();
     }
@@ -3221,6 +3232,7 @@ void Video::WaitOnSwapChain()
         if (g_swapChainValid)
         {
             g_presentWaitProfiler.Begin();
+            std::lock_guard lock(g_swapChainMutex);
             g_swapChain->wait();
             g_presentWaitProfiler.End();
         }
@@ -3292,13 +3304,37 @@ void Video::Present()
         {
             statStart = std::chrono::steady_clock::now();
             g_presentWaitProfiler.Begin();
-            g_swapChain->wait(); // Never gonna happen outside loading threads as explained above.
+            {
+                std::lock_guard lock(g_swapChainMutex);
+                g_swapChain->wait(); // Never gonna happen outside loading threads as explained above.
+            }
             g_presentWaitProfiler.End();
             s_swapWaitMs += msSince(statStart);
         }
 
+        DisplaySync::BeforePresent(Config::VSync);
+
         RenderCommandSemaphore* signalSemaphores[] = { g_renderSemaphores[g_frame].get() };
-        g_swapChainValid = g_swapChain->present(g_backBufferIndex, signalSemaphores, std::size(signalSemaphores));
+        {
+            std::lock_guard lock(g_swapChainMutex);
+            g_swapChainValid = g_swapChain->present(g_backBufferIndex, signalSemaphores, std::size(signalSemaphores));
+        }
+
+#if !defined(RELIBERTY_RECOMP_D3D12) && !defined(RELIBERTY_RECOMP_METAL)
+        // When each frame reaches the screen, for the display sync.
+        if (g_swapChainValid && g_capabilities.presentWait)
+        {
+            auto* swapChain = static_cast<plume::VulkanSwapChain*>(g_swapChain.get());
+            DisplaySync::AfterPresent(swapChain->currentPresentId, [swapChain](uint64_t id)
+            {
+                std::lock_guard lock(g_swapChainMutex);
+                if (static_cast<plume::VulkanSwapChain*>(g_swapChain.get()) != swapChain)
+                    return -1;
+                const VkResult result = vkWaitForPresentKHR(swapChain->commandQueue->device->vk, swapChain->vk, id, 0);
+                return result == VK_SUCCESS ? 1 : result == VK_TIMEOUT ? 0 : -1;
+            });
+        }
+#endif
     }
 
     g_pendingWaitOnSwapChain = true;
@@ -3370,9 +3406,10 @@ void Video::Present()
     cmd.type = RenderCommandType::BeginCommandList;
     g_renderQueue.enqueue(cmd);
 
-    // The game is locked to the 60 Hz vblank; higher settings from older configs mean 60.
+    // The game is locked to the vblank (60 Hz or the display's, gpu/display_sync.h), so 60 needs
+    // no host limit; higher settings from older configs mean 60.
+    if (const int32_t fps = std::clamp(Config::FPS.Value, FPS_MIN, FPS_MAX); fps < 60)
     {
-        const int32_t fps = std::clamp(Config::FPS.Value, FPS_MIN, FPS_MAX);
         using namespace std::chrono_literals;
 
         static std::chrono::steady_clock::time_point s_next;
