@@ -42,15 +42,18 @@ public:
     static EWindowState SetMaximised(bool isEnabled);
     static SDL_Rect GetDimensions();
     static void GetSizeInPixels(int *w, int *h);
-    // Size of the internal render (the game's 1280x720 EDRAM times the resolution scale). In
-    // windowed mode this is also the window's size; it only changes with the resolution setting.
+    // Size of the internal render in pixels (the game's 1280x720 EDRAM times the resolution
+    // scale). In windowed mode the window's drawable is exactly this; it only changes with the
+    // resolution setting.
     static void GetRenderSize(int *w, int *h);
-    // Size of the desktop (current mode) the window is on; false if it cannot be determined.
+    // Size of the desktop (current mode) the window is on in pixels (not DPI-scaled screen
+    // coordinates); false if it cannot be determined.
     static bool GetDesktopSize(int *w, int *h);
     static void UpdateDesktopSize();
-    // Queue a windowed-mode resize to the current render resolution (applied in Update, main thread).
-    static void RequestRenderSize();
-    static void SetRenderSize();
+    // Queue a windowed-mode resize to the current render resolution (applied in Update, main
+    // thread). center false keeps the window's position (DPI scale changes).
+    static void RequestRenderSize(bool center = true);
+    static void SetRenderSize(bool center = true);
     static void SetDimensions(int w, int h, int x = SDL_WINDOWPOS_CENTERED, int y = SDL_WINDOWPOS_CENTERED);
     static void ResetDimensions();
     static SDL_WindowFlags GetWindowFlags();

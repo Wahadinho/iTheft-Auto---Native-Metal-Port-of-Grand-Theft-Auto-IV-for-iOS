@@ -7,6 +7,7 @@
 #include <app.h>
 #include <sdl_listener.h>
 #include <debugging/debug_options.h>
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 
@@ -21,7 +22,41 @@ extern std::atomic<bool> g_captureRequested; // kernel/xam.cpp
 bool m_isFullscreenKeyReleased = true;
 bool m_isResizing = false;
 
-static std::atomic<bool> s_renderSizePending{ false };
+// 0: none, 1: resize and centre, 2: resize keeping the position (DPI scale changes).
+static std::atomic<int> s_renderSizeRequest{ 0 };
+
+// Window sizes in SDL are in screen coordinates; the render size is in pixels. On a scaled
+// (HiDPI) display a window of N screen coordinates has N * density pixels.
+static float WindowPixelDensity()
+{
+    if (GameWindow::s_pWindow == nullptr)
+        return 1.0f;
+
+    int width = 0, height = 0, pixelWidth = 0, pixelHeight = 0;
+    if (!SDL_GetWindowSize(GameWindow::s_pWindow, &width, &height) || width <= 0 || height <= 0)
+        return 1.0f;
+    if (!SDL_GetWindowSizeInPixels(GameWindow::s_pWindow, &pixelWidth, &pixelHeight) || pixelWidth <= 0 || pixelHeight <= 0)
+        return 1.0f;
+
+    return float(pixelWidth) / float(width);
+}
+
+static float DisplayPixelDensity(SDL_DisplayID display)
+{
+    const SDL_DisplayMode* mode = SDL_GetDesktopDisplayMode(display);
+    return mode != nullptr && mode->pixel_density > 0.0f ? mode->pixel_density : 1.0f;
+}
+
+// Window size (screen coordinates) that has the render size (pixels) as its drawable.
+static void GetRenderWindowSize(int* width, int* height)
+{
+    int renderWidth = 0, renderHeight = 0;
+    GameWindow::GetRenderSize(&renderWidth, &renderHeight);
+
+    const float density = WindowPixelDensity();
+    *width = std::max(1, int(std::lround(double(renderWidth) / double(density))));
+    *height = std::max(1, int(std::lround(double(renderHeight) / double(density))));
+}
 
 bool Window_OnSDLEvent(void*, SDL_Event* event)
 {
@@ -164,6 +199,15 @@ bool Window_OnSDLEvent(void*, SDL_Event* event)
             GameWindow::s_y = event->window.data2;
             break;
 
+        case SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED:
+            // The DPI scale can be applied after mapping (Wayland, macOS) or when the window moves
+            // to another display: keep the drawable at the render resolution, without moving the
+            // window.
+            if (!GameWindow::IsFullscreen())
+                GameWindow::RequestRenderSize(false);
+            GameWindow::UpdateDesktopSize();
+            break;
+
         case SDL_EVENT_WINDOW_DISPLAY_CHANGED:
         case SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED:
             GameWindow::UpdateRefreshRate();
@@ -205,8 +249,22 @@ void GameWindow::Init(const char* sdlVideoDriver)
     s_y = Config::WindowY;
 
     // Windowed mode is not resizable: the window is the render resolution. Fullscreen keeps the
-    // desktop size and scales the render to it.
-    GetRenderSize(&s_width, &s_height);
+    // desktop size and scales the render to it. The render size is in pixels, SDL's window sizes
+    // are in screen coordinates, so divide by the (HiDPI) display's pixel density.
+    int renderWidth = 0, renderHeight = 0;
+    GetRenderSize(&renderWidth, &renderHeight);
+
+    SDL_DisplayID display = SDL_GetPrimaryDisplay();
+    if (s_x != -1 && s_y != -1 && !SDL_WINDOWPOS_ISCENTERED(s_x) && !SDL_WINDOWPOS_ISCENTERED(s_y))
+    {
+        const SDL_Point point{ s_x, s_y };
+        if (const SDL_DisplayID atPoint = SDL_GetDisplayForPoint(&point))
+            display = atPoint;
+    }
+
+    const float density = DisplayPixelDensity(display);
+    s_width = std::max(1, int(std::lround(double(renderWidth) / double(density))));
+    s_height = std::max(1, int(std::lround(double(renderHeight) / double(density))));
     Config::WindowWidth = s_width;
     Config::WindowHeight = s_height;
 
@@ -214,7 +272,11 @@ void GameWindow::Init(const char* sdlVideoDriver)
         s_x = s_y = SDL_WINDOWPOS_CENTERED;
 
     if (!IsPositionValid())
-        GameWindow::ResetDimensions();
+    {
+        s_x = s_y = SDL_WINDOWPOS_CENTERED;
+        Config::WindowX = s_x;
+        Config::WindowY = s_y;
+    }
 
     SDL_PropertiesID windowProps = SDL_CreateProperties();
     SDL_SetStringProperty(windowProps, SDL_PROP_WINDOW_CREATE_TITLE_STRING, GetTitle());
@@ -234,8 +296,6 @@ void GameWindow::Init(const char* sdlVideoDriver)
 
     SetDisplay(Config::Monitor);
     SetTitle();
-
-    SDL_SetWindowMinimumSize(s_pWindow, MIN_WIDTH, MIN_HEIGHT);
 
     const SDL_PropertiesID windowProperties = SDL_GetWindowProperties(s_pWindow);
 
@@ -263,6 +323,16 @@ void GameWindow::Init(const char* sdlVideoDriver)
     SetTitleBarColour();
 
     SDL_ShowWindow(s_pWindow);
+
+    // The display's DPI scale (and the display a window opens on) can be known only after the
+    // window is mapped; make the drawable exactly the render resolution.
+    SDL_SyncWindow(s_pWindow);
+    SetRenderSize(false);
+
+    int pixelWidth = 0, pixelHeight = 0;
+    SDL_GetWindowSizeInPixels(s_pWindow, &pixelWidth, &pixelHeight);
+    LOGF_UTILITY("Window: {}x{} screen coordinates, {}x{} pixels", s_width, s_height, pixelWidth, pixelHeight);
+
     UpdateRefreshRate();
     UpdateDesktopSize();
 }
@@ -283,8 +353,8 @@ void GameWindow::Update()
 {
     // Resolution changes go through RequestRenderSize (the menu and the live switch run on other
     // threads); windowed mode's window follows them.
-    if (s_renderSizePending.exchange(false))
-        SetRenderSize();
+    if (const int request = s_renderSizeRequest.exchange(0); request != 0)
+        SetRenderSize(request == 1);
 
     if (!GameWindow::IsFullscreen() && !GameWindow::IsMaximised() && !s_isChangingDisplay)
     {
@@ -352,7 +422,7 @@ bool GameWindow::SetFullscreen(bool isEnabled)
         SDL_ShowCursor();
 
         int width = 0, height = 0;
-        GetRenderSize(&width, &height);
+        GetRenderWindowSize(&width, &height);
         SetDimensions(width, height, Config::WindowX, Config::WindowY);
     }
 
@@ -438,30 +508,42 @@ void GameWindow::UpdateDesktopSize()
         return;
     }
 
-    s_desktopWidth = mode->w;
-    s_desktopHeight = mode->h;
+    // Compare the render resolutions (pixels) with the screen in pixels, not screen coordinates.
+    const float density = mode->pixel_density > 0.0f ? mode->pixel_density : 1.0f;
+    s_desktopWidth = int(std::lround(double(mode->w) * double(density)));
+    s_desktopHeight = int(std::lround(double(mode->h) * double(density)));
+    LOGF_UTILITY("Display {}: {}x{} screen coordinates at pixel density {} ({}x{} pixels)",
+        display, mode->w, mode->h, density, s_desktopWidth, s_desktopHeight);
 }
 
-void GameWindow::RequestRenderSize()
+void GameWindow::RequestRenderSize(bool center)
 {
-    s_renderSizePending = true;
+    s_renderSizeRequest = center ? 1 : 2;
 }
 
-void GameWindow::SetRenderSize()
+void GameWindow::SetRenderSize(bool center)
 {
     if (IsFullscreen())
         return;
 
     int width = 0, height = 0;
-    GetRenderSize(&width, &height);
+    GetRenderWindowSize(&width, &height);
 
-    const SDL_DisplayID display = SDL_GetDisplayForWindow(s_pWindow);
-    SetDimensions(width, height, SDL_WINDOWPOS_CENTERED_DISPLAY(display), SDL_WINDOWPOS_CENTERED_DISPLAY(display));
+    if (center)
+    {
+        const SDL_DisplayID display = SDL_GetDisplayForWindow(s_pWindow);
+        SetDimensions(width, height, SDL_WINDOWPOS_CENTERED_DISPLAY(display), SDL_WINDOWPOS_CENTERED_DISPLAY(display));
+    }
+    else
+    {
+        SetDimensions(width, height, s_x, s_y);
+    }
 }
 
 void GameWindow::SetDimensions(int w, int h, int x, int y)
 {
-    LOGF_UTILITY("Window: {}x{}", w, h);
+    if (s_pWindow != nullptr)
+        LOGF_UTILITY("Window: {}x{}", w, h);
 
     s_width = w;
     s_height = h;
@@ -479,7 +561,7 @@ void GameWindow::ResetDimensions()
 {
     s_x = SDL_WINDOWPOS_CENTERED;
     s_y = SDL_WINDOWPOS_CENTERED;
-    GetRenderSize(&s_width, &s_height);
+    GetRenderWindowSize(&s_width, &s_height);
 
     Config::WindowX = s_x;
     Config::WindowY = s_y;

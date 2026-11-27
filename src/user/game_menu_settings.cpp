@@ -44,8 +44,9 @@ namespace
 
     constexpr const char* kDisplayModes[] = { "RL_FULLSCR", "RL_WINDOWED" };
     // Render resolutions (host images of the game's 1280x720 EDRAM, see XenosBridge). The menu
-    // only offers those that fit the screen, plus the one from the configuration when launching
-    // (the screen may have been larger then), so the setting stays visible.
+    // only offers those that fit the screen in pixels (not DPI-scaled screen coordinates), plus
+    // the one from the configuration when launching (the screen may have been larger then), so
+    // the setting stays visible.
     struct Resolution { int width, height; float scale; const char* key; };
     constexpr Resolution kResolutions[] =
     {

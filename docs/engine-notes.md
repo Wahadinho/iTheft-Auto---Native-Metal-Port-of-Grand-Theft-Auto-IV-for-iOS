@@ -641,19 +641,25 @@ Captures from the laptop (all glitches reproduce there; Turnip set aside).
 - **The rows.** `user/game_menu_settings.cpp`: display mode, render resolution (1280x720,
   1920x1080, 2560x1440, 3840x2160), aspect ratio (Keep 16:9 / Stretch), VSync, frame limit
   (30/60) and anisotropic filtering (off, 2x-16x). Applied at once, saved to config.toml.
-  - Only render resolutions up to the desktop mode of the window's display are offered, plus the
-    one loaded from the configuration at launch even when the screen is smaller now (issue #45).
-    The value list and the row's scaler are built from that filtered list in `BuildMenuData`, so
-    the indices in `prefs[]` are positions in the offered list, not in the full table.
+  - Only render resolutions up to the desktop mode of the window's display in pixels are offered,
+    plus the one loaded from the configuration at launch even when the screen is smaller now
+    (issue #45). The pixel size is `mode.w * mode.pixel_density`: SDL display modes are in
+    DPI-scaled screen coordinates, so a 2880x1920 panel at 2x reports 1440x960. The value list and
+    the row's scaler are built from that filtered list in `BuildMenuData`, so the indices in
+    `prefs[]` are positions in the offered list, not in the full table.
 - **Window size (2026-11-27, issue #45).** Windowed mode is not resizable: the window is exactly
   the render resolution (`1280x720 * ResolutionScale`, `GameWindow::GetRenderSize`), on start, when
-  the resolution row changes and when leaving fullscreen. A resolution change (the menu row, or
-  the live `resolution_scale` switch) calls `GameWindow::RequestRenderSize`, applied by
-  `GameWindow::Update` on the main thread; the configuration's `WindowWidth`/`WindowHeight` no
-  longer size the window. Fullscreen is unchanged: the swapchain is
-  the desktop mode, `ComputeViewportDimensions` fits the 16:9 viewport into it and the present
-  pass scales the render into that viewport, so the selected render resolution is upscaled to the
-  screen keeping its proportions.
+  the resolution row changes and when leaving fullscreen. The render size is in pixels while SDL
+  window sizes are in screen coordinates, so the window's size is the render size divided by its
+  pixel density (`SDL_GetWindowSizeInPixels` / `SDL_GetWindowSize`). Wayland applies the DPI scale
+  only after the window is mapped: `SDL_SyncWindow` after `SDL_ShowWindow` and the
+  `SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED` handler (`RequestRenderSize(false)`) correct the size
+  without moving the window. A resolution change (the menu row, or the live `resolution_scale`
+  switch) calls `GameWindow::RequestRenderSize()`, applied by `GameWindow::Update` on the main
+  thread; the configuration's `WindowWidth`/`WindowHeight` no longer size the window. Fullscreen
+  is unchanged: the swapchain is the desktop mode, `ComputeViewportDimensions` fits the 16:9
+  viewport into it and the present pass scales the render into that viewport, so the selected
+  render resolution is upscaled to the screen keeping its proportions.
 - **How a row works.** `MENUOPT_ADJUST label=<GXT> value=PREF_<name> scaler=<count>
   displayValue=<value list>`: left/right steps `prefs[id]` (int32 BE `prefs[125]` at
   `0x82BEC638`) through 0..count-1. The setting name must exist in the game's table
