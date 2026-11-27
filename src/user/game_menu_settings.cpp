@@ -125,11 +125,13 @@ namespace
         {
             const Resolution& resolution = kResolutions[i];
             const bool fits = !haveScreen || (resolution.width <= screenWidth && resolution.height <= screenHeight);
+            // 720p is always offered, even if the screen reports a smaller or broken size.
+            const bool fallback = resolution.scale == 1.0f;
             // Keep the resolution from the configuration even when the screen is smaller now (a
             // larger one may have been used when it was set), so the menu shows the setting the
             // game was started with.
             const bool configured = std::fabs(resolution.scale - Config::ResolutionScale) < 0.001f;
-            if (!fits && !configured)
+            if (!fits && !fallback && !configured)
                 continue;
             s_resolutionKeys[s_resolutionCount] = resolution.key;
             s_resolutions[s_resolutionCount++] = int32_t(i);

@@ -331,7 +331,8 @@ void GameWindow::Init(const char* sdlVideoDriver)
 
     int pixelWidth = 0, pixelHeight = 0;
     SDL_GetWindowSizeInPixels(s_pWindow, &pixelWidth, &pixelHeight);
-    LOGF_UTILITY("Window: {}x{} screen coordinates, {}x{} pixels", s_width, s_height, pixelWidth, pixelHeight);
+    LOGF_UTILITY("Window: {}x{} screen coordinates, {}x{} pixels ({})", s_width, s_height, pixelWidth, pixelHeight,
+        IsFullscreen() ? "fullscreen" : "windowed");
 
     UpdateRefreshRate();
     UpdateDesktopSize();
