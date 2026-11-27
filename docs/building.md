@@ -20,7 +20,9 @@ The arm64 binaries need glibc 2.39 (Fedora 40+, Ubuntu 24.04+).
 
 ## What happens
 
-1. Our patches (`tools/patches/`) are applied to XenonRecomp, XenosRecomp and plume.
+1. Our patches (`tools/patches/`) are applied to XenonRecomp, XenosRecomp, plume and imgui at
+   the commits pinned by the submodules. A clean submodule checkout on another commit is
+   restored to the pin first; local changes there stop the build.
 2. Host tools are built (`tools/hosttools`): XenonRecomp, XenosRecomp, file_to_c and
    `xex_tool`, which reads the RPF archive key and the embedded shaders from `default.xex`.
 3. From your game files, into `build/generated/` (never committed):

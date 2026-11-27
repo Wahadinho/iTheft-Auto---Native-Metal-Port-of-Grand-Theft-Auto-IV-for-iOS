@@ -45,7 +45,11 @@ dependencies on other issues.
 - Durable findings (causes, game internals, debug recipes) also go into `docs/engine-notes.md`
   or `docs/debugging.md` within the PR.
 - Changes to submodules are kept as patches in `tools/patches/`: edit the submodule, then
-  `git -C tools/<sub> diff > tools/patches/<sub>.patch`.
+  `git -C tools/<sub> diff > tools/patches/<sub>.patch`. The superproject pins the commit the
+  patch is made against; when bumping a submodule, check out the new commit, regenerate the
+  patch and commit the gitlink and the patch together. The build uses the pinned commit (a
+  clean checkout on another commit, e.g. after `git submodule update --remote`, is restored to
+  it) and stops if local changes or a stale patch prevent applying.
 - Never commit game data or binaries; the repository must stay publishable.
 
 ## Testing
