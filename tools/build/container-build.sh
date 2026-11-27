@@ -54,22 +54,9 @@ if [ ! -f "$GAMEFILES/default.xex" ] || [ ! -f "$GAMEFILES/common.rpf" ]; then
 fi
 
 # ---------------------------------------------------------------------------
-# Our changes to submodules, kept as patches (applied once).
+# Our changes to submodules, kept as patches (applied once; see tools/patches/apply.sh).
 # ---------------------------------------------------------------------------
-apply_patch() {
-    local dir="$SRC/$1" patch="$SRC/tools/patches/$2"
-    if git -C "$dir" apply --check "$patch" 2>/dev/null; then
-        git -C "$dir" apply "$patch"
-        echo "Applied $2"
-    elif ! git -C "$dir" apply --check --reverse "$patch" 2>/dev/null; then
-        echo "ERROR: tools/patches/$2 does not apply to $1 (submodule at an unexpected commit?)" >&2
-        exit 1
-    fi
-}
-apply_patch tools/XenonRecomp XenonRecomp.patch
-apply_patch tools/XenosRecomp XenosRecomp.patch
-apply_patch thirdparty/plume plume.patch
-apply_patch thirdparty/imgui imgui.patch
+"$SRC/tools/patches/apply.sh" "$SRC"
 
 # ---------------------------------------------------------------------------
 # Stage 1: native code-generation tools.
