@@ -33,12 +33,14 @@
 #define g_CurXScale vk::RawBufferLoad<float4>(g_PushConstants.SharedConstants + 128)
 #define g_CurZScale vk::RawBufferLoad<float2>(g_PushConstants.SharedConstants + 144)
 #define g_ClipGamma vk::RawBufferLoad<float>(g_PushConstants.SharedConstants + 152)
+#define g_FlickerWiden vk::RawBufferLoad<float>(g_PushConstants.SharedConstants + 156)
 #define g_PrevXScale vk::RawBufferLoad<float4>(g_PushConstants.SharedConstants + 160)
 #define g_HalfPixel vk::RawBufferLoad<float4>(g_PushConstants.SharedConstants + 176)  // xy: current, zw: previous frame
 #define g_Params vk::RawBufferLoad<float4>(g_PushConstants.SharedConstants + 192)     // x: renderScale, y: historyBlend, z: velocityReject, w: flags
 #define g_Size vk::RawBufferLoad<int2>(g_PushConstants.SharedConstants + 208)          // width/height
 #define g_Jitter vk::RawBufferLoad<float2>(g_PushConstants.SharedConstants + 216)      // this frame's jitter, guest pixels
-#define g_Descriptors vk::RawBufferLoad<uint4>(g_PushConstants.SharedConstants + 224)   // x: current, y: depth, z: history
+#define g_Descriptors vk::RawBufferLoad<uint3>(g_PushConstants.SharedConstants + 224)   // x: current, y: depth, z: history
+#define g_FlickerRate vk::RawBufferLoad<float>(g_PushConstants.SharedConstants + 236)
 
 #else
 
@@ -49,12 +51,14 @@ cbuffer SharedConstants : register(b2, space4)
     float4 g_CurXScale : packoffset(c8);   // xScale, xOffset, yScale, yOffset (guest pixels)
     float2 g_CurZScale : packoffset(c9);   // zScale, zOffset
     float g_ClipGamma : packoffset(c9.z);  // variance box half-width in sigmas
+    float g_FlickerWiden : packoffset(c9.w); // clip box widening in learned clip distances (0: off)
     float4 g_PrevXScale : packoffset(c10);
     float4 g_HalfPixel : packoffset(c11);
     float4 g_Params : packoffset(c12);
     int2 g_Size : packoffset(c13);
     float2 g_Jitter : packoffset(c13.z);
-    uint4 g_Descriptors : packoffset(c14);
+    uint3 g_Descriptors : packoffset(c14);
+    float g_FlickerRate : packoffset(c14.w); // the learned clip distance's per-frame update weight
 };
 
 #define g_InvCurViewProj(INDEX) g_InvCurViewProjRows[INDEX]
@@ -190,7 +194,7 @@ PSOutput shaderMain(in float4 position : SV_Position)
 
     PSOutput output;
     output.color = curFiltered;
-    output.history = curFiltered;
+    output.history = float4(curFiltered.rgb, 0.0); // alpha: the learned clip distance, see below
 
     const uint flags = uint(g_Params.w);
     bool used = false;
@@ -245,14 +249,32 @@ PSOutput shaderMain(in float4 position : SV_Position)
             const float3 curRawY = RgbToYCoCg(curRaw.rgb);
             const float3 histRaw = RgbToYCoCg(SampleHistory(history, prevPx, maxP));
             const float3 clipLo = min(boxLo, curRawY), clipHi = max(boxHi, curRawY);
-            const float3 hist = ClipToBox(histRaw, clipLo, clipHi);
+
+            // Sub-pixel detail against a bright background (fire escapes and beams against the
+            // sky): in some jitter phases no sample of the 3x3 hits the line, the box holds only
+            // the background, and the clip pulls the accumulated average down to it; the next
+            // phases pull it back up, so the output follows the phase cycle - the shimmer. Nothing
+            // in such a frame shows the line, so the history's alpha remembers how far this
+            // pixel's history usually gets clipped (an average over g_FlickerRate^-1 frames, ~2 s),
+            // and the box is widened by g_FlickerWiden times that: what the jitter cycle keeps
+            // clipping by about the same amount keeps its average, while a larger change - a
+            // character walking past - is still clipped. A one-off pass adds little to the slow
+            // average, so it leaves only a faint trail where the box was already widened. Only
+            // with the camera still: while it turns, every edge is clipped and the widening would
+            // smear; the value travels with the reprojection and holds meanwhile.
+            const float still = 1.0 - saturate(velocity * 2.0);
+            const float flickerOld = history.Load(int3(clamp(int2(round(prevPx)), int2(0, 0), maxP), 0)).a;
+            const float3 widen = g_FlickerWiden * flickerOld * still;
+            const float3 hist = ClipToBox(histRaw, clipLo - widen, clipHi + widen);
+            const float clipDistance = length(ClipToBox(histRaw, clipLo, clipHi) - histRaw);
+            const float flicker = lerp(flickerOld, clipDistance, g_FlickerRate * still);
 
             // History weight: g_Params.y (0.97) where the scene holds still and the history fits
             // the box, so what changes with the jitter phase by design - dithered alpha-to-mask
             // fringes, sub-pixel detail - averages instead of fizzing at the current frame's
             // share; down to 0.88 with one pixel of motion or a clipped (disoccluded, changed)
             // history, so moving content does not ghost.
-            const float clipped = saturate(length(hist - histRaw) / max(length(clipHi - clipLo) * 0.5, 1e-4));
+            const float clipped = saturate(length(hist - histRaw) / max(length(clipHi - clipLo + 2.0 * widen) * 0.5, 1e-4));
             const float weak = saturate(max(velocity, clipped));
             const float blend = lerp(g_Params.y, min(g_Params.y, 0.88), weak);
             const float3 curY = lerp(curRawY, RgbToYCoCg(curFiltered.rgb), weak);
@@ -263,7 +285,7 @@ PSOutput shaderMain(in float4 position : SV_Position)
             const float wHist = blend / (1.0 + max(hist.x, 0.0));
             const float3 blended = (curY * wCur + hist * wHist) / (wCur + wHist);
             output.color = float4(max(YCoCgToRgb(blended), 0.0), curRaw.a);
-            output.history = output.color;
+            output.history = float4(output.color.rgb, flicker);
             used = true;
         }
     }

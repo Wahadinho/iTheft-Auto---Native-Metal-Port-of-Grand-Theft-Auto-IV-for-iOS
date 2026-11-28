@@ -1391,6 +1391,8 @@ namespace XenosBridge
     static uint32_t g_taaJitterIndex = 0;
     static float g_taaClipGamma = 1.25f;   // variance box half-width (sigmas); dev: live file taa_tune "<gamma> <blend>"
     static float g_taaHistoryBlend = 0.97f; // the still-scene history weight (xenos_taa_ps lowers it with motion)
+    static float g_taaFlickerWiden = 2.0f;  // clip box widening, in learned clip distances; dev: live file taa_flicker
+    static float g_taaFlickerFrames = 128.0f; // the frames that learning averages over; dev: taa_flicker
     static int32_t g_taaFixedPhase = -1; // dev: live file taa_phase (0-7) pins the Halton phase, -1 cycles
     static uint32_t g_taaJitterFrame = ~0u;   // frame index of the last jittered draw
     static float g_taaFrameJitter[2] = {};    // its jitter (guest pixels): the TAA pass takes it back out
@@ -1572,14 +1574,15 @@ namespace XenosBridge
         float prevViewProj[16];     // +64
         float curXScale, curXOffset, curYScale, curYOffset; // +128
         float curZScale, curZOffset;                        // +144
-        float clipGamma, pad0; // +152: the variance box half-width in sigmas
+        float clipGamma;       // +152: the variance box half-width in sigmas
+        float flickerWiden;    // +156: clip box widening in learned clip distances (0: off)
         float prevXScale, prevXOffset, prevYScale, prevYOffset; // +160
         float curHalfX, curHalfY, prevHalfX, prevHalfY;          // +176
         float renderScale, historyBlend, velocityReject, flags; // +192
         int32_t width, height;                                   // +208
         float jitterX, jitterY; // +216: this frame's jitter, guest pixels (screen x right, y down)
         uint32_t currentDescriptor, depthDescriptor, historyDescriptor; // +224
-        uint32_t pad2;
+        float flickerRate; // +236: the learned clip distance's per-frame update weight
     };
     static_assert(offsetof(TaaConstants, prevViewProj) == 64);
     static_assert(offsetof(TaaConstants, curXScale) == 128);
@@ -1713,6 +1716,8 @@ namespace XenosBridge
         constants.renderScale = ResolutionScale();
         constants.historyBlend = g_taaHistoryBlend;
         constants.clipGamma = g_taaClipGamma;
+        constants.flickerWiden = g_taaFlickerWiden;
+        constants.flickerRate = 1.0f / g_taaFlickerFrames;
         constants.velocityReject = 64.0f;
         constants.jitterX = args.jitterX;
         constants.jitterY = args.jitterY;
@@ -7030,6 +7035,18 @@ void Video::XenosSwap()
                 {
                     XenosBridge::g_taaClipGamma = gamma;
                     XenosBridge::g_taaHistoryBlend = blend;
+                }
+                fclose(f);
+            }
+            XenosBridge::g_taaFlickerWiden = 2.0f;
+            XenosBridge::g_taaFlickerFrames = 128.0f;
+            if (FILE* f = fopen(Debug::Live("taa_flicker").c_str(), "r"))
+            {
+                float widen = 0.0f, frames = 0.0f;
+                if (fscanf(f, "%f %f", &widen, &frames) == 2 && widen >= 0.0f && frames >= 1.0f)
+                {
+                    XenosBridge::g_taaFlickerWiden = widen;
+                    XenosBridge::g_taaFlickerFrames = frames;
                 }
                 fclose(f);
             }

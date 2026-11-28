@@ -1779,6 +1779,29 @@ Live files `script_cmd`, `teleport`, `time`, `weather`, `position`, `spawn_car`,
   the still image (Laplacian 1.99 -> 1.72, 2.88 off), so where the history holds the raw sample is
   blended (the phases average out there anyway).
   Shadow casters transform through `gShadowMatrix` and are untouched; the sun map is unjittered.
+  **Sub-pixel detail against the sky (2026-11-28).** Fire escapes, beams and railings thinner than
+  a pixel shimmered with TAA while the camera stood still (the user's alley at 2x on the HTPC; a
+  beam under the water tower at the end of `balcony-box`, 1x): in some jitter phases no sample of
+  the 3x3 hits the line, so the box holds only the background and the clip pulls the accumulated
+  average down to it, and the next phases pull it back up. The output followed the phase cycle:
+  the beam's raw value cycles 35-57 over the 8 phases (mean ~47), the output jumped between 36 and
+  51. Pinning the phase stops it; no history resets were involved (`taa` = 2 counters). Neither a
+  wider variance box (`taa_tune` gamma 3), a slower blend (0.985), more of the unjittered current
+  nor not counting a clip as "weak" helped much: nothing in such a frame shows the line. The
+  history's alpha (RGBA16F, unused before) now holds a slow average (~128 frames) of how far this
+  pixel's history gets clipped, and the clip box is widened by twice that: what the jitter cycle
+  keeps clipping by about the same amount keeps its average, a larger change still clips, and a
+  one-off pass adds little to the slow average. Learning and widening only with the camera still
+  (below half a pixel of motion; the value travels with the reprojection): while turning every
+  edge is clipped and the widening would smear. Modelled offline first (the shader's maths on the
+  8 pinned-phase frames, numpy): flicker 11 % -> 0.1 % of pixels over 2 levels; a dark bar moving
+  2 px/frame across the water tower with the camera still left a trail where the edges had
+  learned a widening (3.3 % of the swept area over 8 levels one frame after, 1.0 % without), and
+  a faster average (32 frames) or no clip at all for such pixels trailed more. In the game
+  (rooftop, clock frozen, 8 shots, pixels > 2 levels): beam 5.8 % -> 0.00 % (0.02 % TAA off),
+  water tower 0.77 % -> 0.00 %, whole frame 0.87 % -> 0.45 % (0.88 % off), sharpness unchanged
+  (Laplacian 5.24 -> 5.63); a slow pan in the intro shows no difference. Live file `taa_flicker`
+  `<widen> <frames>` (0: the old clip). Not checked: traffic or peds crossing a still camera.
 - **Capture.** Every dense-matrix draw that writes the bound depth (and does not use the mirror
   clip plane) records its matrix **before the jitter** and `PA_CL_VPORT_*` registers in `g_taaViews[depthSurface]`. The
   matrix is the camera's view-projection, gWorld^-1 * gWorldViewProj (gWorld is c0-c3, set with
