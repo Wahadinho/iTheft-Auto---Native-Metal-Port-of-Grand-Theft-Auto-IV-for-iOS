@@ -1733,27 +1733,31 @@ Live files `script_cmd`, `teleport`, `time`, `weather`, `position`, `spawn_car`,
   lamps, glass, hair, sprites, light volumes - stayed put on top of jittered surfaces. A census of
   the unjittered draws (debug views on, see docs/debugging.md) found them; now nothing on the
   scene depth before the composite is left out.
-  **Overlay margin.** Overlays pass `GEQUAL` against their surface only by the game's own small
-  margin (`gta_emissive/2` adds 1e-5 to clip z). The jitter eats it at grazing angles: the TV in
-  the Algonquin apartment (`gta_emissive` over the `gta_spec/4` set) failed in 2 of the 8 phases
-  (the most negative x offsets, 7 and 3) and showed the lit, reflective set instead of its black
-  screen - the user's "TV flicker", 1 frame in 8. Found with the phase pinned (`taa_phase`) and
-  per-family unjittering (`taa_nojitter`): the failure follows the *set's* jitter only, not the
-  overlay's own, and no depth test of the draw list changes (identical traces at phases 0 and 7).
-  The exact mechanism stays open (the set is drawn into the 2x MSAA G-buffer twin, the overlay
-  into the 1x light pass; their depth sample positions may differ; rounding the jitter to 1/16
-  pixel, a multiple of the rasterizer's sub-pixel grid, did not help). Measured fix: jittered
-  overlays (no depth write, GEQUAL/GREATER) get a slope-scaled depth bias of **1/2 pixel** towards
-  the camera. It has a window: the TV needs more than 1/4 (`overlay_bias` sweep at phase 7), and
-  at 1 pixel a dirt decal over a wall picture (`gta_decal_dirt`, hidden in the unjittered frame)
-  showed on one triangle of the picture in phases 3 and 7 - the user's "edge of the wall picture
-  flickers" after turning ~35 degrees right from the apartment spawn. Faces seen head-on have no
-  slope and get no bias; nothing unjittered is biased.
-  **Alpha-to-mask (fixed 2026-11-28).** Opaque alpha-to-mask draws (`RB_COLORCONTROL` bit 4: the
+  **The jitter reached each draw one draw late (fixed 2026-11-28).** The bridge flushes the
+  device constants (`FlushRenderStateForMainThread`) before the draw's state is worked out, and the
+  jitter was written into block 2 after that flush: it went out with the *next* draw, and only if
+  the game did not rewrite c8-c11 in between. So the first draw after every matrix change was
+  unjittered and the following draws with the same matrix were jittered. Surfaces and their
+  overlays landed on different sides of that split and lost or won their depth tests through the
+  Halton pattern: the TV in the Algonquin apartment (`gta_emissive` over the `gta_spec/4` set)
+  showed its lit, reflective glass instead of the black screen in phases 3 and 7; seen from across
+  the room, a dirt decal on the wall behind the two portraits (`gta_decal_dirt`) covered them in
+  phases 2 and 6, half of one in phase 4 (the user's "pictures flicker"); the rug border thinned
+  in phases 2 and 5. The draws are jittered on the same frame now: a second flush after the
+  jitter uploads block 2 with its own draw, and a following draw that must not be jittered gets
+  the guest's c8-c11 back. A dev knob found it: `taa_jitter_scale` 20 turns the half-pixel jitter
+  into ~9 pixels, and the TV screen still failed where surface and overlay should have moved
+  together. **The overlay depth bias it led to is gone.** Before the cause was known, overlays (no
+  depth write, GEQUAL/GREATER) got a slope-scaled bias of 1/2 pixel while jittered, measured as a
+  window between the TV (needs more than 1/4) and the portraits (break at 1). Across the room even
+  1/2 pushed the dirt decal over the portraits; with the fix every phase is correct with no bias
+  at all (TV, portraits, rug; `overlay_bias` stays as a dev knob).
+  **Alpha-to-mask (2026-11-28).** Opaque alpha-to-mask draws (`RB_COLORCONTROL` bit 4: the
   apartment rug's fringe, foliage, fences) are emulated by a hard alpha test at 0.5. Under jitter
-  whole strips of a soft alpha edge flipped together - the rug border thinned to a dashed line in
-  phases 2 and 5 (the most negative y offsets) - and the neighbourhood clip threw the history away
-  instead of averaging it (rug edge: 27.5 % of its pixels flickering, 0 % with TAA off). While
+  whole strips of a soft alpha edge flip together, and the neighbourhood clip throws the history
+  away instead of averaging it (the rug edge measured 27.5 % of its pixels flickering, 0 % with TAA
+  off - measured while the late-jitter bug above was still in, so part of that was the split, not
+  the alpha test; the dither was kept, not re-measured on its own). While
   jittered they use the ordered 4x4 dither the fades use, rotated by the phase (threshold -1 - k,
   k = 2 x phase; XenosRecomp rotates the dither matrix by k): neighbouring pixels change
   differently, the clip box keeps the history, and over the 8 phases the coverage is the alpha -
@@ -1763,9 +1767,24 @@ Live files `script_cmd`, `teleport`, `time`, `weather`, `position`, `spawn_car`,
   phase-dependent detail average out on a still screen (the near rug fringe: 4.8 % -> 0.3 % of
   pixels flickering) without ghosting in motion (Laplacian while turning 1.6-1.8 vs 3.0-3.3 off,
   as with a fixed 0.9).
+  **The current frame without its jitter.** Where the history is rejected or weighs little -
+  anything that moves on its own (cars, characters: camera reprojection only), disocclusions -
+  the output used to be the jittered frame itself, which shakes by up to half a pixel through the
+  Halton pattern: the user's moving car. The pass rebuilds the current pixel at the unjittered
+  centre from the 3x3 around p + jitter (weights exp(-2.29 d^2), Karis), and blends it in by the
+  same "weak history" factor that lowers the history weight (one pixel of motion or a clipped
+  history = all filtered). With the history off (`taa_tune` blend 0) the image moved with the jitter
+  by up to ~0.2 px between phases (global estimate), now by ~0.03. Filtering everywhere softened
+  the still image (Laplacian 1.99 -> 1.72, 2.88 off), so where the history holds the raw sample is
+  blended (the phases average out there anyway).
   Shadow casters transform through `gShadowMatrix` and are untouched; the sun map is unjittered.
 - **Capture.** Every dense-matrix draw that writes the bound depth (and does not use the mirror
-  clip plane) records its matrix **before the jitter** and `PA_CL_VPORT_*` registers in `g_taaViews[depthSurface]`; a
+  clip plane) records its matrix **before the jitter** and `PA_CL_VPORT_*` registers in `g_taaViews[depthSurface]`. The
+  matrix is the camera's view-projection, gWorld^-1 * gWorldViewProj (gWorld is c0-c3, set with
+  it; the inverse is taken in double): gWorldViewProj alone carried the world matrix of whatever
+  the game drew last, so a moving car or character drawn last would have reprojected the whole
+  frame with its motion. Across a frame's depth-writing draws the result agrees to 2e-7 (relative,
+  `taa` = 2 log, apartment and `walk-out2`); a draw whose c0-c3 is not affine is not recorded. A
   depth resolve copies the record onto the resolve texture. The composite's slot 1 is that resolve,
   so at the composite the current and previous frame's matrices are one map lookup away. The maps
   rotate at the swap; a record miss (first frame, load, cut) or a frame gap resets the history.
@@ -1780,7 +1799,7 @@ Live files `script_cmd`, `teleport`, `time`, `weather`, `position`, `spawn_car`,
   itself and the history converges to the centred image). The motion of the nearest depth in the
   3x3 neighbourhood is used (foreground edges keep their own history). The history is sampled
   Catmull-Rom at the reprojected pixel index, clipped (YCoCg, Playdead style) into the current
-  3x3 variance box (mean +- 1.25 sigma within min/max), and blended at 0.9 with luminance weights
+  3x3 variance box (mean +- 1.25 sigma within min/max), and blended at 0.97-0.88 (above) with luminance weights
   (Karis), rejected above 64 px of velocity; on a reset the frame passes through and seeds the
   history. The D3D9 half-pixel offset the translated shaders apply to oPos is subtracted in NDC
   on the way in and re-applied in NDC on the way out. The result goes back into the composite
@@ -1808,9 +1827,11 @@ Live files `script_cmd`, `teleport`, `time`, `weather`, `position`, `spawn_car`,
   `[Graphics] TemporalAA` - rows 1 and 2 are the pure pair for a live A/B. Dev builds: the live
   file `taa` overrides, like `edge_aa`. A resolution scale change drops the history (size-keyed)
   and the view records (the depth resolves are recreated), so the next composite resets.
-- **Prototype limits.** Camera reprojection only: no per-object motion vectors, so a fast moving
-  car or ped ghosts briefly where the neighbourhood clamp cannot bound it (thin bright movers
-  smear a frame or two). The game's own motion blur composites (`/13` etc.) read
+- **Prototype limits.** Camera reprojection only: no per-object motion vectors, so on a moving car
+  or ped the history is mostly clipped and the output is close to the (unjittered, filtered)
+  current frame: stable, but no accumulation there and a little softer (Laplacian while turning
+  2.73 vs 3.25 off; 2.92 before the filtered current). Not checked while driving (no driving
+  replay yet). The game's own motion blur composites (`/13` etc.) read
   `motionBlurMatrix` and blur over the jittered frame; the accumulation softens that too.
 - **Measuring flicker headless.** Freeze the game clock (live file `time_scale` 0.001): the
   frames keep coming and the jitter keeps cycling, but Niko's idle animation and the camera sway
@@ -1822,6 +1843,12 @@ Live files `script_cmd`, `teleport`, `time`, `weather`, `position`, `spawn_car`,
   turned into the wall). Compare shots taken within ~10 s of the turn, and pin the jitter phase
   (`taa_phase`) to tell phase effects from time effects: shuffle the phase order and see whether a
   value follows the phase or the slot.
+- **Checked after the late-jitter fix** (2026-11-28, laptop, headless, 1x 720p, the user's replay
+  `carpet-and-picture` - a few steps, then the camera across the room to the door wall - clock
+  frozen, jitter cycling, 6 shots; std / share of pixels > 4 levels): portraits 2.86 / 24.1 % ->
+  0.06 / 0 % (0 off); rug border visibly steady (its box still holds Niko's idle animation: 0.53 /
+  3.4 %, was 0.76 / 4.9 %); TV 0 / 0 %. Pinned phases without any overlay bias: TV (both views),
+  portraits and rug border correct in all 8.
 - **Checked** (2026-11-28, laptop, headless, 1x 720p, the user's save in the Algonquin apartment;
   8 frontbuffer shots in a row, mean per-pixel change between consecutive shots):
   - History used on 99.7 % of the screen still and 99.4 % while turning at 0.5 rad/s (`taa` = 2;

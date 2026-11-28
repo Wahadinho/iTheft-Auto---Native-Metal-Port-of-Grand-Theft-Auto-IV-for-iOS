@@ -127,7 +127,8 @@ too.
 | `taa_phase` (0-7) | pin the temporal AA jitter to one Halton phase (absent or -1: cycle). The accumulation converges to that phase's raw frame, so phase-dependent artifacts can be shot one phase at a time |
 | `taa_nojitter` (patterns) | never jitter draws whose vs/ps names contain one of the comma separated patterns (which family's jitter causes an artifact) |
 | `taa_tune` (`<gamma> <blend>`) | temporal AA variance box half-width in sigmas (default 1.25) and the still-scene history weight (default 0.97; the pass lowers it to 0.88 with motion) |
-| `overlay_bias` (`<constant> <slope>`) | depth bias (host units: constant ulps, slope in pixels) for every draw that tests depth GEQUAL/GREATER without writing it, jittered or not, in place of temporal AA's own overlay bias |
+| `taa_jitter_scale` (float) | multiplies temporal AA's jitter (20: ~9 pixels), to see which draws move together; 1 or no file: normal |
+| `overlay_bias` (`<constant> <slope>`) | depth bias (host units: constant ulps, slope in pixels) for every draw that tests depth GEQUAL/GREATER without writing it, jittered or not (temporal AA no longer biases them itself) |
 | `shadow_filter` (0 or 1) | live override of `[Graphics] ShadowFiltering` (bilinear PCF of the sun shadow compares) |
 | `shadow_bias` (number) | depth bias of the filtered sun shadow compares (default 0; units of the stored shadow map value) |
 | `resolution_scale` (number) | switch the internal resolution scale (1, 1.5, 2, 3) at the next frame, as Pause > Game > PC settings does |

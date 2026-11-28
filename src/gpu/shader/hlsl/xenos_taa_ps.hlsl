@@ -36,7 +36,8 @@
 #define g_PrevXScale vk::RawBufferLoad<float4>(g_PushConstants.SharedConstants + 160)
 #define g_HalfPixel vk::RawBufferLoad<float4>(g_PushConstants.SharedConstants + 176)  // xy: current, zw: previous frame
 #define g_Params vk::RawBufferLoad<float4>(g_PushConstants.SharedConstants + 192)     // x: renderScale, y: historyBlend, z: velocityReject, w: flags
-#define g_Size vk::RawBufferLoad<int4>(g_PushConstants.SharedConstants + 208)          // xy: width/height
+#define g_Size vk::RawBufferLoad<int2>(g_PushConstants.SharedConstants + 208)          // width/height
+#define g_Jitter vk::RawBufferLoad<float2>(g_PushConstants.SharedConstants + 216)      // this frame's jitter, guest pixels
 #define g_Descriptors vk::RawBufferLoad<uint4>(g_PushConstants.SharedConstants + 224)   // x: current, y: depth, z: history
 
 #else
@@ -51,7 +52,8 @@ cbuffer SharedConstants : register(b2, space4)
     float4 g_PrevXScale : packoffset(c10);
     float4 g_HalfPixel : packoffset(c11);
     float4 g_Params : packoffset(c12);
-    int4 g_Size : packoffset(c13);
+    int2 g_Size : packoffset(c13);
+    float2 g_Jitter : packoffset(c13.z);
     uint4 g_Descriptors : packoffset(c14);
 };
 
@@ -158,11 +160,37 @@ PSOutput shaderMain(in float4 position : SV_Position)
 
     const int2 p = int2(position.xy);
     const int2 maxP = g_Size.xy - int2(1, 1);
-    const float4 cur = current.Load(int3(p, 0));
+    const float4 curRaw = current.Load(int3(p, 0));
+
+    // The current frame drew everything shifted by the jitter: pixel p shows the scene at p - j.
+    // Its unjittered value is rebuilt from the 3x3 around p + j, weighted by distance
+    // (exp(-2.29 d^2), the Blackman-Harris fit of Karis' TAA). Without this, wherever the history
+    // is rejected or weighs little - moving cars and characters (camera reprojection only),
+    // disocclusions - the output is the jittered frame itself and shakes by up to half a pixel
+    // through the Halton pattern. Where the history holds, the raw sample is blended instead:
+    // the phases average out there anyway, and the filter would soften the still image (mean
+    // Laplacian 1.99 -> 1.72 on the spawn view, 2.88 without TAA).
+    const float2 jitter = g_Jitter * g_Params.x;
+    float4 curSum = 0.0;
+    float curWeight = 0.0;
+    [unroll]
+    for (int jy = -1; jy <= 1; jy++)
+    {
+        [unroll]
+        for (int jx = -1; jx <= 1; jx++)
+        {
+            const float2 d = float2(jx, jy) - jitter;
+            const float w = exp(-2.29 * dot(d, d));
+            const int2 q = clamp(p + int2(jx, jy), int2(0, 0), g_Size.xy - int2(1, 1));
+            curSum += current.Load(int3(q, 0)) * w;
+            curWeight += w;
+        }
+    }
+    const float4 curFiltered = float4(max(curSum.rgb / curWeight, 0.0), curRaw.a);
 
     PSOutput output;
-    output.color = cur;
-    output.history = cur;
+    output.color = curFiltered;
+    output.history = curFiltered;
 
     const uint flags = uint(g_Params.w);
     bool used = false;
@@ -214,9 +242,9 @@ PSOutput shaderMain(in float4 position : SV_Position)
             const float3 sigma = sqrt(max(m2 / 9.0 - mean * mean, 0.0));
             const float3 boxLo = max(lo, mean - g_ClipGamma * sigma);
             const float3 boxHi = min(hi, mean + g_ClipGamma * sigma);
-            const float3 curY = RgbToYCoCg(cur.rgb);
+            const float3 curRawY = RgbToYCoCg(curRaw.rgb);
             const float3 histRaw = RgbToYCoCg(SampleHistory(history, prevPx, maxP));
-            const float3 clipLo = min(boxLo, curY), clipHi = max(boxHi, curY);
+            const float3 clipLo = min(boxLo, curRawY), clipHi = max(boxHi, curRawY);
             const float3 hist = ClipToBox(histRaw, clipLo, clipHi);
 
             // History weight: g_Params.y (0.97) where the scene holds still and the history fits
@@ -225,14 +253,16 @@ PSOutput shaderMain(in float4 position : SV_Position)
             // share; down to 0.88 with one pixel of motion or a clipped (disoccluded, changed)
             // history, so moving content does not ghost.
             const float clipped = saturate(length(hist - histRaw) / max(length(clipHi - clipLo) * 0.5, 1e-4));
-            const float blend = lerp(g_Params.y, min(g_Params.y, 0.88), saturate(max(velocity, clipped)));
+            const float weak = saturate(max(velocity, clipped));
+            const float blend = lerp(g_Params.y, min(g_Params.y, 0.88), weak);
+            const float3 curY = lerp(curRawY, RgbToYCoCg(curFiltered.rgb), weak);
 
             // Luminance-weighted blend (Karis): a single bright sample cannot dominate the
             // average, which is what makes thin highlights flicker through the jitter phases.
             const float wCur = (1.0 - blend) / (1.0 + max(curY.x, 0.0));
             const float wHist = blend / (1.0 + max(hist.x, 0.0));
             const float3 blended = (curY * wCur + hist * wHist) / (wCur + wHist);
-            output.color = float4(max(YCoCgToRgb(blended), 0.0), cur.a);
+            output.color = float4(max(YCoCgToRgb(blended), 0.0), curRaw.a);
             output.history = output.color;
             used = true;
         }
