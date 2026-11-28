@@ -1913,3 +1913,27 @@ Live files `script_cmd`, `teleport`, `time`, `weather`, `position`, `spawn_car`,
     texture detail (the portraits) close to off. Turning: no ghosting or smear visible.
   - The static loading art is pixel-stable with TAA on (the dense-matrix gate); the HUD is not
     tinted by the debug view (drawn after the composite).
+
+## Far roads stippled by the alpha-to-mask fade (2026-11-28)
+
+User report: far textures, usually roads, show a dotted pattern, and sometimes stay black until
+the camera is close. It shimmers with temporal AA and is still there with anti-aliasing off or
+set to Edges. Spot: on foot at `402.39 321.34 8.70`, heading 186.4, 14:50, extrasunny, looking
+at the street corner (`test/setups/road-corner.txt`).
+
+The fade is the same path as the building fade (issue #34). World shaders write
+`oC0.w = texture.a * vertex.a * globalScalars.x` (`gta_normal_spec` and the other `gta_*`
+G-buffer shaders; `globalScalars` is PS c39) and the draw sets `RB_COLORCONTROL` alpha-to-mask.
+While `c39.x < 1` the bridge asked the shader for the ordered 4x4 dither. On a building drawn
+over its low-detail model the holes read as a fade. On a road the same screen-space pattern is
+a grid of dots, and while the fade is low most pixels are discarded, so the surface is black
+until it fills in. Temporal AA rotates the matrix with the jitter phase, so the dots shimmer.
+The other G-buffer targets (`oC1.w`, `oC2.w`) are not that coverage — in `gta_normal_spec` they
+are the coverage times a predicate that compiles to 0 — so they cannot be blended or the normal
+and specular writes disappear.
+
+Fading alpha-to-mask draws now blend RT0 with `SrcAlpha` / `InvSrcAlpha` (the shader alpha is
+already the coverage, and the exponent bias is applied before the blend) and clip only alpha
+below 1/256. Normals and specular stay a replace. Opaque cut-outs (foliage, fences, curtains)
+keep the hard test at 0.5. `XENOS_A2M_THRESHOLD` is the hard test for every draw;
+`taa_a2m_dither` brings the dither back.

@@ -42,6 +42,7 @@ the setup.
 | Setup | What it does |
 |---|---|
 | `dukes-night-rain` | Dukes Expressway at 22:30 (frozen) in the rain, no wanted level |
+| `road-corner` | On foot at the street corner where far roads stipple (14:50, extrasunny, frozen) |
 
 ```
 SETUP=dukes-night-rain REPLAY=walk-out2 test/desktop/run-headless.sh 55 build/dukes.ppm

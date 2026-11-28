@@ -1,0 +1,8 @@
+# Street corner where far roads stipple under the alpha-to-mask fade.
+# On foot, 14:50, extrasunny. The heading faces the corner; the camera may still need a look.
+# SETUP=road-corner
+SET_MAX_WANTED_LEVEL 0
+weather extrasunny
+time 14 50 freeze
+teleport 402.39 321.34 8.70 186.4
+wait 5
