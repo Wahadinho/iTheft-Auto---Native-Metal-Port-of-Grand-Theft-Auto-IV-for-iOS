@@ -1713,7 +1713,7 @@ Live files `script_cmd`, `teleport`, `time`, `weather`, `position`, `spawn_car`,
     the near floor slab swung by up to ~40 pixels, distant buildings by a few, repeating every 8
     frames (the Halton period), mean frame-to-frame change 10-13/255 with nothing moving. The
     camera-only headless checks missed it because the street scene's meshes are small.
-  - Depth-writing, dense-matrix draws only. `gta_im` (the HUD, the phone, the loading spinner and
+  - Dense-matrix draws only. `gta_im` (the HUD, the phone, the loading spinner and
     art) **reuses the gWorldViewProj slot for a 2D blit**: c8-c10 are a diagonal pixel->NDC scale
     (c8 = (0.0015625, 0, 0, 0) for 1280 wide), c11 the offset (-1, 1, 0, 1) - and those draws
     z-write, so the depth gate alone does not exclude them. The row trick assumes a full matrix
@@ -1721,10 +1721,33 @@ Live files `script_cmd`, `teleport`, `time`, `weather`, `position`, `spawn_car`,
     and changes the quad's width by +-50 %. A real world-view-projection is dense (the world and
     view parts mix the axes), so draws with all six cross terms zero are left alone - and skipped
     for the reprojection capture too (a blit's "matrix" must not overwrite the scene's).
-  - 2D quads that do not z-write never enter (the composite accumulates only the scene; anything
-    else would vibrate through the Halton pattern forever).
+  - Only what the composite accumulates: draws into the scene's depth surface (the one the last
+    accumulated composite reprojected), before this frame's composite, while the composite is
+    being accumulated (it was last frame). Anything after the composite (3D markers, HUD) or in a
+    frame without one (menus, loading) would vibrate through the Halton pattern forever.
+  - Mirror cameras (user clip plane 0) and the paraboloid reflection map (`gta_*/8`: gWorld,
+    gWorldView and gViewInverse, no projection at all) draw into their own depth surfaces and
+    stay unjittered.
+  **Depth-writing or not (fixed 2026-11-28).** The first rule jittered only depth-writing draws;
+  overlays that test depth without writing it - decals (`gta_decal_dirt`), emissive screens and
+  lamps, glass, hair, sprites, light volumes - stayed put on top of jittered surfaces. A census of
+  the unjittered draws (debug views on, see docs/debugging.md) found them; now nothing on the
+  scene depth before the composite is left out.
+  **Overlay margin.** Overlays pass `GEQUAL` against their surface only by the game's own small
+  margin (`gta_emissive/2` adds 1e-5 to clip z). The jitter eats it at grazing angles: the TV in
+  the Algonquin apartment (`gta_emissive` over the `gta_spec/4` set) failed in 2 of the 8 phases
+  (the most negative x offsets, 7 and 3) and showed the lit, reflective set instead of its black
+  screen - the user's "TV flicker", 1 frame in 8. Found with the phase pinned (`taa_phase`) and
+  per-family unjittering (`taa_nojitter`): the failure follows the *set's* jitter only, not the
+  overlay's own, and no depth test of the draw list changes (identical traces at phases 0 and 7).
+  The exact mechanism stays open (the set is drawn into the 2x MSAA G-buffer twin, the overlay
+  into the 1x light pass; their depth sample positions may differ). Measured fix: jittered
+  overlays (no depth write, GEQUAL/GREATER) get a slope-scaled depth bias of 1 pixel towards the
+  camera (`overlay_bias` sweep at phase 7: constants up to 4096 ulps and 1/16 pixel of slope did
+  not help, 65536 ulps or 1 pixel did). Faces seen head-on have no slope and get no bias; nothing
+  unjittered is biased.
   Shadow casters transform through `gShadowMatrix` and are untouched; the sun map is unjittered.
-- **Capture.** Every jittered scene draw that writes the bound depth (and does not use the mirror
+- **Capture.** Every dense-matrix draw that writes the bound depth (and does not use the mirror
   clip plane) records its matrix **before the jitter** and `PA_CL_VPORT_*` registers in `g_taaViews[depthSurface]`; a
   depth resolve copies the record onto the resolve texture. The composite's slot 1 is that resolve,
   so at the composite the current and previous frame's matrices are one map lookup away. The maps
@@ -1772,6 +1795,11 @@ Live files `script_cmd`, `teleport`, `time`, `weather`, `position`, `spawn_car`,
   car or ped ghosts briefly where the neighbourhood clamp cannot bound it (thin bright movers
   smear a frame or two). The game's own motion blur composites (`/13` etc.) read
   `motionBlurMatrix` and blur over the jittered frame; the accumulation softens that too.
+- **Headless comparison pitfall.** After an `AUTOLOOK` turn the game camera re-centres on its own
+  some 15-20 s later, so a fixed screen box looks at something else in late shots (the "TV" box
+  turned into the wall). Compare shots taken within ~10 s of the turn, and pin the jitter phase
+  (`taa_phase`) to tell phase effects from time effects: shuffle the phase order and see whether a
+  value follows the phase or the slot.
 - **Checked** (2026-11-28, laptop, headless, 1x 720p, the user's save in the Algonquin apartment;
   8 frontbuffer shots in a row, mean per-pixel change between consecutive shots):
   - History used on 99.7 % of the screen still and 99.4 % while turning at 0.5 rad/s (`taa` = 2;

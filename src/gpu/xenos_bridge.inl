@@ -1389,17 +1389,25 @@ namespace XenosBridge
     // frame's matrices are known and the output can be accumulated (ProcTaa, xenos_taa_ps).
     static bool g_temporalAA = false;
     static uint32_t g_taaJitterIndex = 0;
+    static int32_t g_taaFixedPhase = -1; // dev: live file taa_phase (0-7) pins the Halton phase, -1 cycles
+    static std::vector<std::string> g_taaNoJitter; // dev: live file taa_nojitter, shader name patterns never jittered
+    static int32_t g_overlayBiasOverride = -1;   // dev: live file overlay_bias "<constant> <slope>" (see the draw)
+    static float g_overlaySlopeOverride = 0.0f;
     struct TaaView
     {
         float rows[4][4]; // gWorldViewProj before the jitter:clip = p.x*rows[0] + p.y*rows[1] + p.z*rows[2] + rows[3]
         float xScale, xOffset, yScale, yOffset, zScale, zOffset;
         const char* shader; // the vertex shader of the draw that recorded it (the stats log)
+        GuestSurface* surface; // the depth surface it was drawn into
     };
     static TaaView g_taaLastView, g_taaLastPrevView; // the last composite's pair (the stats log)
     static std::unordered_map<GuestSurface*, TaaView> g_taaViews;           // this frame, by depth surface
     static std::unordered_map<GuestTexture*, TaaView> g_taaViewByTexture;  // this frame, by depth resolve texture
     static std::unordered_map<GuestTexture*, TaaView> g_taaPrevViewByTexture; // the frame before
     static uint32_t g_taaLastFrame = ~0u; // frame index of the last accumulated composite (scene-cut reset)
+    // The depth surface of the scene the last accumulated composite reprojected (compared only, never
+    // dereferenced): the draws into it are the ones jittered.
+    static GuestSurface* g_taaSceneDepth = nullptr;
     static uint32_t g_taaDebugView = 0;   // live file taa = 2: tint where the history is used (green) or not (red); 3: motion
     // What happened at the composites, logged every 120 frames while temporal AA is on.
     struct TaaStats
@@ -1407,6 +1415,9 @@ namespace XenosBridge
         uint32_t accumulated, resetNoPrev, resetGap, noView, badInputs;
     };
     static TaaStats g_taaStats = {};
+    // Debug views on: depth-tested draws before the frame's composite that were not jittered, by
+    // vertex shader and reason (they z-fight with the jittered depth through the Halton pattern).
+    static std::map<std::string, uint32_t> g_taaUnjittered;
     // Render thread only (ProcTaa); size-keyed, dropped on a resolution scale change (ProcRescale).
     static GuestTexture* g_taaHistory[2] = {};
     static GuestTexture* g_taaCurrent = nullptr;
@@ -2889,6 +2900,7 @@ namespace XenosBridge
         // Pipeline and fixed function state.
         bool zEnable, zWriteEnable, stencilEnable, stencilTwoSided, alphaBlendEnable;
         RenderComparisonFunction zFunc, stencilFunc, stencilFuncCCW;
+        int32_t depthBias; float slopeScaledDepthBias; // host units; only temporal AA overlays set them
         RenderStencilOp stencilFail, stencilZFail, stencilPass, stencilFailCCW, stencilZFailCCW, stencilPassCCW;
         uint32_t stencilRef, stencilMask, stencilWriteMask;          // host front faces
         uint32_t stencilRefBack, stencilMaskBack, stencilWriteMaskBack; // host back faces
@@ -3165,6 +3177,16 @@ namespace XenosBridge
         SetDirtyValue(dirty, ps.cullMode, args.cullMode);
         SetDirtyValue(dirty, ps.frontFace, args.frontFace);
         SetDirtyValue(dirty, ps.depthClamp, args.depthClamp);
+        if (g_capabilities.dynamicDepthBias)
+        {
+            SetDirtyValue(g_dirtyStates.depthBias, g_depthBias, args.depthBias);
+            SetDirtyValue(g_dirtyStates.depthBias, g_slopeScaledDepthBias, args.slopeScaledDepthBias);
+        }
+        else
+        {
+            SetDirtyValue(dirty, ps.depthBias, args.depthBias);
+            SetDirtyValue(dirty, ps.slopeScaledDepthBias, args.slopeScaledDepthBias);
+        }
         SetDirtyValue(g_dirtyStates.sharedConstants, g_sharedConstants.clipPlaneEnabled, args.clipPlaneEnabled);
         if (args.clipPlaneEnabled)
             for (uint32_t i = 0; i < 4; i++)
@@ -6105,11 +6127,16 @@ namespace XenosBridge
         // lives at c8-c11 (block 2), and no other constant is ever placed there (checked in every
         // shader's constant table); clip = p.x*rows[0] + p.y*rows[1] + p.z*rows[2] + rows[3], and
         // shifting clip.x by j*w is rows[r][0] += j * rows[r][3] for every row.
-        // Two exclusions, found the hard way (the loading art and HUD warped through the Halton
+        // What is jittered: every 3D draw into the scene's depth surface (the one whose record fed
+        // the last accumulated composite) before this frame's composite, while the composite is
+        // being accumulated (it was last frame). Depth-writing or not: decals, emissive layers
+        // (screens, lamps), glass and hair sit on jittered surfaces and depth-test against them;
+        // left unjittered they were misplaced by up to half a pixel against their surface every
+        // frame (the census of the debug views found them). Nothing after the composite
+        // (3D markers, HUD) and nothing in frames without one (menus, loading) is jittered: it is
+        // never accumulated. Only depth-writing draws record their matrix.
+        // Exclusions, found the hard way (the loading art and HUD warped through the Halton
         // pattern when they were not):
-        // - Depth-writing draws only: the composite accumulates the jitter away for the scene, but
-        //   UI elements are never accumulated - 2D quads do not z-write. (Some do, see the next
-        //   point.)
         // - Dense matrices only: 2D blit shaders (gta_im: the HUD, the phone, the loading spinner
         //   and art) reuse the gWorldViewProj slot as a diagonal pixel->NDC scale in c8-c10 plus
         //   the offset in c11, e.g. c8=(0.0015625, 0, 0, 0), c11=(-1, 1, 0, 1). Such a quad is never
@@ -6118,10 +6145,17 @@ namespace XenosBridge
         //   is dense (the world and view parts mix the axes); anything with all cross terms zero
         //   is a blit.
         // Mirror draws (user clip plane 0) use their own camera.
+        bool taaJittered = false;
+        if (g_overlayBiasOverride >= 0 && !args.zWriteEnable && args.zEnable &&
+            (args.zFunc == RenderComparisonFunction::GREATER_EQUAL || args.zFunc == RenderComparisonFunction::GREATER))
+        {
+            args.depthBias = g_overlayBiasOverride;
+            args.slopeScaledDepthBias = g_overlaySlopeOverride;
+        }
         if (g_temporalAA && vs != nullptr && vs->shaderCacheEntry != nullptr &&
             (vs->shaderCacheEntry->specConstantsMask & SHADER_TRAIT_WORLD_VIEW_PROJ) != 0 &&
             xScale != 0.0f && yScale != 0.0f && zScale != 0.0f &&
-            !args.clipPlaneEnabled && args.zWriteEnable)
+            !args.clipPlaneEnabled && (args.zWriteEnable || args.zEnable))
         {
             if (GuestSurface* depthSurface = GetDepthSurface(); depthSurface != nullptr)
             {
@@ -6133,12 +6167,18 @@ namespace XenosBridge
                 const float crossTerms = std::fabs(view.rows[0][1]) + std::fabs(view.rows[0][2]) +
                     std::fabs(view.rows[1][0]) + std::fabs(view.rows[1][2]) +
                     std::fabs(view.rows[2][0]) + std::fabs(view.rows[2][1]);
-                if (crossTerms != 0.0f)
+                bool jitter = depthSurface == g_taaSceneDepth && g_taaLastFrame + 1 == g_frameIndex;
+                for (const auto& pattern : g_taaNoJitter)
+                    if (strstr(vs->shaderCacheEntry->filename, pattern.c_str()) != nullptr ||
+                        (ps != nullptr && ps->shaderCacheEntry != nullptr && strstr(ps->shaderCacheEntry->filename, pattern.c_str()) != nullptr))
+                        jitter = false;
+                if (crossTerms != 0.0f && jitter)
                 {
                     // +- 1 / 2 host texel, in guest pixels: the render pixels are scale times
                     // smaller than the guest's, so the jitter stays within one rendered pixel.
-                    const float jitterX = (RadicalInverse((g_taaJitterIndex & 7) + 1, 2) - 0.5f) / ResolutionScale();
-                    const float jitterY = (RadicalInverse((g_taaJitterIndex & 7) + 1, 3) - 0.5f) / ResolutionScale();
+                    const uint32_t phase = g_taaFixedPhase >= 0 ? uint32_t(g_taaFixedPhase) : (g_taaJitterIndex & 7);
+                    const float jitterX = (RadicalInverse(phase + 1, 2) - 0.5f) / ResolutionScale();
+                    const float jitterY = (RadicalInverse(phase + 1, 3) - 0.5f) / ResolutionScale();
                     // Guest pixels to NDC: one guest pixel is 1 / xScale (the viewport spans 2 * xScale).
                     const float ndcJitterX = jitterX / xScale;
                     const float ndcJitterY = jitterY / yScale;
@@ -6161,7 +6201,24 @@ namespace XenosBridge
                     // The block is staged here, not guest-dirty: apply its flag directly (the
                     // staging loop above ran already).
                     g_device->dirtyFlags[0] = g_device->dirtyFlags[0].get() | __builtin_bitreverse64(1ull << 2);
+                    taaJittered = true;
 
+                    // Overlays (depth test without depth write: emissive screens and lamps, decals,
+                    // hair, sprites) sit on the surface they decorate and pass GEQUAL against GTA
+                    // IV's reversed depth only by the game's own small margin (gta_emissive adds
+                    // 1e-5 to clip z). The jitter eats that margin at grazing angles: the TV screen
+                    // in the user's apartment (gta_emissive over the gta_spec set) lost the test in
+                    // 2 of the 8 phases and showed the lit set behind it - only while the set was
+                    // jittered, whatever the overlay's own jitter. A slope-scaled bias of one pixel
+                    // towards the camera restores the margin in every phase (measured: constant
+                    // biases up to 4096 ulps or 1/16 pixel of slope did not; 1 pixel did). Faces
+                    // seen head-on have no slope and get no bias.
+                    if (g_overlayBiasOverride < 0 && !args.zWriteEnable && (args.zFunc == RenderComparisonFunction::GREATER_EQUAL ||
+                        args.zFunc == RenderComparisonFunction::GREATER))
+                        args.slopeScaledDepthBias = 1.0f;
+                }
+                if (crossTerms != 0.0f && args.zWriteEnable)
+                {
                     // The composite's slot 1 resolves from this depth surface. The record keeps the
                     // unjittered matrix: reprojecting with it keeps the history on the unjittered
                     // grid, so the accumulation converges to the centred image instead of
@@ -6170,9 +6227,19 @@ namespace XenosBridge
                     view.yScale = yScale; view.yOffset = yOffset;
                     view.zScale = zScale; view.zOffset = zOffset;
                     view.shader = vs->shaderCacheEntry->filename;
+                    view.surface = depthSurface;
                     g_taaViews[depthSurface] = view;
                 }
             }
+        }
+
+        if (g_temporalAA && g_taaDebugView != 0 && !taaJittered && args.zEnable && g_taaLastFrame != g_frameIndex &&
+            vs != nullptr && vs->shaderCacheEntry != nullptr && GetDepthSurface() != nullptr)
+        {
+            const bool trait = (vs->shaderCacheEntry->specConstantsMask & SHADER_TRAIT_WORLD_VIEW_PROJ) != 0;
+            const char* reason = !trait ? "no-wvp" : args.clipPlaneEnabled ? "clip-plane" : !args.zWriteEnable ? "no-zwrite" : "sparse";
+            g_taaUnjittered[std::string(reason) + (GetDepthSurface() == g_taaSceneDepth ? " scene-depth " : " other-depth ") + vs->shaderCacheEntry->filename +
+                (ps != nullptr && ps->shaderCacheEntry != nullptr ? std::string(" / ") + ps->shaderCacheEntry->filename : std::string())]++;
         }
 
         const uint32_t windowOffset = Reg(PA_SC_WINDOW_OFFSET);
@@ -6368,6 +6435,7 @@ namespace XenosBridge
                     else
                         g_taaStats.accumulated++;
                     g_taaLastView = curIt->second;
+                    g_taaSceneDepth = curIt->second.surface;
                     g_taaLastPrevView = prevIt != g_taaPrevViewByTexture.end() ? prevIt->second : curIt->second;
                     TaaArgs taaArgs{ target, depth, curIt->second,
                         prevIt != g_taaPrevViewByTexture.end() ? prevIt->second : curIt->second,
@@ -6635,6 +6703,7 @@ namespace XenosBridge
         g_taaViewByTexture.clear();
         g_taaPrevViewByTexture.clear();
         g_taaLastFrame = ~0u;
+        g_taaSceneDepth = nullptr;
         {
             std::lock_guard lock(g_debugSurfacesMutex);
             g_debugSurfaces.clear();
@@ -6772,6 +6841,16 @@ void Video::XenosSwap()
                 st.accumulated, st.resetNoPrev, st.resetGap, st.noView, st.badInputs);
         XenosBridge::g_taaStats = {};
         if (XenosBridge::g_taaDebugView != 0)
+        {
+            std::vector<std::pair<uint32_t, std::string>> top;
+            for (const auto& [name, count] : XenosBridge::g_taaUnjittered)
+                top.emplace_back(count, name);
+            std::sort(top.rbegin(), top.rend());
+            for (size_t i = 0; i < top.size() && i < 25; i++)
+                LOGF_IMPL(Utility, "Xenos", "temporal AA: not jittered: {} draws {}", top[i].first, top[i].second);
+            XenosBridge::g_taaUnjittered.clear();
+        }
+        if (XenosBridge::g_taaDebugView != 0)
             for (const auto* v : { &XenosBridge::g_taaLastView, &XenosBridge::g_taaLastPrevView })
                 LOGF_IMPL(Utility, "Xenos", "temporal AA: {} view from {}: [{} {} {} {}] [{} {} {} {}] [{} {} {} {}] [{} {} {} {}] vp {} {} {} {} {} {}",
                     v == &XenosBridge::g_taaLastView ? "current" : "previous", v->shader != nullptr ? v->shader : "-",
@@ -6822,6 +6901,35 @@ void Video::XenosSwap()
                 {
                     temporal = v != 0;
                     XenosBridge::g_taaDebugView = v == 2 || v == 3 ? uint32_t(v) : 0;
+                }
+                fclose(f);
+            }
+            int32_t phase = -1;
+            if (FILE* f = fopen(Debug::Live("taa_phase").c_str(), "r"))
+            {
+                if (fscanf(f, "%d", &phase) != 1 || phase < 0 || phase > 7)
+                    phase = -1;
+                fclose(f);
+            }
+            XenosBridge::g_taaFixedPhase = phase;
+            XenosBridge::g_overlayBiasOverride = -1;
+            XenosBridge::g_taaNoJitter.clear();
+            if (FILE* f = fopen(Debug::Live("taa_nojitter").c_str(), "r"))
+            {
+                char line[512] = {};
+                if (fgets(line, sizeof(line), f) != nullptr)
+                    for (char* token = strtok(line, ", \n"); token != nullptr; token = strtok(nullptr, ", \n"))
+                        XenosBridge::g_taaNoJitter.emplace_back(token);
+                fclose(f);
+            }
+            if (FILE* f = fopen(Debug::Live("overlay_bias").c_str(), "r"))
+            {
+                int constant = 0;
+                float slope = 0.0f;
+                if (fscanf(f, "%d %f", &constant, &slope) == 2 && constant >= 0)
+                {
+                    XenosBridge::g_overlayBiasOverride = constant;
+                    XenosBridge::g_overlaySlopeOverride = slope;
                 }
                 fclose(f);
             }
