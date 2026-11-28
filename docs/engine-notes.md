@@ -1659,5 +1659,16 @@ Mission scripts drive the game through named commands, and the host can call the
   this one opened the pause menu. `dukes-night-rain` takes 5 s: 1.5-2 s for the teleport and
   load, then a 3 s wait.
 
-Live files `script_cmd`, `teleport`, `time`, `weather`, `position`, `setup` and switches `SETUP`,
-`LOCATIONS` in `docs/debugging.md`.
+- **Spawning.** `REQUEST_MODEL` / `HAS_MODEL_LOADED` (a few updates), then
+  `CREATE_CAR(model, x, y, z, &car, 1)` or `CREATE_CHAR(type, model, x, y, z, &ped, 1)`.
+  Model hashes are the same joaat as the command names (`GET_HASH_KEY "taxi"` = `Hash("taxi")`
+  = `0xC703DB5F`). Handles are pool index << 8 | generation byte; the vehicle pool is at
+  `*0x82EF5FE0`, and `DOES_VEHICLE_EXIST` compares the byte. `MARK_CAR_AS_NO_LONGER_NEEDED` and
+  `MARK_CHAR_AS_NO_LONGER_NEEDED` take a pointer to the handle. After them the game treats the
+  entity like traffic: 10 taxis all still existed 5 s later, and none 15 s after the player
+  teleported to another island. Cars created at the same point destroyed each other (fire), so
+  spawns queued together go side by side. They're created inside whatever script reaches `WAIT`
+  first. Releasing them at once means nothing depends on that script living on.
+
+Live files `script_cmd`, `teleport`, `time`, `weather`, `position`, `spawn_car`, `spawn_ped`,
+`setup` and switches `SETUP`, `LOCATIONS` in `docs/debugging.md`.

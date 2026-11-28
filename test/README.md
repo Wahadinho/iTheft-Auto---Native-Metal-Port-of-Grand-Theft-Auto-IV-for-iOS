@@ -35,8 +35,8 @@ Named places for the live file `teleport` are in `locations.txt` (`docs/debuggin
 ## Setups (`setups/`)
 
 `SETUP=<name>` (desktop and device scripts) runs `setups/<name>.txt` when gameplay starts, before
-the replay: teleport, time of day, weather and any script command, so a repro needs no save of
-its own (`docs/debugging.md`, switch `SETUP`). The replay and `CAPTURE_AT` count from the end of
+the replay: teleport, time of day, weather, cars and peds (`spawn_car`, `spawn_ped`) and any
+script command, so a repro needs no save of its own (`docs/debugging.md`, switch `SETUP`). The replay and `CAPTURE_AT` count from the end of
 the setup.
 
 | Setup | What it does |

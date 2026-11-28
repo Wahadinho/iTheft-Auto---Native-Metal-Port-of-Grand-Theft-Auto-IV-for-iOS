@@ -33,11 +33,15 @@
 //   weather    extrasunny, sunny, sunny_windy, cloudy, rain, drizzle, foggy, lightning, 0-7, or
 //              "release"; held until released
 //   position   (touch) writes position.txt: "<x> <y> <z> <heading>" and the time and weather
+//   spawn_car  "<model> [drive]", one per line: a car 6 m in front of the player (in it: drive)
+//   spawn_ped  "<model> [ped type]", one per line: a ped 2 m in front, facing the player
+//              (spawns queued together go side by side, 3.5 m / 1.5 m apart)
 //
 // Setup (see Sequence): SETUP=<file> runs the file at every gameplay start, and input replays and
 // CAPTURE_AT start when it is done (the pad reads idle meanwhile); the live file `setup` runs its
 // lines at once. Lines: the
 // shortcuts above (`teleport dukes_expressway`), script_cmd lines, `wait <seconds>`, # comments.
+// A wait, a teleport's ground search and queued spawns hold the next line.
 
 #include <stdafx.h>
 #include "gta4_script_commands.h"
@@ -48,6 +52,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <deque>
 #include <fstream>
 #include <mutex>
@@ -76,7 +81,7 @@ namespace
 
     struct Arg
     {
-        enum class Kind { Value, OutInt, OutFloat, String } kind = Kind::Value;
+        enum class Kind { Value, OutInt, OutFloat, String, Ref } kind = Kind::Value; // Ref: pointer to a slot holding value
         uint32_t value = 0;
         std::string text; // String: the text; Out*: the name to keep the value as (optional)
     };
@@ -128,8 +133,10 @@ namespace
         {
             const Arg& arg = args[i];
             uint32_t value = arg.value;
-            if (arg.kind == Arg::Kind::OutInt || arg.kind == Arg::Kind::OutFloat)
+            if (arg.kind == Arg::Kind::OutInt || arg.kind == Arg::Kind::OutFloat || arg.kind == Arg::Kind::Ref)
             {
+                if (arg.kind == Arg::Kind::Ref)
+                    Write32(host + kOuts + i * 4, arg.value);
                 value = guest + kOuts + uint32_t(i) * 4;
             }
             else if (arg.kind == Arg::Kind::String)
@@ -604,11 +611,129 @@ namespace
         return true;
     }
 
-    // Setup sequences: lines run in order, each a shortcut (teleport, time, weather, position), a
-    // script command line as in script_cmd, `wait <seconds>` or a # comment. A wait or a
-    // teleport's ground search holds the next line. SETUP=<file> runs its file at every gameplay
-    // start and holds the gameplay start time (input replays, CAPTURE_AT) at 0 until it is done,
-    // so a replay starts after the setup. The live file `setup` runs its lines at once.
+    // Values kept by script_cmd out parameters (&i:name) and by spawns ($car, $ped).
+    std::unordered_map<std::string, uint32_t> g_vars;
+
+    // Spawns (live files spawn_car, spawn_ped, one per line; setup lines): the model is requested
+    // and the car or ped created next to the player once it is loaded (up to 10 s), then handed
+    // to the game as no longer needed, as for traffic: it stays while in use or near the player
+    // and the game removes it later, so spawns don't pile up. The script that happens to be
+    // running owns it until then. Its handle is kept as $car / $ped for script_cmd.
+    struct Spawn
+    {
+        bool car = false;
+        bool drive = false;    // car: put the player in the driver's seat
+        uint32_t pedType = 4;  // ped: CREATE_CHAR type (4: civilian male)
+        uint32_t model = 0;
+        uint32_t slot = 0;     // place in a row of spawns: 0 ahead, then alternately right and left
+        std::string name;
+        bool requested = false;
+        std::chrono::steady_clock::time_point deadline;
+    };
+
+    std::deque<Spawn> g_spawns;
+    uint32_t g_spawnSlot = 0;
+    std::chrono::steady_clock::time_point g_lastSpawn;
+
+    Arg Ref(uint32_t value) { return { Arg::Kind::Ref, value }; }
+
+    // "<model> [drive]" (car) or "<model> [ped type]" (ped); the model by name or as a 0x hash.
+    void QueueSpawn(bool car, const std::string& text)
+    {
+        std::istringstream stream(text);
+        Spawn spawn;
+        spawn.car = car;
+        std::string option;
+        stream >> spawn.name >> option;
+        if (spawn.name.empty())
+        {
+            LOGF_IMPL(Utility, "Script", "spawn_{}: \"{}\": <model> {}", car ? "car" : "ped", text, car ? "[drive]" : "[ped type]");
+            return;
+        }
+        spawn.model = spawn.name.rfind("0x", 0) == 0 ? uint32_t(strtoul(spawn.name.c_str(), nullptr, 16)) : ScriptCommands::Hash(spawn.name);
+        if (car)
+            spawn.drive = option == "drive";
+        else if (!option.empty())
+            spawn.pedType = uint32_t(atoi(option.c_str()));
+        // Spawns queued together go side by side (stacked cars destroyed each other).
+        if (g_spawns.empty() && std::chrono::steady_clock::now() > g_lastSpawn + std::chrono::seconds(3))
+            g_spawnSlot = 0;
+        spawn.slot = g_spawnSlot++;
+        g_spawns.push_back(spawn);
+    }
+
+    void CreateSpawn(const Spawn& spawn)
+    {
+        uint32_t player;
+        Result offset, heading, created;
+        const float side = float((spawn.slot + 1) / 2) * (spawn.slot % 2 != 0 ? 1.0f : -1.0f) * (spawn.car ? 3.5f : 1.5f);
+        if (!PlayerPed(player)
+            || !Run("GET_OFFSET_FROM_CHAR_IN_WORLD_COORDS", { Int(player), Float(side), Float(spawn.car ? 6.0f : 2.0f), Float(0.0f), Out(), Out(), Out() }, offset)
+            || !Run("GET_CHAR_HEADING", { Int(player), Out() }, heading))
+            return;
+        const float x = AsFloat(offset.outs[4]), y = AsFloat(offset.outs[5]), z = AsFloat(offset.outs[6]);
+        const float facing = AsFloat(heading.outs[1]);
+        uint32_t handle = 0;
+        if (spawn.car)
+        {
+            if (!Run("CREATE_CAR", { Int(spawn.model), Float(x), Float(y), Float(z), Out(), Int(1) }, created))
+                return;
+            handle = created.outs[4];
+            Run("SET_CAR_HEADING", { Int(handle), Float(facing) });
+            Run("SET_CAR_ON_GROUND_PROPERLY", { Int(handle) });
+            if (spawn.drive && PlayerCar(player) == 0)
+                Run("WARP_CHAR_INTO_CAR", { Int(player), Int(handle) });
+            Run("MARK_CAR_AS_NO_LONGER_NEEDED", { Ref(handle) });
+        }
+        else
+        {
+            if (!Run("CREATE_CHAR", { Int(spawn.pedType), Int(spawn.model), Float(x), Float(y), Float(z), Out(), Int(1) }, created))
+                return;
+            handle = created.outs[5];
+            Run("SET_CHAR_HEADING", { Int(handle), Float(std::fmod(facing + 180.0f, 360.0f)) });
+            Run("MARK_CHAR_AS_NO_LONGER_NEEDED", { Ref(handle) });
+        }
+        g_vars[spawn.car ? "car" : "ped"] = handle;
+        g_lastSpawn = std::chrono::steady_clock::now();
+        LOGF_IMPL(Utility, "Script", "spawn_{}: {} at {:.2f} {:.2f} {:.2f}, handle 0x{:X} (${}){}", spawn.car ? "car" : "ped",
+            spawn.name, x, y, z, handle, spawn.car ? "car" : "ped", spawn.drive ? ", player driving" : "");
+    }
+
+    // Each live poll: the first queued spawn.
+    void StepSpawns()
+    {
+        if (g_spawns.empty())
+            return;
+        Spawn& spawn = g_spawns.front();
+        Result result;
+        if (!spawn.requested)
+        {
+            if (!Run("IS_MODEL_IN_CDIMAGE", { Int(spawn.model) }, result) || result.value == 0)
+            {
+                LOGF_IMPL(Utility, "Script", "spawn_{}: no model {}", spawn.car ? "car" : "ped", spawn.name);
+                g_spawns.pop_front();
+                return;
+            }
+            Run("REQUEST_MODEL", { Int(spawn.model) });
+            spawn.requested = true;
+            spawn.deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        }
+        if (Run("HAS_MODEL_LOADED", { Int(spawn.model) }, result) && result.value != 0)
+            CreateSpawn(spawn);
+        else if (std::chrono::steady_clock::now() < spawn.deadline)
+            return;
+        else
+            LOGF_IMPL(Utility, "Script", "spawn_{}: model {} not loaded after 10 s", spawn.car ? "car" : "ped", spawn.name);
+        Run("MARK_MODEL_AS_NO_LONGER_NEEDED", { Int(spawn.model) });
+        g_spawns.pop_front();
+    }
+
+    // Setup sequences: lines run in order, each a shortcut (teleport, time, weather, position,
+    // spawn_car, spawn_ped), a script command line as in script_cmd, `wait <seconds>` or a #
+    // comment. A wait, a teleport's ground search or a queued spawn holds the next line.
+    // SETUP=<file> runs its file at every gameplay start and holds the gameplay start time (input
+    // replays, CAPTURE_AT) at 0 until it is done, so a replay starts after the setup. The live
+    // file `setup` runs its lines at once.
     struct Sequence
     {
         bool active = false;
@@ -637,7 +762,7 @@ namespace
             return;
         while (true)
         {
-            if (g_search.active || std::chrono::steady_clock::now() < g_sequence.resume)
+            if (g_search.active || !g_spawns.empty() || std::chrono::steady_clock::now() < g_sequence.resume)
                 return;
             if (g_sequence.lines.empty())
                 break;
@@ -663,6 +788,8 @@ namespace
                 Weather(rest);
             else if (first == "position")
                 Position();
+            else if (first == "spawn_car" || first == "spawn_ped")
+                QueueSpawn(first == "spawn_car", rest);
             else
             {
                 std::string report;
@@ -712,7 +839,6 @@ namespace
     void PollLive()
     {
         static auto s_next = std::chrono::steady_clock::time_point{};
-        static std::unordered_map<std::string, uint32_t> s_vars;
         const auto now = std::chrono::steady_clock::now();
         if (now < s_next)
             return;
@@ -723,7 +849,7 @@ namespace
         {
             std::string report;
             for (const std::string& line : lines)
-                RunLine(line, s_vars, report);
+                RunLine(line, g_vars, report);
             std::ofstream(Debug::Live("script_cmd.out"), std::ios::trunc) << report;
         }
         const std::pair<const char*, void (*)(const std::string&)> shortcuts[] = {
@@ -742,7 +868,17 @@ namespace
             StartSequence(std::move(lines), false);
         StartSetup();
         SearchGround();
-        StepSequence(s_vars);
+        for (const char* name : { "spawn_car", "spawn_ped" })
+        {
+            lines.clear();
+            if (TakeLive(name, lines))
+            {
+                for (const std::string& line : lines)
+                    QueueSpawn(name == std::string_view("spawn_car"), line);
+            }
+        }
+        StepSpawns();
+        StepSequence(g_vars);
     }
 }
 
