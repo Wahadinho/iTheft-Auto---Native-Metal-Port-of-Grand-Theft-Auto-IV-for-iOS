@@ -1643,7 +1643,16 @@ namespace XenosBridge
                 if (texture != nullptr)
                     g_tempResources[g_frame].push_back(texture);
             g_taaHistoryIndex = 0;
-            g_taaFramebuffers.clear(); // keyed by the target texture, which changes with the scale
+            // Keyed by the target texture, which changes with the scale. Released with this frame's
+            // temporaries, after its fence, as ProcRescale does: the command list being recorded
+            // may still use them (destroying them here was undefined behaviour in the driver).
+            for (auto& [key, framebuffers] : g_taaFramebuffers)
+            {
+                g_tempFramebuffers[g_frame].push_back(std::move(framebuffers.copy));
+                for (auto& accumulate : framebuffers.accumulate)
+                    g_tempFramebuffers[g_frame].push_back(std::move(accumulate));
+            }
+            g_taaFramebuffers.clear();
             auto allocate = [&]()
             {
                 auto* texture = g_userHeap.AllocPhysical<GuestTexture>(ResourceType::Texture);

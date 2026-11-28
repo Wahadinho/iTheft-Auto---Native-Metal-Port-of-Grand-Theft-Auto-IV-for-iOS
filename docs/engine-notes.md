@@ -1851,6 +1851,14 @@ Live files `script_cmd`, `teleport`, `time`, `weather`, `position`, `spawn_car`,
   `[Graphics] TemporalAA` - rows 1 and 2 are the pure pair for a live A/B. Dev builds: the live
   file `taa` overrides, like `edge_aa`. A resolution scale change drops the history (size-keyed)
   and the view records (the depth resolves are recreated), so the next composite resets.
+- **Resolution scale change (2026-11-28).** The pass reallocates its textures when the composite
+  target's size changes, and used to destroy its framebuffers right there, while the command list
+  being recorded could still use them. The user's game crashed (SIGSEGV on the render thread, a
+  garbage render target pointer in a queued command) ~2 minutes after switching 1440p -> 2160p;
+  toggling `resolution_scale` 1 <-> 2 every 8 s headless crashed once inside RADV's draw call
+  after 28 switches. They now go to the frame's temporary framebuffers (released after its
+  fence), as `ProcRescale` does with its own; 30 switches and 2 x 14 with a frame check after each
+  ran clean (TAA off: 14 clean as well). Not proven to be the user's crash, which happened once.
 - **Prototype limits.** Camera reprojection only: no per-object motion vectors, so on a moving car
   or ped the history is mostly clipped and the output is close to the (unjittered, filtered)
   current frame: stable, but no accumulation there and a little softer (Laplacian while turning
