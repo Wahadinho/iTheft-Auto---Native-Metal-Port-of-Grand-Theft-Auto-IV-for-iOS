@@ -99,6 +99,7 @@
 #include "shader/hlsl/xenos_depth_to_color_ps.hlsl.spirv.h"
 #include "shader/hlsl/xenos_downsample_ps.hlsl.spirv.h"
 #include "shader/hlsl/xenos_edge_codes_ps.hlsl.spirv.h"
+#include "shader/hlsl/xenos_taa_ps.hlsl.spirv.h"
 #include "shader/hlsl/copy_vs.hlsl.spirv.h"
 #include "shader/hlsl/copy_color_ps.hlsl.spirv.h"
 #include "shader/hlsl/copy_depth_ps.hlsl.spirv.h"
@@ -1114,6 +1115,7 @@ enum class RenderCommandType
     XenosColorToDepth,
     XenosDepthToColor,
     XenosEdgeCodes,
+    XenosTaa,
     XenosRestoreDepth,
     XenosCopyRegion,
     XenosUploadBuffer,
@@ -1314,6 +1316,7 @@ namespace XenosBridge
     static void ProcColorToDepth(const RenderCommand& cmd);
     static void ProcDepthToColor(const RenderCommand& cmd);
     static void ProcEdgeCodes(const RenderCommand& cmd);
+    static void ProcTaa(const RenderCommand& cmd);
     static void ProcRestoreDepth(const RenderCommand& cmd);
     static void ProcCopyRegion(const RenderCommand& cmd);
     static void ProcUploadBuffer(const RenderCommand& cmd);
@@ -5340,15 +5343,27 @@ struct LocalRenderCommandQueue
     RenderCommand commands[20];
     uint32_t count = 0;
 
+    // A full queue goes to the render queue first (same thread, so the order holds). A draw of the
+    // Xenos bridge can need more than 20: the state flush alone is up to 19 (booleans, 16 samplers,
+    // vertex and pixel constants), then temporal AA's constant restore, the edge AA state, the
+    // draw and the TAA pass. The old assert is compiled out, so the excess was written past the
+    // array onto the stack and submitted as commands: garbage pointers crashing the render thread.
     RenderCommand& enqueue()
     {
-        assert(count < std::size(commands));
+        if (count == std::size(commands))
+        {
+            static std::atomic<uint32_t> s_full = 0;
+            if (s_full++ < 5)
+                LOGF_IMPL(Utility, "Video", "local render command queue full ({} commands): submitted early", count);
+            submit();
+        }
         return commands[count++];
     }
 
     void submit()
     {
         g_renderQueue.enqueue_bulk(commands, count);
+        count = 0;
     }
 };
 
@@ -6517,6 +6532,7 @@ static std::thread g_renderThread([]
                 case RenderCommandType::XenosColorToDepth:                 XenosBridge::ProcColorToDepth(cmd); XenosBridge::PassBarrier(8); break;
                 case RenderCommandType::XenosDepthToColor:                 XenosBridge::ProcDepthToColor(cmd); XenosBridge::PassBarrier(16); break;
                 case RenderCommandType::XenosEdgeCodes:                    XenosBridge::ProcEdgeCodes(cmd); break;
+                case RenderCommandType::XenosTaa:                         XenosBridge::ProcTaa(cmd); break;
                 case RenderCommandType::XenosRestoreDepth:                 XenosBridge::ProcRestoreDepth(cmd); XenosBridge::PassBarrier(32); break;
                 case RenderCommandType::XenosCopyRegion:                   XenosBridge::ProcCopyRegion(cmd); XenosBridge::PassBarrier(64); break;
                 case RenderCommandType::XenosUploadBuffer:                 XenosBridge::ProcUploadBuffer(cmd); break;

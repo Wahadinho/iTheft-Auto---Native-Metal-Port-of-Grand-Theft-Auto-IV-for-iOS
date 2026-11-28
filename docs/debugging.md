@@ -123,6 +123,15 @@ too.
 | `capture` (touch) | dump the next frame's PM4 command stream to `frame.bin` |
 | `exposure_scale` (number) | live exposure override |
 | `edge_aa` (0 or 1) | live override of `[Graphics] EdgeAntiAliasing`, for A/B screenshots of the same frame |
+| `taa` (0-3) | live override of `[Graphics] TemporalAA` (issue #47): the composite is accumulated with a jittered camera projection; the next frame after a change rebuilds the history. 2: TAA with a tint, green where the history was used, red where it was rejected (all red = the reprojection is broken); 3: the reprojection offset as colour (red/green = x/y, 0.5 = none, 0/1 = -4/+4 pixels; blue = lands on screen). With 2 or 3 the log also prints, every 120 frames, the composites accumulated / reset / missed, the last pair of matrices, and the depth-tested draws before the composite that were not jittered (by shader, reason and whether they hit the scene depth); without them only a frame that was not accumulated is logged |
+| `taa_phase` (0-7) | pin the temporal AA jitter to one Halton phase (absent or -1: cycle). The accumulation converges to that phase's raw frame, so phase-dependent artifacts can be shot one phase at a time |
+| `taa_nojitter` (patterns) | never jitter draws whose vs/ps names contain one of the comma separated patterns (which family's jitter causes an artifact) |
+| `taa_tune` (`<gamma> <blend>`) | temporal AA variance box half-width in sigmas (default 1.25) and the still-scene history weight (default 0.97; the pass lowers it to 0.88 with motion) |
+| `taa_jitter_scale` (float) | multiplies temporal AA's jitter (20: ~9 pixels), to see which draws move together; 1 or no file: normal |
+| `taa_dynamic` (`<weight>`) | temporal AA's history weight cap on pedestrians and vehicles (the game's G-buffer stencil flags, and where they were last frame); default 0.5, 0 = no history there, negative = off |
+| `taa_union` (`<frames>`) | temporal AA's clip box also spans the previous 0-3 frames' snapshots while the camera is still (sub-pixel detail that some jitter phases miss); default 3, 0 is the plain clip |
+| `taa_a2m_dither` (exists) | temporal AA dithers opaque alpha-to-mask draws too, not only fading ones (the old behaviour: see-through sheer curtains, shimmer), A/B |
+| `overlay_bias` (`<constant> <slope>`) | depth bias (host units: constant ulps, slope in pixels) for every draw that tests depth GEQUAL/GREATER without writing it, jittered or not (temporal AA no longer biases them itself) |
 | `shadow_filter` (0 or 1) | live override of `[Graphics] ShadowFiltering` (bilinear PCF of the sun shadow compares) |
 | `shadow_bias` (number) | depth bias of the filtered sun shadow compares (default 0; units of the stored shadow map value) |
 | `resolution_scale` (number) | switch the internal resolution scale (1, 1.5, 2, 3) at the next frame, as Pause > Game > PC settings does |

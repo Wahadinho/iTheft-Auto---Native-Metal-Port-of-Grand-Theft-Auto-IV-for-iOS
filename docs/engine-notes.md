@@ -620,6 +620,12 @@ Captures from the laptop (all glitches reproduce there; Turnip set aside).
     (the 37 KB uncompressed XML).
   - The table of contents is re-encrypted (AES-256-ECB x16), and the reported file size includes
     the appended data. Appending all five .gxt files (+15 MB) made the game fail at startup.
+  - One .gxt at a time relocates fine (2026-11-28, the AA row's texts): the menu keys had eaten
+    every language's padding budget and `text/spanish.gxt` no longer fit its slot (needed 2877582,
+    slot held 2877440 - already 76 bytes over before the AA row), which used to drop **all** menu
+    texts for that language. The overlay now relocates a .gxt that does not fit (+2.8 MB, startup
+    unaffected, measured headless) instead of skipping it, and logs the slot numbers; a relocation
+    warning means the next rows' texts are what pushed it out, not a failure.
 - **Why a menu jump and not a quit action.**
   - The action table (`0x820A8B28`, {name, value} pairs) has `MENUOPT_QUIT` = 20, but the
     console build ignores it.
@@ -1672,3 +1678,238 @@ Mission scripts drive the game through named commands, and the host can call the
 
 Live files `script_cmd`, `teleport`, `time`, `weather`, `position`, `spawn_car`, `spawn_ped`,
 `setup` and switches `SETUP`, `LOCATIONS` in `docs/debugging.md`.
+
+## Temporal anti-aliasing on the composite (2026-11-28, issue #47)
+
+- **What the console had.** The G-buffer is drawn with 2x MSAA and `PS_AAMergeFragments` feeds the
+  composite's edge blend (see "Edge anti-aliasing"); sub-pixel geometry, specular and alpha-tested
+  shimmer while moving were never addressed on the console, and the notes there already concluded
+  "need temporal AA".
+- **The camera projection is a named constant.** The `.xsh` containers carry the game's own D3DX
+  constant tables; XenosRecomp turns them into the translated shaders' constant names
+  (`gViewInverse(1)` etc.). A scan of all 1370 `.xsh` (`ctab-scan.py` in the session notes) shows
+  `gWorldViewProj` at float4 registers c8-c11 in 467 vertex shaders, and **no other constant is
+  ever placed at c8-c11** in any shader (the families without it are exactly the non-camera passes:
+  postfx, shadow maps, water). Other named finds: `gWorldView` at c4, `gShadowMatrix` c60-c63,
+  `WorldViewProjInverse` (c67/c68, rain emitters), `motionBlurMatrix` at c213 in the motion blur
+  composites `rage_postfx/13/15/17/19`, `gDepthViewProjMtx` c222. The rows are the row-vector
+  convention: clip = p.x*c8 + p.y*c9 + p.z*c10 + c11 (the scene draw clip-bounds debug log uses the
+  same formula).
+- **Jitter.** XenosRecomp tags the shaders that have `gWorldViewProj` with the trait bit
+  `SHADER_TRAIT_WORLD_VIEW_PROJ` (recorded in the cache entry's spec constant mask like
+  HAS_KILL / WRITES_DEPTH, never set as a spec constant). At each draw of such a shader the bridge
+  re-stages block 2 from the guest registers and adds the frame's Halton(2,3) offset to clip.xy
+  as a multiple of clip.w: in the row-vector convention that is rows[r][0] += ndcJitterX *
+  rows[r][3] and rows[r][1] += ndcJitterY * rows[r][3] for all four rows (one guest pixel is
+  1/xScale in NDC), amplitude +-1/2 host texel, i.e. 1/(2*scale) guest pixels, so the jitter stays within one
+  rendered pixel at every scale. **Two exclusions, both found the hard way** (the first build
+  jittered every draw with the constant, and the loading art, menus and HUD danced wildly - the
+  user's report, then measured: consecutive frames of the static loading art differ by 42/255 per
+  pixel with TAA on, 2.6 with it off):
+  - **The transposed formula (fixed 2026-11-28).** The first builds added j * rows[3] to rows[0]
+    (the column-vector formula). In the row-vector convention that adds p.x * j * (translation
+    row) to the clip position: an error sized by the mesh's object-space coordinates, not a
+    sub-pixel shift. The user's 720p clip of the rooftop terrace (still camera) showed it plainly:
+    the near floor slab swung by up to ~40 pixels, distant buildings by a few, repeating every 8
+    frames (the Halton period), mean frame-to-frame change 10-13/255 with nothing moving. The
+    camera-only headless checks missed it because the street scene's meshes are small.
+  - Dense-matrix draws only. `gta_im` (the HUD, the phone, the loading spinner and
+    art) **reuses the gWorldViewProj slot for a 2D blit**: c8-c10 are a diagonal pixel->NDC scale
+    (c8 = (0.0015625, 0, 0, 0) for 1280 wide), c11 the offset (-1, 1, 0, 1) - and those draws
+    z-write, so the depth gate alone does not exclude them. The row trick assumes a full matrix
+    (the shift is j * w with w from row 3); on the diagonal layout it lands in the scale entries
+    and changes the quad's width by +-50 %. A real world-view-projection is dense (the world and
+    view parts mix the axes), so draws with all six cross terms zero are left alone - and skipped
+    for the reprojection capture too (a blit's "matrix" must not overwrite the scene's).
+  - Only what the composite accumulates: draws into the scene's depth surface (the one the last
+    accumulated composite reprojected), before this frame's composite, while the composite is
+    being accumulated (it was last frame). Anything after the composite (3D markers, HUD) or in a
+    frame without one (menus, loading) would vibrate through the Halton pattern forever.
+  - Mirror cameras (user clip plane 0) and the paraboloid reflection map (`gta_*/8`: gWorld,
+    gWorldView and gViewInverse, no projection at all) draw into their own depth surfaces and
+    stay unjittered.
+  **Depth-writing or not (fixed 2026-11-28).** The first rule jittered only depth-writing draws;
+  overlays that test depth without writing it - decals (`gta_decal_dirt`), emissive screens and
+  lamps, glass, hair, sprites, light volumes - stayed put on top of jittered surfaces. A census of
+  the unjittered draws (debug views on, see docs/debugging.md) found them; now nothing on the
+  scene depth before the composite is left out.
+  **The jitter reached each draw one draw late (fixed 2026-11-28).** The bridge flushes the
+  device constants (`FlushRenderStateForMainThread`) before the draw's state is worked out, and the
+  jitter was written into block 2 after that flush: it went out with the *next* draw, and only if
+  the game did not rewrite c8-c11 in between. So the first draw after every matrix change was
+  unjittered and the following draws with the same matrix were jittered. Surfaces and their
+  overlays landed on different sides of that split and lost or won their depth tests through the
+  Halton pattern: the TV in the Algonquin apartment (`gta_emissive` over the `gta_spec/4` set)
+  showed its lit, reflective glass instead of the black screen in phases 3 and 7; seen from across
+  the room, a dirt decal on the wall behind the two portraits (`gta_decal_dirt`) covered them in
+  phases 2 and 6, half of one in phase 4 (the user's "pictures flicker"); the rug border thinned
+  in phases 2 and 5. The draws are jittered on the same frame now: a second flush after the
+  jitter uploads block 2 with its own draw, and a following draw that must not be jittered gets
+  the guest's c8-c11 back. A dev knob found it: `taa_jitter_scale` 20 turns the half-pixel jitter
+  into ~9 pixels, and the TV screen still failed where surface and overlay should have moved
+  together. **The overlay depth bias it led to is gone.** Before the cause was known, overlays (no
+  depth write, GEQUAL/GREATER) got a slope-scaled bias of 1/2 pixel while jittered, measured as a
+  window between the TV (needs more than 1/4) and the portraits (break at 1). Across the room even
+  1/2 pushed the dirt decal over the portraits; with the fix every phase is correct with no bias
+  at all (TV, portraits, rug; `overlay_bias` stays as a dev knob).
+  **Alpha-to-mask (2026-11-28).** Opaque alpha-to-mask draws (`RB_COLORCONTROL` bit 4: the
+  apartment rug's fringe, foliage, fences, sheer curtains) keep the hard alpha test at 0.5 under
+  TAA, as without it; only fading draws use the ordered 4x4 dither, rotated by the phase
+  (threshold -1 - k, k = 2 x phase; XenosRecomp rotates the dither matrix by k), so over the 8
+  phases a fade accumulates to its coverage. The first prototype dithered the opaque ones too,
+  for a rug edge that flickered on 27.5 % of its pixels - but that was the late jitter above, not
+  the test. The dither made the South Bohan apartment's curtains see-through (the window frame
+  behind them showed) and the 8-phase cycle never averaged out at weight 0.97: with the clock
+  frozen the curtains kept 5.5 % of their pixels changing by more than 2 levels (0.50 std), 0 %
+  with edge AA only. With the hard test: 0.08 % (0.11 std), the curtains opaque as with edge AA,
+  and the rug border of the user's replay 0.02 % (0.07 std). Live file `taa_a2m_dither` brings the
+  old dither back for A/B.
+  **History weight.** 0.97 where the reprojection moves less than a pixel and the history fits the
+  box, down to 0.88 with one pixel of motion or a clipped history: the dither and other
+  phase-dependent detail average out on a still screen without ghosting in motion (Laplacian while turning 1.6-1.8 vs 3.0-3.3 off,
+  as with a fixed 0.9).
+  **The current frame without its jitter.** Where the history is rejected or weighs little -
+  anything that moves on its own (cars, characters: camera reprojection only), disocclusions -
+  the output used to be the jittered frame itself, which shakes by up to half a pixel through the
+  Halton pattern: the user's moving car. The pass rebuilds the current pixel at the unjittered
+  centre from the 3x3 around p + jitter (weights exp(-2.29 d^2), Karis), and blends it in by the
+  same "weak history" factor that lowers the history weight (one pixel of motion or a clipped
+  history = all filtered). With the history off (`taa_tune` blend 0) the image moved with the jitter
+  by up to ~0.2 px between phases (global estimate), now by ~0.03. Filtering everywhere softened
+  the still image (Laplacian 1.99 -> 1.72, 2.88 off), so where the history holds the raw sample is
+  blended (the phases average out there anyway).
+  Shadow casters transform through `gShadowMatrix` and are untouched; the sun map is unjittered.
+  **Sub-pixel detail against the sky (2026-11-28).** Fire escapes, beams and railings thinner than
+  a pixel shimmered with TAA while the camera stood still (the user's alley at 2x on the HTPC; a
+  beam under the water tower at the end of `balcony-box`, 1x): in some jitter phases no sample of
+  the 3x3 hits the line, so the box holds only the background and the clip pulls the accumulated
+  average down to it, and the next phases pull it back up. The output followed the phase cycle:
+  the beam's raw value cycles 35-57 over the 8 phases (mean ~47), the output jumped between 36 and
+  51. Pinning the phase stops it; no history resets were involved (`taa` = 2 counters). Neither a
+  wider variance box (`taa_tune` gamma 3), a slower blend (0.985), more of the unjittered current
+  nor not counting a clip as "weak" helped much: nothing in such a frame shows the line.
+  First fix (5d3862d): the history's alpha learned a slow average (~128 frames) of how far the
+  pixel gets clipped, and the box was widened by twice that. It held the stairs, but the user saw
+  characters smear: a swaying arm or a gesturing NPC gets clipped again and again just like the
+  jitter cycle, so their edges learned a widening too, and a later movement left a trail fading at
+  the still-scene rate (~40 frames). Modelled offline (the shader's maths on the 8 pinned-phase
+  frames; an "arm" swaying +-10 px for 5 s over the water tower, then walking off): 7.5 % of the
+  area over 8 levels one frame after it left (0.3 % with the plain clip). Learning that grows
+  slowly and shrinks fast does not help (0.3 % flicker came with 8.4 % trail): the sway clips as
+  often as the jitter. Now: with the camera still, the box is the union of this frame's and the
+  3x3 of the previous three frames' snapshots (the pass keeps a ring of four copies of the
+  composite). A line this phase misses was hit by one of the last three, so its average stays; a
+  character's old colours stay allowed for three frames at most. Model: flicker 0.03 % of pixels
+  over 2 levels (11 % plain), trail 0.7 %. Luma alone is not enough (1.4 % flicker: the chroma
+  clip still fires). In the game (rooftop, clock frozen, pixels > 2 levels): beam 4.67 % -> 0.00 %
+  (0.00 % TAA off), water tower 0.77 % -> 0.01 %; a van driving past a still camera leaves no
+  trail. Moving, the snapshots no longer line up and the plain clip applies. Cost: up to 27 extra
+  loads per pixel while still. Live file `taa_union` `<frames>` (0-3; 0: the plain clip).
+- **Capture.** Every dense-matrix draw that writes the bound depth (and does not use the mirror
+  clip plane) records its matrix **before the jitter** and `PA_CL_VPORT_*` registers in `g_taaViews[depthSurface]`. The
+  matrix is the camera's view-projection, gWorld^-1 * gWorldViewProj (gWorld is c0-c3, set with
+  it; the inverse is taken in double): gWorldViewProj alone carried the world matrix of whatever
+  the game drew last, so a moving car or character drawn last would have reprojected the whole
+  frame with its motion. Across a frame's depth-writing draws the result agrees to 2e-7 (relative,
+  `taa` = 2 log, apartment and `walk-out2`); a draw whose c0-c3 is not affine is not recorded. A
+  depth resolve copies the record onto the resolve texture. The composite's slot 1 is that resolve,
+  so at the composite the current and previous frame's matrices are one map lookup away. The maps
+  rotate at the swap; a record miss (first frame, load, cut) or a frame gap resets the history.
+- **The pass.** After the final composite (`rage_postfx/12-19`, `/22`) the bridge enqueues
+  `ProcTaa`: a copy of the composite target (a bound target cannot be sampled; the snapshot uses
+  the plain `copy_color_ps`), then `xenos_taa_ps` into [target, history], both in the target's
+  format - **the composite target is R16G16B16A16_FLOAT on the host**, not R8G8B8A8. The
+  composite's clip position is reconstructed from depth (`z/w = (d - zOffset)/zScale`; GTA IV's
+  depth is reversed and the projection infinite: the z column of gWorldViewProj is (0, 0, 0,
+  near), so d = near / view depth), unprojected with the inverse of this frame's matrix,
+  reprojected with the previous frame's (both unjittered, so a still camera maps every pixel onto
+  itself and the history converges to the centred image). The motion of the nearest depth in the
+  3x3 neighbourhood is used (foreground edges keep their own history). The history is sampled
+  Catmull-Rom at the reprojected pixel index, clipped (YCoCg, Playdead style) into the current
+  3x3 variance box (mean +- 1.25 sigma within min/max), and blended at 0.97-0.88 (above) with luminance weights
+  (Karis), rejected above 64 px of velocity; on a reset the frame passes through and seeds the
+  history. The D3D9 half-pixel offset the translated shaders apply to oPos is subtracted in NDC
+  on the way in and re-applied in NDC on the way out. The result goes back into the composite
+  target, so the resolve and present are unchanged; what the game draws after the composite (HUD)
+  stays unaccumulated. Cost: one copy + one fullscreen pass with 9 colour and 9 depth loads and a
+  16-tap history.
+- **Four bugs that kept it from ever working (fixed 2026-11-28; the user's clips found them).**
+  Until then "TAA" was the jitter alone, which is exactly what the user saw: many flickering
+  elements (a ceiling-line light strip showing as bright dashes in 2 of every 8 frames) and no
+  smoother edges.
+  1. The composite gate accepted only an R8G8B8A8 target; every composite was skipped ("bad
+     inputs" in the health log - 120 of 120 frames).
+  2. The snapshot "copy" pipeline was built with the TAA shader instead of a copy shader.
+  3. `ApplyRows` ignored p.w: the unprojected point is homogeneous (w = 0.156 at a sample pixel),
+     so clip.w came out around -1275 instead of 1 and every pixel was rejected (all red in the
+     `taa` = 2 view).
+  4. The history was read at the pixel index - 0.5 (between texels) and the half-pixel offset was
+     re-applied in guest pixels instead of NDC: half a pixel of drift and a blur per frame (the
+     image lost half its Laplacian energy, the portraits on the wall went soft).
+  The earlier pixel statistics (pairs of shots, Laplacian energy) all measured the jitter on its
+  own and are void; the debug views (`taa` = 2/3, docs/debugging.md) and the health log exist so
+  this cannot pass unnoticed again.
+- **Settings.** Pause > Game > Graphics has an "Anti-aliasing" row (Off / Game edges / TAA /
+  TAA + edges; default Game edges, today's behaviour) driving `[Graphics] EdgeAntiAliasing` and
+  `[Graphics] TemporalAA` - rows 1 and 2 are the pure pair for a live A/B. Dev builds: the live
+  file `taa` overrides, like `edge_aa`. A resolution scale change drops the history (size-keyed)
+  and the view records (the depth resolves are recreated), so the next composite resets.
+- **Characters and vehicles (2026-11-28).** Niko's idle animation at the spawn point smeared: his
+  arm and jacket left translucent copies that faded over a few frames, with the union on or off
+  (headless bursts at the spawn view; TAA off is clean). The pass reprojects with the camera only,
+  so a character's history is last frame's pose, and clipped into the 3x3 box it survives
+  wherever the old and new colours are alike, fading at the still-scene weight. The game marks
+  them itself: the G-buffer pass writes material flags into stencil (frame dump of the depth
+  resolve's depth-as-color copy, `<address+1>`): bit 0 pedestrian, bit 1 vehicle, bit 7 the player
+  (outside: world 0, taxi 2, its driver 1, Niko 129; the apartment: 8, Niko 137), and its own
+  motion blur (`rage_postfx/13`, PLAYER_MASK) reads them. The pass gets a stencil-aspect view of
+  its depth input; where the 3x3 holds a pedestrian or vehicle pixel now, or did last frame (the
+  history's alpha, for the background a character just left), the union is off, the current
+  frame is the unjittered reconstruction, and the history weight is capped at 0.5 (live file
+  `taa_dynamic`, `< 0` off). Frozen-clock check: with the cap at 0 only Niko's figure changes.
+- **Crashes on the render thread (2026-11-28).** Three SIGSEGVs in the user's game (two at 2160p,
+  one at 1440p, 10-40 minutes apart): a queued command (`SetRenderTarget`, `UnlockTextureRect`)
+  or an entry of the frame's temporary resources held garbage (float-like bytes) instead of a
+  pointer. Cause: `LocalRenderCommandQueue` (video.cpp) holds 20 commands, checked only by an
+  assert that the builds compile out. One bridge draw can queue more: the state flush alone is up
+  to 19 (booleans, 16 samplers, vertex and pixel constants), then TAA's restore of c8-c11, the
+  edge AA state, the draw and the TAA pass. The excess went past the array onto the stack and
+  was submitted as commands. Already possible before TAA (19 + edge AA + draw = 21) but rare;
+  TAA's extra commands made it frequent. Headless, a minute outdoors filled the queue several
+  times (log line `local render command queue full`, first 5). A full queue now goes to the
+  render queue first. Also fixed on the way: on a size change the TAA pass destroyed its
+  framebuffers while the command list being recorded could still use them; they now go to the
+  frame's temporary framebuffers, as `ProcRescale` does with its own.
+- **Prototype limits.** Camera reprojection only: no per-object motion vectors, so on a moving car
+  or ped the history is mostly clipped and the output is close to the (unjittered, filtered)
+  current frame: stable, but no accumulation there and a little softer (Laplacian while turning
+  2.73 vs 3.25 off; 2.92 before the filtered current). Not checked while driving (no driving
+  replay yet). The game's own motion blur composites (`/13` etc.) read
+  `motionBlurMatrix` and blur over the jittered frame; the accumulation softens that too.
+- **Measuring flicker headless.** Freeze the game clock (live file `time_scale` 0.001): the
+  frames keep coming and the jitter keeps cycling, but Niko's idle animation and the camera sway
+  stop, so the spread of a few shots is the flicker alone (without it the sway inflated every
+  edge). `AUTOLOOK` turns land on slightly different angles from run to run, so a borderline
+  artifact can be present in one run and not the next: compare settings within one run.
+- **Headless comparison pitfall.** After an `AUTOLOOK` turn the game camera re-centres on its own
+  some 15-20 s later, so a fixed screen box looks at something else in late shots (the "TV" box
+  turned into the wall). Compare shots taken within ~10 s of the turn, and pin the jitter phase
+  (`taa_phase`) to tell phase effects from time effects: shuffle the phase order and see whether a
+  value follows the phase or the slot.
+- **Checked after the late-jitter fix** (2026-11-28, laptop, headless, 1x 720p, the user's replay
+  `carpet-and-picture` - a few steps, then the camera across the room to the door wall - clock
+  frozen, jitter cycling, 6 shots; std / share of pixels > 4 levels): portraits 2.86 / 24.1 % ->
+  0.06 / 0 % (0 off); rug border visibly steady (its box still holds Niko's idle animation: 0.53 /
+  3.4 %, was 0.76 / 4.9 %); TV 0 / 0 %. Pinned phases without any overlay bias: TV (both views),
+  portraits and rug border correct in all 8.
+- **Checked** (2026-11-28, laptop, headless, 1x 720p, the user's save in the Algonquin apartment;
+  8 frontbuffer shots in a row, mean per-pixel change between consecutive shots):
+  - History used on 99.7 % of the screen still and 99.4 % while turning at 0.5 rad/s (`taa` = 2;
+    the rest is the HUD); reprojection offset 0 within the debug view's precision still.
+  - Still camera, scene: TAA on changes 0.1-0.4/255 between shots, what remains is Niko's idle
+    animation; looking at the loft ceiling (cables, lamps, beams) the share of pixels changing by
+    more than 24/255 drops from 0.4-1.2 % (off) to 0.0-0.2 % (on).
+  - Edges: the door frame's stair steps are gone; Laplacian energy 2.93 (off) vs 2.12 (on) still,
+    texture detail (the portraits) close to off. Turning: no ghosting or smear visible.
+  - The static loading art is pixel-stable with TAA on (the dense-matrix gate); the HUD is not
+    tinted by the debug view (drawn after the composite).
