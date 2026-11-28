@@ -6081,46 +6081,60 @@ namespace XenosBridge
             args.viewport = RenderViewport(0.0f, 0.0f, float(pitch), float(SurfaceHeight(pitch)));
         }
 
-        // Temporal AA (issue #47): jitter the camera view-projection of this draw. gWorldViewProj
+        // Temporal AA (issue #47): jitter the camera view-projection of this draw, and remember the
+        // matrix with the depth surface it wrote for the composite's reprojection. gWorldViewProj
         // lives at c8-c11 (block 2), and no other constant is ever placed there (checked in every
-        // shader's constant table), so every draw of a shader that has it gets the same offset:
-        // clip = p.x*rows[0] + p.y*rows[1] + p.z*rows[2] + rows[3], and shifting clip.x by j*w is
-        // rows[0] += j * rows[3]. The matrix the draw really used (jitter included) is remembered
-        // with the depth surface it wrote, for the composite's reprojection.
+        // shader's constant table); clip = p.x*rows[0] + p.y*rows[1] + p.z*rows[2] + rows[3], and
+        // shifting clip.x by j*w is rows[0] += j * rows[3].
+        // Two exclusions, found the hard way (the loading art and HUD warped through the Halton
+        // pattern when they were not):
+        // - Depth-writing draws only: the composite accumulates the jitter away for the scene, but
+        //   UI elements are never accumulated - 2D quads do not z-write. (Some do, see the next
+        //   point.)
+        // - Dense matrices only: 2D blit shaders (gta_im: the HUD, the phone, the loading spinner
+        //   and art) reuse the gWorldViewProj slot as a diagonal pixel->NDC scale in c8-c10 plus
+        //   the offset in c11, e.g. c8=(0.0015625, 0, 0, 0), c11=(-1, 1, 0, 1). There the jitter
+        //   lands in the scale entries (rows[0] += j*rows[3] changes 0.0015625 by +-50 %), which
+        //   stretches the quad instead of shifting it. A real world-view-projection is dense (the
+        //   world and view parts mix the axes); anything with all cross terms zero is a blit.
+        // Mirror draws (user clip plane 0) use their own camera.
         if (g_temporalAA && vs != nullptr && vs->shaderCacheEntry != nullptr &&
             (vs->shaderCacheEntry->specConstantsMask & SHADER_TRAIT_WORLD_VIEW_PROJ) != 0 &&
-            xScale != 0.0f && yScale != 0.0f && zScale != 0.0f)
+            xScale != 0.0f && yScale != 0.0f && zScale != 0.0f &&
+            !args.clipPlaneEnabled && args.zWriteEnable)
         {
-            // +- 1 / 2 host texel, in guest pixels: the render pixels are scale times smaller than
-            // the guest's, so the jitter stays within one rendered pixel.
-            const float jitterX = (RadicalInverse((g_taaJitterIndex & 7) + 1, 2) - 0.5f) / ResolutionScale();
-            const float jitterY = (RadicalInverse((g_taaJitterIndex & 7) + 1, 3) - 0.5f) / ResolutionScale();
-            // Guest pixels to NDC: one guest pixel is 1 / xScale (the viewport spans 2 * xScale).
-            const float ndcJitterX = jitterX / xScale;
-            const float ndcJitterY = jitterY / yScale;
-
-            TaaView view = {};
-            const uint32_t* block = aluConstants + 2 * 16; // c8-c11, big endian words
-            for (uint32_t r = 0; r < 4; r++)
-                for (uint32_t k = 0; k < 4; k++)
-                    view.rows[r][k] = std::bit_cast<float>(ByteSwap(block[r * 4 + k]));
-            for (uint32_t k = 0; k < 4; k++)
-                view.rows[0][k] += ndcJitterX * view.rows[3][k];
-            for (uint32_t k = 0; k < 4; k++)
-                view.rows[1][k] += ndcJitterY * view.rows[3][k];
-            for (uint32_t r = 0; r < 4; r++)
-                for (uint32_t k = 0; k < 4; k++)
-                    g_device->vertexShaderFloatConstants[2 * 16 + r * 4 + k] = ByteSwap(std::bit_cast<uint32_t>(view.rows[r][k]));
-            // The block is staged here, not guest-dirty: apply its flag directly (the staging loop
-            // above ran already).
-            g_device->dirtyFlags[0] = g_device->dirtyFlags[0].get() | __builtin_bitreverse64(1ull << 2);
-
-            // The composite's slot 1 resolves from the scene depth this draw wrote; keep the matrix
-            // with it. Mirror draws (user clip plane 0) use their own camera.
-            if (!args.clipPlaneEnabled && args.zWriteEnable)
+            if (GuestSurface* depthSurface = GetDepthSurface(); depthSurface != nullptr)
             {
-                if (GuestSurface* depthSurface = GetDepthSurface(); depthSurface != nullptr)
+                TaaView view = {};
+                const uint32_t* block = aluConstants + 2 * 16; // c8-c11, big endian words
+                for (uint32_t r = 0; r < 4; r++)
+                    for (uint32_t k = 0; k < 4; k++)
+                        view.rows[r][k] = std::bit_cast<float>(ByteSwap(block[r * 4 + k]));
+                const float crossTerms = std::fabs(view.rows[0][1]) + std::fabs(view.rows[0][2]) +
+                    std::fabs(view.rows[1][0]) + std::fabs(view.rows[1][2]) +
+                    std::fabs(view.rows[2][0]) + std::fabs(view.rows[2][1]);
+                if (crossTerms != 0.0f)
                 {
+                    // +- 1 / 2 host texel, in guest pixels: the render pixels are scale times
+                    // smaller than the guest's, so the jitter stays within one rendered pixel.
+                    const float jitterX = (RadicalInverse((g_taaJitterIndex & 7) + 1, 2) - 0.5f) / ResolutionScale();
+                    const float jitterY = (RadicalInverse((g_taaJitterIndex & 7) + 1, 3) - 0.5f) / ResolutionScale();
+                    // Guest pixels to NDC: one guest pixel is 1 / xScale (the viewport spans 2 * xScale).
+                    const float ndcJitterX = jitterX / xScale;
+                    const float ndcJitterY = jitterY / yScale;
+
+                    for (uint32_t k = 0; k < 4; k++)
+                        view.rows[0][k] += ndcJitterX * view.rows[3][k];
+                    for (uint32_t k = 0; k < 4; k++)
+                        view.rows[1][k] += ndcJitterY * view.rows[3][k];
+                    for (uint32_t r = 0; r < 4; r++)
+                        for (uint32_t k = 0; k < 4; k++)
+                            g_device->vertexShaderFloatConstants[2 * 16 + r * 4 + k] = ByteSwap(std::bit_cast<uint32_t>(view.rows[r][k]));
+                    // The block is staged here, not guest-dirty: apply its flag directly (the
+                    // staging loop above ran already).
+                    g_device->dirtyFlags[0] = g_device->dirtyFlags[0].get() | __builtin_bitreverse64(1ull << 2);
+
+                    // The composite's slot 1 resolves from this depth surface.
                     view.xScale = xScale; view.xOffset = xOffset;
                     view.yScale = yScale; view.yOffset = yOffset;
                     view.zScale = zScale; view.zOffset = zOffset;

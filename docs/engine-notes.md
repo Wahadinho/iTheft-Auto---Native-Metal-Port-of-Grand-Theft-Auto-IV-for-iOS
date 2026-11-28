@@ -1701,8 +1701,21 @@ Live files `script_cmd`, `teleport`, `time`, `weather`, `position`, `spawn_car`,
   re-stages block 2 from the guest registers and adds the frame's Halton(2,3) offset:
   rows[0] += ndcJitterX * rows[3], rows[1] += ndcJitterY * rows[3] (one guest pixel is 1/xScale in
   NDC), amplitude +-1/2 host texel, i.e. 1/(2*scale) guest pixels, so the jitter stays within one
-  rendered pixel at every scale. HUD and 2D draws have no such shader and stay crisp; shadow casters
-  transform through `gShadowMatrix` and are untouched; the sun map is unjittered.
+  rendered pixel at every scale. **Two exclusions, both found the hard way** (the first build
+  jittered every draw with the constant, and the loading art, menus and HUD danced wildly - the
+  user's report, then measured: consecutive frames of the static loading art differ by 42/255 per
+  pixel with TAA on, 2.6 with it off):
+  - Depth-writing, dense-matrix draws only. `gta_im` (the HUD, the phone, the loading spinner and
+    art) **reuses the gWorldViewProj slot for a 2D blit**: c8-c10 are a diagonal pixel->NDC scale
+    (c8 = (0.0015625, 0, 0, 0) for 1280 wide), c11 the offset (-1, 1, 0, 1) - and those draws
+    z-write, so the depth gate alone does not exclude them. The row trick assumes a full matrix
+    (the shift is j * w with w from row 3); on the diagonal layout it lands in the scale entries
+    and changes the quad's width by +-50 %. A real world-view-projection is dense (the world and
+    view parts mix the axes), so draws with all six cross terms zero are left alone - and skipped
+    for the reprojection capture too (a blit's "matrix" must not overwrite the scene's).
+  - 2D quads that do not z-write never enter (the composite accumulates only the scene; anything
+    else would vibrate through the Halton pattern forever).
+  Shadow casters transform through `gShadowMatrix` and are untouched; the sun map is unjittered.
 - **Capture.** Every jittered scene draw that writes the bound depth (and does not use the mirror
   clip plane) records its matrix and `PA_CL_VPORT_*` registers in `g_taaViews[depthSurface]`; a
   depth resolve copies the record onto the resolve texture. The composite's slot 1 is that resolve,
@@ -1734,10 +1747,8 @@ Live files `script_cmd`, `teleport`, `time`, `weather`, `position`, `spawn_car`,
   changing by more than 24/255 between the pair drops 31.2->26.8 %, 17.3->12.9 %, 30.0->25.0 %
   (temporal stability), and the frames' Laplacian energy stays within +-15 % of TAA off
   (5.83/3.90/4.33 vs 6.20/3.30/4.92), so the reprojection tracks the camera and does not smear.
-  Whole-frame GPU at 60 fps locked: 5.4-6.7 ms. The scene's own motion dominates the raw pair
-  diff (the camera covers ~8 degrees per pair); the metric that separates TAA is the
-  large-change share above. `walk-rot4` with the test profile could not be used: the game stalls
-  about 2 s after gameplay starts in the apartment on **main as well** (latest main build and
-  this branch alike; `INFINITE WAIT` at `0x82169458` plus `XNetGetTitleXnAddr` stub spam and a
-  fast-growing unsupported-texture counter) - that is a separate, pre-existing problem, filed as
-  its own issue. The real judgement is the live A/B through the menu row, on the TV.
+  With the dense-matrix gate in place, the static loading art is pixel-stable with TAA on (pairs
+  2.6-2.8/255, the spinner's own animation; identical to TAA off), and a still in-game scene
+  settles to near-zero frame-to-frame change. Whole-frame GPU at 60 fps locked: 5.4-6.7 ms.
+  The user's first live report drove the 2D-blit discovery above: "the rendering is completely
+  borked including the loading screen art" - exactly the gta_im warping, gone with the gate.
