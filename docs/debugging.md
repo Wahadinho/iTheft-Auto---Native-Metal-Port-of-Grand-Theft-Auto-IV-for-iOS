@@ -128,7 +128,7 @@ too.
 | `taa_nojitter` (patterns) | never jitter draws whose vs/ps names contain one of the comma separated patterns (which family's jitter causes an artifact) |
 | `taa_tune` (`<gamma> <blend>`) | temporal AA variance box half-width in sigmas (default 1.25) and the still-scene history weight (default 0.97; the pass lowers it to 0.88 with motion) |
 | `taa_jitter_scale` (float) | multiplies temporal AA's jitter (20: ~9 pixels), to see which draws move together; 1 or no file: normal |
-| `taa_flicker` (`<widen> <frames>`) | temporal AA's clip box widening for sub-pixel detail: multiples of the clip distance the history learns (alpha) over `<frames>` with the camera still; default `2 128`, `0 128` is the plain clip |
+| `taa_union` (`<frames>`) | temporal AA's clip box also spans the previous 0-3 frames' snapshots while the camera is still (sub-pixel detail that some jitter phases miss); default 3, 0 is the plain clip |
 | `taa_a2m_dither` (exists) | temporal AA dithers opaque alpha-to-mask draws too, not only fading ones (the old behaviour: see-through sheer curtains, shimmer), A/B |
 | `overlay_bias` (`<constant> <slope>`) | depth bias (host units: constant ulps, slope in pixels) for every draw that tests depth GEQUAL/GREATER without writing it, jittered or not (temporal AA no longer biases them itself) |
 | `shadow_filter` (0 or 1) | live override of `[Graphics] ShadowFiltering` (bilinear PCF of the sun shadow compares) |

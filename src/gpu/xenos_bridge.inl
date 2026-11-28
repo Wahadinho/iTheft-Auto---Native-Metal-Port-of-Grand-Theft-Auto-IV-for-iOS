@@ -1391,8 +1391,7 @@ namespace XenosBridge
     static uint32_t g_taaJitterIndex = 0;
     static float g_taaClipGamma = 1.25f;   // variance box half-width (sigmas); dev: live file taa_tune "<gamma> <blend>"
     static float g_taaHistoryBlend = 0.97f; // the still-scene history weight (xenos_taa_ps lowers it with motion)
-    static float g_taaFlickerWiden = 2.0f;  // clip box widening, in learned clip distances; dev: live file taa_flicker
-    static float g_taaFlickerFrames = 128.0f; // the frames that learning averages over; dev: taa_flicker
+    static uint32_t g_taaUnionFrames = 3;   // previous raw frames in the clip box (camera still); dev: live file taa_union
     static int32_t g_taaFixedPhase = -1; // dev: live file taa_phase (0-7) pins the Halton phase, -1 cycles
     static uint32_t g_taaJitterFrame = ~0u;   // frame index of the last jittered draw
     static float g_taaFrameJitter[2] = {};    // its jitter (guest pixels): the TAA pass takes it back out
@@ -1497,11 +1496,15 @@ namespace XenosBridge
     static std::map<std::string, uint32_t> g_taaUnjittered;
     // Render thread only (ProcTaa); size-keyed, dropped on a resolution scale change (ProcRescale).
     static GuestTexture* g_taaHistory[2] = {};
-    static GuestTexture* g_taaCurrent = nullptr;
+    // Snapshots of the composite: this frame's and the previous three (the clip box's union).
+    static constexpr uint32_t TAA_CURRENT_RING = 4;
+    static GuestTexture* g_taaCurrent[TAA_CURRENT_RING] = {};
+    static uint32_t g_taaCurrentIndex = 0;
+    static uint32_t g_taaPreviousValid = 0; // snapshots since the last reset (at most RING - 1 used)
     static uint32_t g_taaHistoryIndex = 0;
     struct TaaFramebuffers
     {
-        std::unique_ptr<RenderFramebuffer> copy;       // [current snapshot]
+        std::unique_ptr<RenderFramebuffer> copy[TAA_CURRENT_RING]; // [snapshot slot]
         std::unique_ptr<RenderFramebuffer> accumulate[2]; // [composite target, history 0/1]
     };
     static std::unordered_map<const RenderTexture*, TaaFramebuffers> g_taaFramebuffers;
@@ -1575,14 +1578,16 @@ namespace XenosBridge
         float curXScale, curXOffset, curYScale, curYOffset; // +128
         float curZScale, curZOffset;                        // +144
         float clipGamma;       // +152: the variance box half-width in sigmas
-        float flickerWiden;    // +156: clip box widening in learned clip distances (0: off)
+        uint32_t unionFrames;  // +156: previous snapshots in the clip box (0-3; camera still)
         float prevXScale, prevXOffset, prevYScale, prevYOffset; // +160
         float curHalfX, curHalfY, prevHalfX, prevHalfY;          // +176
         float renderScale, historyBlend, velocityReject, flags; // +192
         int32_t width, height;                                   // +208
         float jitterX, jitterY; // +216: this frame's jitter, guest pixels (screen x right, y down)
         uint32_t currentDescriptor, depthDescriptor, historyDescriptor; // +224
-        float flickerRate; // +236: the learned clip distance's per-frame update weight
+        uint32_t pad2;
+        uint32_t previousDescriptors[3]; // +240: snapshots of the last three frames, newest first
+        uint32_t pad3;
     };
     static_assert(offsetof(TaaConstants, prevViewProj) == 64);
     static_assert(offsetof(TaaConstants, curXScale) == 128);
@@ -1591,6 +1596,7 @@ namespace XenosBridge
     static_assert(offsetof(TaaConstants, renderScale) == 192);
     static_assert(offsetof(TaaConstants, width) == 208);
     static_assert(offsetof(TaaConstants, currentDescriptor) == 224);
+    static_assert(offsetof(TaaConstants, previousDescriptors) == 240);
 
     static void ProcTaa(const RenderCommand& cmd)
     {
@@ -1639,7 +1645,10 @@ namespace XenosBridge
             g_taaHistory[0]->height != args.target->height || g_taaHistory[0]->scale != args.target->scale ||
             g_taaHistory[0]->format != format)
         {
-            for (GuestTexture* texture : { g_taaHistory[0], g_taaHistory[1], g_taaCurrent })
+            for (GuestTexture* texture : { g_taaHistory[0], g_taaHistory[1] })
+                if (texture != nullptr)
+                    g_tempResources[g_frame].push_back(texture);
+            for (GuestTexture* texture : g_taaCurrent)
                 if (texture != nullptr)
                     g_tempResources[g_frame].push_back(texture);
             g_taaHistoryIndex = 0;
@@ -1648,7 +1657,8 @@ namespace XenosBridge
             // may still use them (destroying them here was undefined behaviour in the driver).
             for (auto& [key, framebuffers] : g_taaFramebuffers)
             {
-                g_tempFramebuffers[g_frame].push_back(std::move(framebuffers.copy));
+                for (auto& copy : framebuffers.copy)
+                    g_tempFramebuffers[g_frame].push_back(std::move(copy));
                 for (auto& accumulate : framebuffers.accumulate)
                     g_tempFramebuffers[g_frame].push_back(std::move(accumulate));
             }
@@ -1670,7 +1680,8 @@ namespace XenosBridge
             };
             g_taaHistory[0] = allocate();
             g_taaHistory[1] = allocate();
-            g_taaCurrent = allocate();
+            for (GuestTexture*& texture : g_taaCurrent)
+                texture = allocate();
             reset = true; // whatever the history held was for another size or format
         }
 
@@ -1680,14 +1691,20 @@ namespace XenosBridge
 
         // Framebuffers keyed by the composite target's texture; two accumulation framebuffers
         // (one per history slot).
+        // This frame's snapshot goes into the ring slot after the last one; the three before it
+        // are the previous frames (fewer since a reset: a reset starts the union over).
+        if (reset)
+            g_taaPreviousValid = 0;
+        const uint32_t currentIndex = (g_taaCurrentIndex + 1) % TAA_CURRENT_RING;
+        GuestTexture* current = g_taaCurrent[currentIndex];
         auto& framebuffers = g_taaFramebuffers[args.target->texture];
-        if (framebuffers.copy == nullptr)
+        if (framebuffers.copy[currentIndex] == nullptr)
         {
-            const RenderTexture* copyAttachments[] = { g_taaCurrent->texture };
+            const RenderTexture* copyAttachments[] = { current->texture };
             RenderFramebufferDesc desc;
             desc.colorAttachments = copyAttachments;
             desc.colorAttachmentsCount = 1;
-            framebuffers.copy = ::g_device->createFramebuffer(desc);
+            framebuffers.copy[currentIndex] = ::g_device->createFramebuffer(desc);
         }
         if (framebuffers.accumulate[historyIndex] == nullptr)
         {
@@ -1700,12 +1717,12 @@ namespace XenosBridge
 
         // A render target cannot be sampled while it is bound: snapshot the composite output.
         AddBarrier(args.target, RenderTextureLayout::SHADER_READ);
-        AddBarrier(g_taaCurrent, RenderTextureLayout::COLOR_WRITE);
+        AddBarrier(current, RenderTextureLayout::COLOR_WRITE);
         FlushBarriers();
-        if (g_framebuffer != framebuffers.copy.get())
+        if (g_framebuffer != framebuffers.copy[currentIndex].get())
         {
-            commandList->setFramebuffer(framebuffers.copy.get());
-            g_framebuffer = framebuffers.copy.get();
+            commandList->setFramebuffer(framebuffers.copy[currentIndex].get());
+            g_framebuffer = framebuffers.copy[currentIndex].get();
         }
         commandList->setPipeline(pipelines.copy.get());
         commandList->setViewports(RenderViewport(0.0f, 0.0f, float(width), float(height), 0.0f, 1.0f));
@@ -1725,20 +1742,22 @@ namespace XenosBridge
         constants.renderScale = ResolutionScale();
         constants.historyBlend = g_taaHistoryBlend;
         constants.clipGamma = g_taaClipGamma;
-        constants.flickerWiden = g_taaFlickerWiden;
-        constants.flickerRate = 1.0f / g_taaFlickerFrames;
+        constants.unionFrames = std::min(g_taaUnionFrames, g_taaPreviousValid);
+        for (uint32_t i = 0; i < 3; i++)
+            constants.previousDescriptors[i] = g_taaCurrent[(currentIndex + TAA_CURRENT_RING - 1 - i) % TAA_CURRENT_RING]->descriptorIndex;
         constants.velocityReject = 64.0f;
         constants.jitterX = args.jitterX;
         constants.jitterY = args.jitterY;
         constants.flags = float((reset ? 1u : 0u) | (g_taaDebugView == 2 ? 2u : g_taaDebugView == 3 ? 4u : 0u));
         constants.width = int32_t(width);
         constants.height = int32_t(height);
-        constants.currentDescriptor = g_taaCurrent->descriptorIndex;
+        constants.currentDescriptor = current->descriptorIndex;
         constants.depthDescriptor = args.depth->descriptorIndex;
         constants.historyDescriptor = historyOld->descriptorIndex;
 
         AddBarrier(args.target, RenderTextureLayout::COLOR_WRITE);
-        AddBarrier(g_taaCurrent, RenderTextureLayout::SHADER_READ);
+        for (GuestTexture* texture : g_taaCurrent)
+            AddBarrier(texture, RenderTextureLayout::SHADER_READ);
         AddBarrier(historyOld, RenderTextureLayout::SHADER_READ);
         AddBarrier(historyNew, RenderTextureLayout::COLOR_WRITE);
         AddBarrier(args.depth, RenderTextureLayout::SHADER_READ);
@@ -1755,6 +1774,8 @@ namespace XenosBridge
         commandList->setScissors(RenderRect(0, 0, width, height));
         commandList->drawInstanced(6, 1, 0, 0);
         g_taaHistoryIndex = historyIndex ^ 1;
+        g_taaCurrentIndex = currentIndex;
+        g_taaPreviousValid = std::min(g_taaPreviousValid + 1, TAA_CURRENT_RING - 1);
 
         AddBarrier(historyNew, RenderTextureLayout::SHADER_READ);
         FlushBarriers();
@@ -7047,16 +7068,12 @@ void Video::XenosSwap()
                 }
                 fclose(f);
             }
-            XenosBridge::g_taaFlickerWiden = 2.0f;
-            XenosBridge::g_taaFlickerFrames = 128.0f;
-            if (FILE* f = fopen(Debug::Live("taa_flicker").c_str(), "r"))
+            XenosBridge::g_taaUnionFrames = 3;
+            if (FILE* f = fopen(Debug::Live("taa_union").c_str(), "r"))
             {
-                float widen = 0.0f, frames = 0.0f;
-                if (fscanf(f, "%f %f", &widen, &frames) == 2 && widen >= 0.0f && frames >= 1.0f)
-                {
-                    XenosBridge::g_taaFlickerWiden = widen;
-                    XenosBridge::g_taaFlickerFrames = frames;
-                }
+                uint32_t frames = 3;
+                if (fscanf(f, "%u", &frames) == 1)
+                    XenosBridge::g_taaUnionFrames = std::min(frames, 3u);
                 fclose(f);
             }
             XenosBridge::g_overlayBiasOverride = -1;

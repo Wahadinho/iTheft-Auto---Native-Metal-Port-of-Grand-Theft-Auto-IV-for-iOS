@@ -1787,21 +1787,24 @@ Live files `script_cmd`, `teleport`, `time`, `weather`, `position`, `spawn_car`,
   the beam's raw value cycles 35-57 over the 8 phases (mean ~47), the output jumped between 36 and
   51. Pinning the phase stops it; no history resets were involved (`taa` = 2 counters). Neither a
   wider variance box (`taa_tune` gamma 3), a slower blend (0.985), more of the unjittered current
-  nor not counting a clip as "weak" helped much: nothing in such a frame shows the line. The
-  history's alpha (RGBA16F, unused before) now holds a slow average (~128 frames) of how far this
-  pixel's history gets clipped, and the clip box is widened by twice that: what the jitter cycle
-  keeps clipping by about the same amount keeps its average, a larger change still clips, and a
-  one-off pass adds little to the slow average. Learning and widening only with the camera still
-  (below half a pixel of motion; the value travels with the reprojection): while turning every
-  edge is clipped and the widening would smear. Modelled offline first (the shader's maths on the
-  8 pinned-phase frames, numpy): flicker 11 % -> 0.1 % of pixels over 2 levels; a dark bar moving
-  2 px/frame across the water tower with the camera still left a trail where the edges had
-  learned a widening (3.3 % of the swept area over 8 levels one frame after, 1.0 % without), and
-  a faster average (32 frames) or no clip at all for such pixels trailed more. In the game
-  (rooftop, clock frozen, 8 shots, pixels > 2 levels): beam 5.8 % -> 0.00 % (0.02 % TAA off),
-  water tower 0.77 % -> 0.00 %, whole frame 0.87 % -> 0.45 % (0.88 % off), sharpness unchanged
-  (Laplacian 5.24 -> 5.63); a slow pan in the intro shows no difference. Live file `taa_flicker`
-  `<widen> <frames>` (0: the old clip). Not checked: traffic or peds crossing a still camera.
+  nor not counting a clip as "weak" helped much: nothing in such a frame shows the line.
+  First fix (5d3862d): the history's alpha learned a slow average (~128 frames) of how far the
+  pixel gets clipped, and the box was widened by twice that. It held the stairs, but the user saw
+  characters smear: a swaying arm or a gesturing NPC gets clipped again and again just like the
+  jitter cycle, so their edges learned a widening too, and a later movement left a trail fading at
+  the still-scene rate (~40 frames). Modelled offline (the shader's maths on the 8 pinned-phase
+  frames; an "arm" swaying +-10 px for 5 s over the water tower, then walking off): 7.5 % of the
+  area over 8 levels one frame after it left (0.3 % with the plain clip). Learning that grows
+  slowly and shrinks fast does not help (0.3 % flicker came with 8.4 % trail): the sway clips as
+  often as the jitter. Now: with the camera still, the box is the union of this frame's and the
+  3x3 of the previous three frames' snapshots (the pass keeps a ring of four copies of the
+  composite). A line this phase misses was hit by one of the last three, so its average stays; a
+  character's old colours stay allowed for three frames at most. Model: flicker 0.03 % of pixels
+  over 2 levels (11 % plain), trail 0.7 %. Luma alone is not enough (1.4 % flicker: the chroma
+  clip still fires). In the game (rooftop, clock frozen, pixels > 2 levels): beam 4.67 % -> 0.00 %
+  (0.00 % TAA off), water tower 0.77 % -> 0.01 %; a van driving past a still camera leaves no
+  trail. Moving, the snapshots no longer line up and the plain clip applies. Cost: up to 27 extra
+  loads per pixel while still. Live file `taa_union` `<frames>` (0-3; 0: the plain clip).
 - **Capture.** Every dense-matrix draw that writes the bound depth (and does not use the mirror
   clip plane) records its matrix **before the jitter** and `PA_CL_VPORT_*` registers in `g_taaViews[depthSurface]`. The
   matrix is the camera's view-projection, gWorld^-1 * gWorldViewProj (gWorld is c0-c3, set with
