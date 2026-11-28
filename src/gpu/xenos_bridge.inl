@@ -1393,11 +1393,20 @@ namespace XenosBridge
     {
         float rows[4][4]; // gWorldViewProj before the jitter:clip = p.x*rows[0] + p.y*rows[1] + p.z*rows[2] + rows[3]
         float xScale, xOffset, yScale, yOffset, zScale, zOffset;
+        const char* shader; // the vertex shader of the draw that recorded it (the stats log)
     };
+    static TaaView g_taaLastView, g_taaLastPrevView; // the last composite's pair (the stats log)
     static std::unordered_map<GuestSurface*, TaaView> g_taaViews;           // this frame, by depth surface
     static std::unordered_map<GuestTexture*, TaaView> g_taaViewByTexture;  // this frame, by depth resolve texture
     static std::unordered_map<GuestTexture*, TaaView> g_taaPrevViewByTexture; // the frame before
     static uint32_t g_taaLastFrame = ~0u; // frame index of the last accumulated composite (scene-cut reset)
+    static uint32_t g_taaDebugView = 0;   // live file taa = 2: tint where the history is used (green) or not (red); 3: motion
+    // What happened at the composites, logged every 120 frames while temporal AA is on.
+    struct TaaStats
+    {
+        uint32_t accumulated, resetNoPrev, resetGap, noView, badInputs;
+    };
+    static TaaStats g_taaStats = {};
     // Render thread only (ProcTaa); size-keyed, dropped on a resolution scale change (ProcRescale).
     static GuestTexture* g_taaHistory[2] = {};
     static GuestTexture* g_taaCurrent = nullptr;
@@ -1462,7 +1471,7 @@ namespace XenosBridge
     // ---------------------------------------------------------------------------------------
     struct TaaArgs
     {
-        GuestSurface* target;  // the composite's render target (FB0, R8G8B8A8)
+        GuestSurface* target;  // the composite's render target (FB0, R16G16B16A16_FLOAT on the host)
         GuestTexture* depth;   // the composite's slot 1 (scene depth resolve)
         TaaView cur, prev;
         float halfPixelX, halfPixelY; // the composite draw's D3D9 half-pixel offset (NDC, see DrawArgs)
@@ -1504,31 +1513,41 @@ namespace XenosBridge
         if (!InvertRows(args.cur.rows, *reinterpret_cast<float(*)[4][4]>(constants.invCurViewProj)))
             return;
 
+        // Per target format (the composite draws into R16G16B16A16_FLOAT; the history and the
+        // snapshot share it): the accumulation into [target, history] and the snapshot copy.
         static std::unique_ptr<RenderShader> s_shader;
-        static std::unique_ptr<RenderPipeline> s_taaPipeline;
-        static std::unique_ptr<RenderPipeline> s_copyPipeline;
-        if (s_taaPipeline == nullptr)
+        struct Pipelines
         {
+            std::unique_ptr<RenderPipeline> taa, copy;
+        };
+        static std::unordered_map<RenderFormat, Pipelines> s_pipelines;
+        if (s_shader == nullptr)
             s_shader = ::g_device->createShader(g_xenos_taa_ps_spirv, sizeof(g_xenos_taa_ps_spirv), "shaderMain", RenderShaderFormat::SPIRV);
+        const RenderFormat format = args.target->format;
+        auto& pipelines = s_pipelines[format];
+        if (pipelines.taa == nullptr)
+        {
             RenderGraphicsPipelineDesc desc;
             desc.pipelineLayout = g_pipelineLayout.get();
             desc.vertexShader = g_copyShader.get();
             desc.pixelShader = s_shader.get();
-            desc.renderTargetFormat[0] = RenderFormat::R8G8B8A8_UNORM;
-            desc.renderTargetFormat[1] = RenderFormat::R8G8B8A8_UNORM;
+            desc.renderTargetFormat[0] = format;
+            desc.renderTargetFormat[1] = format;
             desc.renderTargetBlend[0] = RenderBlendDesc::Copy();
             desc.renderTargetBlend[1] = RenderBlendDesc::Copy();
             desc.renderTargetCount = 2;
-            s_taaPipeline = ::g_device->createGraphicsPipeline(desc);
+            pipelines.taa = ::g_device->createGraphicsPipeline(desc);
+            desc.pixelShader = g_copyColorShader.get(); // like video.cpp's g_copyColorPipelines
             desc.renderTargetCount = 1;
-            s_copyPipeline = ::g_device->createGraphicsPipeline(desc); // like video.cpp's g_copyColorPipelines
+            pipelines.copy = ::g_device->createGraphicsPipeline(desc);
         }
 
         const uint32_t width = ScaledSize(args.target->width, args.target->scale);
         const uint32_t height = ScaledSize(args.target->height, args.target->scale);
         bool reset = args.reset;
         if (g_taaHistory[0] == nullptr || g_taaHistory[0]->width != args.target->width ||
-            g_taaHistory[0]->height != args.target->height || g_taaHistory[0]->scale != args.target->scale)
+            g_taaHistory[0]->height != args.target->height || g_taaHistory[0]->scale != args.target->scale ||
+            g_taaHistory[0]->format != format)
         {
             for (GuestTexture* texture : { g_taaHistory[0], g_taaHistory[1], g_taaCurrent })
                 if (texture != nullptr)
@@ -1539,12 +1558,12 @@ namespace XenosBridge
             {
                 auto* texture = g_userHeap.AllocPhysical<GuestTexture>(ResourceType::Texture);
                 texture->textureHolder = ::g_device->createTexture(RenderTextureDesc::Texture2D(width, height, 1,
-                    RenderFormat::R8G8B8A8_UNORM, RenderTextureFlag::RENDER_TARGET));
+                    format, RenderTextureFlag::RENDER_TARGET));
                 texture->texture = texture->textureHolder.get();
                 texture->width = args.target->width;
                 texture->height = args.target->height;
                 texture->scale = args.target->scale;
-                texture->format = RenderFormat::R8G8B8A8_UNORM;
+                texture->format = format;
                 texture->viewDimension = RenderTextureViewDimension::TEXTURE_2D;
                 texture->descriptorIndex = g_textureDescriptorAllocator.allocate();
                 g_textureDescriptorSet->setTexture(texture->descriptorIndex, texture->texture, RenderTextureLayout::SHADER_READ);
@@ -1553,7 +1572,7 @@ namespace XenosBridge
             g_taaHistory[0] = allocate();
             g_taaHistory[1] = allocate();
             g_taaCurrent = allocate();
-            reset = true; // whatever the history held was for another size
+            reset = true; // whatever the history held was for another size or format
         }
 
         const uint32_t historyIndex = g_taaHistoryIndex; // read this frame; written by the other
@@ -1589,7 +1608,7 @@ namespace XenosBridge
             commandList->setFramebuffer(framebuffers.copy.get());
             g_framebuffer = framebuffers.copy.get();
         }
-        commandList->setPipeline(s_copyPipeline.get());
+        commandList->setPipeline(pipelines.copy.get());
         commandList->setViewports(RenderViewport(0.0f, 0.0f, float(width), float(height), 0.0f, 1.0f));
         commandList->setScissors(RenderRect(0, 0, width, height));
         uint32_t pushConstant = args.target->descriptorIndex;
@@ -1605,9 +1624,9 @@ namespace XenosBridge
         constants.curHalfX = args.halfPixelX; constants.curHalfY = args.halfPixelY;
         constants.prevHalfX = args.halfPixelX; constants.prevHalfY = args.halfPixelY;
         constants.renderScale = ResolutionScale();
-        constants.historyBlend = 0.85f;
+        constants.historyBlend = 0.9f;
         constants.velocityReject = 64.0f;
-        constants.flags = reset ? 1u : 0u;
+        constants.flags = float((reset ? 1u : 0u) | (g_taaDebugView == 2 ? 2u : g_taaDebugView == 3 ? 4u : 0u));
         constants.width = int32_t(width);
         constants.height = int32_t(height);
         constants.currentDescriptor = g_taaCurrent->descriptorIndex;
@@ -1625,7 +1644,7 @@ namespace XenosBridge
             commandList->setFramebuffer(framebuffers.accumulate[historyIndex].get());
             g_framebuffer = framebuffers.accumulate[historyIndex].get();
         }
-        commandList->setPipeline(s_taaPipeline.get());
+        commandList->setPipeline(pipelines.taa.get());
         commandList->setGraphicsDescriptorSet(g_textureDescriptorSet.get(), 0);
         SetRootDescriptor(g_uploadAllocators[g_frame].allocate<false>(&constants, sizeof(constants), 0x100), 2);
         commandList->setViewports(RenderViewport(0.0f, 0.0f, float(width), float(height), 0.0f, 1.0f));
@@ -6150,6 +6169,7 @@ namespace XenosBridge
                     view.xScale = xScale; view.xOffset = xOffset;
                     view.yScale = yScale; view.yOffset = yOffset;
                     view.zScale = zScale; view.zOffset = zOffset;
+                    view.shader = vs->shaderCacheEntry->filename;
                     g_taaViews[depthSurface] = view;
                 }
             }
@@ -6331,7 +6351,8 @@ namespace XenosBridge
             GuestSurface* target = GetColorSurface(0);
             GuestTexture* depth = g_boundTextures[1];
             if (target != nullptr && depth != nullptr && uintptr_t(depth) != 1 &&
-                target->format == RenderFormat::R8G8B8A8_UNORM && RenderFormatIsDepth(depth->format) && target->scale == depth->scale)
+                (target->format == RenderFormat::R16G16B16A16_FLOAT || target->format == RenderFormat::R8G8B8A8_UNORM) &&
+                RenderFormatIsDepth(depth->format) && target->scale == depth->scale)
             {
                 auto curIt = g_taaViewByTexture.find(depth);
                 auto prevIt = g_taaPrevViewByTexture.find(depth);
@@ -6340,6 +6361,14 @@ namespace XenosBridge
                     // No previous view for this depth, or the last accumulated frame is not the one
                     // before this (a cut, the first frame after a load or the toggle): restart.
                     const bool reset = prevIt == g_taaPrevViewByTexture.end() || g_taaLastFrame + 1 != g_frameIndex;
+                    if (prevIt == g_taaPrevViewByTexture.end())
+                        g_taaStats.resetNoPrev++;
+                    else if (reset)
+                        g_taaStats.resetGap++;
+                    else
+                        g_taaStats.accumulated++;
+                    g_taaLastView = curIt->second;
+                    g_taaLastPrevView = prevIt != g_taaPrevViewByTexture.end() ? prevIt->second : curIt->second;
                     TaaArgs taaArgs{ target, depth, curIt->second,
                         prevIt != g_taaPrevViewByTexture.end() ? prevIt->second : curIt->second,
                         args.halfPixelX, args.halfPixelY, reset };
@@ -6348,9 +6377,12 @@ namespace XenosBridge
                     taaCmd.xenos.args = g_intermediaryUploadAllocator.allocate(&taaArgs, sizeof(taaArgs));
                     g_taaLastFrame = g_frameIndex;
                 }
+                else
+                    g_taaStats.noView++;
             }
             else
             {
+                g_taaStats.badInputs++;
                 static uint32_t s_logged = 0;
                 if (s_logged++ < 5)
                     LOGF_IMPL(Utility, "Xenos", "temporal AA: unexpected composite inputs (target fmt {}, slot 1 fmt {} scale {})",
@@ -6729,6 +6761,24 @@ void Video::XenosSwap()
     XenosBridge::g_taaViewByTexture.clear();
     XenosBridge::g_taaViews.clear();
     ++XenosBridge::g_taaJitterIndex;
+    // Temporal AA health, every 120 frames: logged when composites were not accumulated (or with
+    // a debug view on, the matrices of the last composite too). A silent log means every frame
+    // accumulated.
+    if (XenosBridge::g_temporalAA && (XenosBridge::g_taaJitterIndex % 120) == 0)
+    {
+        const auto& st = XenosBridge::g_taaStats;
+        if (st.resetNoPrev + st.resetGap + st.noView + st.badInputs != 0 || XenosBridge::g_taaDebugView != 0)
+            LOGF_IMPL(Utility, "Xenos", "temporal AA: last 120 frames: {} accumulated, {} reset (no previous view), {} reset (frame gap), {} no view, {} bad inputs",
+                st.accumulated, st.resetNoPrev, st.resetGap, st.noView, st.badInputs);
+        XenosBridge::g_taaStats = {};
+        if (XenosBridge::g_taaDebugView != 0)
+            for (const auto* v : { &XenosBridge::g_taaLastView, &XenosBridge::g_taaLastPrevView })
+                LOGF_IMPL(Utility, "Xenos", "temporal AA: {} view from {}: [{} {} {} {}] [{} {} {} {}] [{} {} {} {}] [{} {} {} {}] vp {} {} {} {} {} {}",
+                    v == &XenosBridge::g_taaLastView ? "current" : "previous", v->shader != nullptr ? v->shader : "-",
+                    v->rows[0][0], v->rows[0][1], v->rows[0][2], v->rows[0][3], v->rows[1][0], v->rows[1][1], v->rows[1][2], v->rows[1][3],
+                    v->rows[2][0], v->rows[2][1], v->rows[2][2], v->rows[2][3], v->rows[3][0], v->rows[3][1], v->rows[3][2], v->rows[3][3],
+                    v->xScale, v->xOffset, v->yScale, v->yOffset, v->zScale, v->zOffset);
+    }
     {
         static uint32_t s_check = 0;
         if ((++s_check % 30) == 1)
@@ -6769,7 +6819,10 @@ void Video::XenosSwap()
             {
                 int v = 0;
                 if (fscanf(f, "%d", &v) == 1)
+                {
                     temporal = v != 0;
+                    XenosBridge::g_taaDebugView = v == 2 || v == 3 ? uint32_t(v) : 0;
+                }
                 fclose(f);
             }
             if (temporal != XenosBridge::g_temporalAA)

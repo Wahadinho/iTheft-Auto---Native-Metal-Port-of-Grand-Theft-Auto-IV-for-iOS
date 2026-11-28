@@ -11,10 +11,11 @@
 //   surface's resolve, so at the composite the current and previous frame's matrices are known.
 // - This pass reconstructs each pixel's clip position from its depth and the current frame's
 //   inverse matrix, reprojects it with the previous frame's matrix, and samples the accumulated
-//   history at that position (manual bilinear, no sampler state needed).
-// - The history is clamped to the current frame's 3x3 neighbourhood min/max (per channel), which
-//   bounds ghosting of moving objects when the reprojection is wrong - there are no per-object
-//   motion vectors, camera reprojection only.
+//   history at that position (manual Catmull-Rom, no sampler state needed). The motion of the
+//   nearest depth in the 3x3 neighbourhood is used, so foreground edges keep their own history.
+// - The history is clipped (YCoCg) into the current frame's 3x3 variance box, which bounds
+//   ghosting of moving objects when the reprojection is wrong - there are no per-object motion
+//   vectors, camera reprojection only - and the blend is luminance weighted.
 // - Output 0 goes back into the composite target (so the resolve and present pick it up like the
 //   console's frame), output 1 is the new history. A copy of the composite output is passed as
 //   the current frame's colour (a render target cannot be sampled while it is bound).
@@ -58,6 +59,8 @@ cbuffer SharedConstants : register(b2, space4)
 #endif
 
 #define TAA_FLAG_RESET 1
+#define TAA_FLAG_DEBUG_VIEW 2
+#define TAA_FLAG_DEBUG_MOTION 4
 
 struct PSOutput
 {
@@ -65,23 +68,84 @@ struct PSOutput
     float4 history : SV_Target1; // the new history
 };
 
+// p is homogeneous: the unprojected point has w != 1 (the inverse of a projection), so the
+// translation row is weighted by p.w, not added once.
 float4 ApplyRows(float4 p, float4 m0, float4 m1, float4 m2, float4 m3)
 {
-    return p.x * m0 + p.y * m1 + p.z * m2 + m3;
+    return p.x * m0 + p.y * m1 + p.z * m2 + p.w * m3;
 }
 
-// Manual bilinear (the present pass's SmoothScaling pattern): no sampler descriptor needed.
-float4 SampleHistory(Texture2D<float4> history, float2 px, int2 maxP)
+float3 RgbToYCoCg(float3 c)
 {
-    float2 s = px - 0.5;
-    int2 b = int2(floor(s));
-    float2 f = s - float2(b);
-    int2 t0 = clamp(b, int2(0, 0), maxP), t1 = clamp(b + int2(1, 1), int2(0, 0), maxP);
-    float4 c00 = history.Load(int3(t0.x, t0.y, 0));
-    float4 c10 = history.Load(int3(t1.x, t0.y, 0));
-    float4 c01 = history.Load(int3(t0.x, t1.y, 0));
-    float4 c11 = history.Load(int3(t1.x, t1.y, 0));
-    return lerp(lerp(c00, c10, f.x), lerp(c01, c11, f.x), f.y);
+    return float3(dot(c, float3(0.25, 0.5, 0.25)), dot(c, float3(0.5, 0.0, -0.5)), dot(c, float3(-0.25, 0.5, -0.25)));
+}
+
+float3 YCoCgToRgb(float3 c)
+{
+    return float3(c.x + c.y - c.z, c.x + c.z, c.x - c.y - c.z);
+}
+
+// Catmull-Rom over the 4x4 texels around px (manual loads, no sampler descriptor needed): keeps the
+// history sharp where a bilinear tap would soften it a little more with every reprojected frame.
+// px is a pixel index (texel centres at integers; Reproject returns that), so a still camera
+// reads each texel exactly - a further -0.5 here sampled between texels every frame, which
+// blurred the history and walked it half a pixel per frame.
+float3 SampleHistory(Texture2D<float4> history, float2 px, int2 maxP)
+{
+    const float2 b = floor(px);
+    const float2 f = px - b;
+    const float2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
+    const float2 w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+    const float2 w2 = f * (0.5 + f * (2.0 - 1.5 * f));
+    const float2 w3 = f * f * (-0.5 + 0.5 * f);
+    const float wx[4] = { w0.x, w1.x, w2.x, w3.x };
+    const float wy[4] = { w0.y, w1.y, w2.y, w3.y };
+    float3 sum = 0.0;
+    [unroll]
+    for (int y = 0; y < 4; y++)
+    {
+        [unroll]
+        for (int x = 0; x < 4; x++)
+        {
+            const int2 t = clamp(int2(b) + int2(x - 1, y - 1), int2(0, 0), maxP);
+            sum += history.Load(int3(t, 0)).rgb * (wx[x] * wy[y]);
+        }
+    }
+    return max(sum, 0.0);
+}
+
+// Clips the history colour towards the neighbourhood mean until it lies in the box (Playdead's
+// clip, YCoCg): unlike a per-channel clamp it keeps the colour's hue, and the box is the
+// variance box (mean +- gamma sigma, inside min/max), tighter where the neighbourhood is flat and
+// wide enough on sub-pixel detail that shows in only some jitter phases.
+float3 ClipToBox(float3 history, float3 lo, float3 hi)
+{
+    const float3 center = 0.5 * (hi + lo);
+    const float3 extent = max(0.5 * (hi - lo), 1e-5);
+    const float3 offset = history - center;
+    const float3 units = abs(offset / extent);
+    const float maxUnit = max(units.x, max(units.y, units.z));
+    return maxUnit > 1.0 ? center + offset / maxUnit : history;
+}
+
+// Composite pixel -> its position in the previous frame (host pixels), from its depth.
+float2 Reproject(int2 p, float d)
+{
+    // Surface pixel -> clip position of this frame's draw. The translated shaders also shift
+    // oPos by the D3D9 half-pixel offset (in NDC), the same constant every frame: undo it on
+    // the way in and re-apply it on the way out, or the history is sampled half a pixel off.
+    const float2 guest = (float2(p) + 0.5) / g_Params.x;
+    const float2 ndc = float2(guest.x - g_CurXScale.y, guest.y - g_CurXScale.w) / float2(g_CurXScale.x, g_CurXScale.z) - g_HalfPixel.xy;
+    const float zOverW = (d - g_CurZScale.y) / g_CurZScale.x;
+
+    const float4 world = ApplyRows(float4(ndc, zOverW, 1.0),
+        g_InvCurViewProj(0), g_InvCurViewProj(1), g_InvCurViewProj(2), g_InvCurViewProj(3));
+    const float4 prevClip = ApplyRows(world,
+        g_PrevViewProj(0), g_PrevViewProj(1), g_PrevViewProj(2), g_PrevViewProj(3));
+
+    const float2 prevNdc = prevClip.xy / max(prevClip.w, 1e-6);
+    const float2 prevGuest = float2(g_PrevXScale.y, g_PrevXScale.w) + (prevNdc + g_HalfPixel.zw) * float2(g_PrevXScale.x, g_PrevXScale.z);
+    return prevGuest * g_Params.x - 0.5;
 }
 
 PSOutput shaderMain(in float4 position : SV_Position)
@@ -98,46 +162,73 @@ PSOutput shaderMain(in float4 position : SV_Position)
     output.color = cur;
     output.history = cur;
 
-    if (g_Params.w == 0.0 && all(p >= int2(0, 0)) && all(p < g_Size.xy))
+    const uint flags = uint(g_Params.w);
+    bool used = false;
+    if ((flags & TAA_FLAG_RESET) == 0 && all(p >= int2(0, 0)) && all(p < g_Size.xy))
     {
-        // Surface pixel -> clip position of this frame's draw. The translated shaders also shift
-        // oPos by the D3D9 half-pixel offset (in NDC), the same constant every frame: undo it on
-        // the way in and re-apply it on the way out, or the history is sampled half a pixel off.
-        const float2 guest = (float2(p) + 0.5) / g_Params.x;
-        const float2 ndc = float2(guest.x - g_CurXScale.y, guest.y - g_CurXScale.w) / float2(g_CurXScale.x, g_CurXScale.z) - g_HalfPixel.xy;
-        const float zOverW = (depth.Load(int3(p, 0)).r - g_CurZScale.y) / g_CurZScale.x;
-
-        const float4 world = ApplyRows(float4(ndc, zOverW, 1.0),
-            g_InvCurViewProj(0), g_InvCurViewProj(1), g_InvCurViewProj(2), g_InvCurViewProj(3));
-        const float4 prevClip = ApplyRows(world,
-            g_PrevViewProj(0), g_PrevViewProj(1), g_PrevViewProj(2), g_PrevViewProj(3));
-
-        const float2 prevNdc = prevClip.xy / max(prevClip.w, 1e-6);
-        const float2 prevGuest = float2(g_PrevXScale.y, g_PrevXScale.w) + prevNdc * float2(g_PrevXScale.x, g_PrevXScale.z) + g_HalfPixel.zw;
-        const float2 prevPx = prevGuest * g_Params.x - 0.5;
+        // The neighbourhood's colour statistics (YCoCg) and its nearest depth: the motion of the
+        // nearest sample is used for the whole 3x3, so a foreground edge brings its own history
+        // along instead of the background's. GTA IV's depth is reversed (far = 0): nearest = max.
+        float3 m1 = 0.0, m2 = 0.0;
+        float3 lo = 1e9, hi = -1e9;
+        float nearest = -1.0;
+        int2 nearestP = p;
+        [unroll]
+        for (int y = -1; y <= 1; y++)
+        {
+            [unroll]
+            for (int x = -1; x <= 1; x++)
+            {
+                const int2 q = clamp(p + int2(x, y), int2(0, 0), maxP);
+                const float3 c = RgbToYCoCg(current.Load(int3(q, 0)).rgb);
+                m1 += c;
+                m2 += c * c;
+                lo = min(lo, c);
+                hi = max(hi, c);
+                const float d = depth.Load(int3(q, 0)).r;
+                if (d > nearest)
+                {
+                    nearest = d;
+                    nearestP = q;
+                }
+            }
+        }
+        const float2 prevPx = Reproject(nearestP, nearest) + float2(p - nearestP);
 
         // Camera reprojection only: above a velocity threshold the history is not trusted.
         const float velocity = length(float2(p) - prevPx);
+        if ((flags & TAA_FLAG_DEBUG_MOTION) != 0)
+        {
+            // Debug view (live file taa = 3): red/green = the reprojection offset in x/y (0.5 =
+            // none, 0 / 1 = -4 / +4 pixels), blue = the reprojected position lies on screen.
+            const float4 v = float4(saturate((prevPx - float2(p)) / 8.0 + 0.5),
+                all(prevPx > float2(-1.0, -1.0)) && all(prevPx < float2(g_Size.xy)) ? 1.0 : 0.0, 1.0);
+            output.color = float4(v.rgb, 1.0);
+            return output;
+        }
         if (velocity < g_Params.z && all(prevPx > float2(-1.0, -1.0)) && all(prevPx < float2(g_Size.xy)))
         {
-            // Clamp the history into the current frame's 3x3 neighbourhood (ghost bound).
-            float4 lo = cur, hi = cur;
-            [unroll]
-            for (int y = -1; y <= 1; y++)
-            {
-                [unroll]
-                for (int x = -1; x <= 1; x++)
-                {
-                    const float4 c = current.Load(int3(clamp(p + int2(x, y), int2(0, 0), maxP), 0));
-                    lo = min(lo, c);
-                    hi = max(hi, c);
-                }
-            }
-            const float4 hist = clamp(SampleHistory(history, prevPx, maxP), lo, hi);
-            output.color = lerp(cur, hist, g_Params.y);
+            const float3 mean = m1 / 9.0;
+            const float3 sigma = sqrt(max(m2 / 9.0 - mean * mean, 0.0));
+            const float3 boxLo = max(lo, mean - 1.25 * sigma);
+            const float3 boxHi = min(hi, mean + 1.25 * sigma);
+            const float3 curY = RgbToYCoCg(cur.rgb);
+            const float3 hist = ClipToBox(RgbToYCoCg(SampleHistory(history, prevPx, maxP)), min(boxLo, curY), max(boxHi, curY));
+
+            // Luminance-weighted blend (Karis): a single bright sample cannot dominate the
+            // average, which is what makes thin highlights flicker through the jitter phases.
+            const float wCur = (1.0 - g_Params.y) / (1.0 + max(curY.x, 0.0));
+            const float wHist = g_Params.y / (1.0 + max(hist.x, 0.0));
+            const float3 blended = (curY * wCur + hist * wHist) / (wCur + wHist);
+            output.color = float4(max(YCoCgToRgb(blended), 0.0), cur.a);
             output.history = output.color;
+            used = true;
         }
     }
+
+    // Debug view (live file taa = 2): green where the history was used, red where it was not.
+    if ((flags & TAA_FLAG_DEBUG_VIEW) != 0)
+        output.color.rgb = lerp(output.color.rgb, used ? float3(0.0, 1.0, 0.0) : float3(1.0, 0.0, 0.0), 0.35);
 
     return output;
 }

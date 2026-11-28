@@ -1730,19 +1730,39 @@ Live files `script_cmd`, `teleport`, `time`, `weather`, `position`, `spawn_car`,
   so at the composite the current and previous frame's matrices are one map lookup away. The maps
   rotate at the swap; a record miss (first frame, load, cut) or a frame gap resets the history.
 - **The pass.** After the final composite (`rage_postfx/12-19`, `/22`) the bridge enqueues
-  `ProcTaa`: a copy of the composite target (a bound target cannot be sampled), then
-  `xenos_taa_ps` into [target, history] - the composite's clip position is reconstructed from
-  depth (`z/w = (d - zOffset)/zScale`, GTA IV's reversed depth included), unprojected with the
-  inverse of this frame's matrix, reprojected with the previous frame's (both unjittered, so a
-  still camera maps every pixel onto itself and the history converges to the centred image
-  instead of following each frame's offset through a bilinear resample), the history sampled
-  bilinearly there (manual, like the present pass's smooth scaling) and clamped to the current
-  frame's 3x3 neighbourhood min/max, then blended at 0.85 (rejected above 64 px of velocity; on a
-  reset the frame passes through and seeds the history). The D3D9 half-pixel offset the translated
-  shaders apply to oPos is subtracted on the way in and re-applied on the way out, or the history
-  would be sampled half a host pixel off. The blended result goes back into the composite target,
-  so the resolve and present are unchanged; what the game draws after the composite (HUD) stays
-  unaccumulated. Cost: one copy + one fullscreen pass with 9 colour loads and a depth load.
+  `ProcTaa`: a copy of the composite target (a bound target cannot be sampled; the snapshot uses
+  the plain `copy_color_ps`), then `xenos_taa_ps` into [target, history], both in the target's
+  format - **the composite target is R16G16B16A16_FLOAT on the host**, not R8G8B8A8. The
+  composite's clip position is reconstructed from depth (`z/w = (d - zOffset)/zScale`; GTA IV's
+  depth is reversed and the projection infinite: the z column of gWorldViewProj is (0, 0, 0,
+  near), so d = near / view depth), unprojected with the inverse of this frame's matrix,
+  reprojected with the previous frame's (both unjittered, so a still camera maps every pixel onto
+  itself and the history converges to the centred image). The motion of the nearest depth in the
+  3x3 neighbourhood is used (foreground edges keep their own history). The history is sampled
+  Catmull-Rom at the reprojected pixel index, clipped (YCoCg, Playdead style) into the current
+  3x3 variance box (mean +- 1.25 sigma within min/max), and blended at 0.9 with luminance weights
+  (Karis), rejected above 64 px of velocity; on a reset the frame passes through and seeds the
+  history. The D3D9 half-pixel offset the translated shaders apply to oPos is subtracted in NDC
+  on the way in and re-applied in NDC on the way out. The result goes back into the composite
+  target, so the resolve and present are unchanged; what the game draws after the composite (HUD)
+  stays unaccumulated. Cost: one copy + one fullscreen pass with 9 colour and 9 depth loads and a
+  16-tap history.
+- **Four bugs that kept it from ever working (fixed 2026-11-28; the user's clips found them).**
+  Until then "TAA" was the jitter alone, which is exactly what the user saw: many flickering
+  elements (a ceiling-line light strip showing as bright dashes in 2 of every 8 frames) and no
+  smoother edges.
+  1. The composite gate accepted only an R8G8B8A8 target; every composite was skipped ("bad
+     inputs" in the health log - 120 of 120 frames).
+  2. The snapshot "copy" pipeline was built with the TAA shader instead of a copy shader.
+  3. `ApplyRows` ignored p.w: the unprojected point is homogeneous (w = 0.156 at a sample pixel),
+     so clip.w came out around -1275 instead of 1 and every pixel was rejected (all red in the
+     `taa` = 2 view).
+  4. The history was read at the pixel index - 0.5 (between texels) and the half-pixel offset was
+     re-applied in guest pixels instead of NDC: half a pixel of drift and a blur per frame (the
+     image lost half its Laplacian energy, the portraits on the wall went soft).
+  The earlier pixel statistics (pairs of shots, Laplacian energy) all measured the jitter on its
+  own and are void; the debug views (`taa` = 2/3, docs/debugging.md) and the health log exist so
+  this cannot pass unnoticed again.
 - **Settings.** Pause > Game > Graphics has an "Anti-aliasing" row (Off / Game edges / TAA /
   TAA + edges; default Game edges, today's behaviour) driving `[Graphics] EdgeAntiAliasing` and
   `[Graphics] TemporalAA` - rows 1 and 2 are the pure pair for a live A/B. Dev builds: the live
@@ -1752,13 +1772,14 @@ Live files `script_cmd`, `teleport`, `time`, `weather`, `position`, `spawn_car`,
   car or ped ghosts briefly where the neighbourhood clamp cannot bound it (thin bright movers
   smear a frame or two). The game's own motion blur composites (`/13` etc.) read
   `motionBlurMatrix` and blur over the jittered frame; the accumulation softens that too.
-- **Checked** (laptop, headless, 1x, the player's street save + `AUTOLOOK` turning the camera at
-  0.9 rad/s): three pairs of frames 0.15 s apart mid-rotation, TAA off vs on - the share of pixels
-  changing by more than 24/255 between the pair drops 31.2->26.8 %, 17.3->12.9 %, 30.0->25.0 %
-  (temporal stability), and the frames' Laplacian energy stays within +-15 % of TAA off
-  (5.83/3.90/4.33 vs 6.20/3.30/4.92), so the reprojection tracks the camera and does not smear.
-  With the dense-matrix gate in place, the static loading art is pixel-stable with TAA on (pairs
-  2.6-2.8/255, the spinner's own animation; identical to TAA off), and a still in-game scene
-  settles to near-zero frame-to-frame change. Whole-frame GPU at 60 fps locked: 5.4-6.7 ms.
-  The user's first live report drove the 2D-blit discovery above: "the rendering is completely
-  borked including the loading screen art" - exactly the gta_im warping, gone with the gate.
+- **Checked** (2026-11-28, laptop, headless, 1x 720p, the user's save in the Algonquin apartment;
+  8 frontbuffer shots in a row, mean per-pixel change between consecutive shots):
+  - History used on 99.7 % of the screen still and 99.4 % while turning at 0.5 rad/s (`taa` = 2;
+    the rest is the HUD); reprojection offset 0 within the debug view's precision still.
+  - Still camera, scene: TAA on changes 0.1-0.4/255 between shots, what remains is Niko's idle
+    animation; looking at the loft ceiling (cables, lamps, beams) the share of pixels changing by
+    more than 24/255 drops from 0.4-1.2 % (off) to 0.0-0.2 % (on).
+  - Edges: the door frame's stair steps are gone; Laplacian energy 2.93 (off) vs 2.12 (on) still,
+    texture detail (the portraits) close to off. Turning: no ghosting or smear visible.
+  - The static loading art is pixel-stable with TAA on (the dense-matrix gate); the HUD is not
+    tinted by the debug view (drawn after the composite).
