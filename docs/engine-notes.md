@@ -1851,14 +1851,19 @@ Live files `script_cmd`, `teleport`, `time`, `weather`, `position`, `spawn_car`,
   `[Graphics] TemporalAA` - rows 1 and 2 are the pure pair for a live A/B. Dev builds: the live
   file `taa` overrides, like `edge_aa`. A resolution scale change drops the history (size-keyed)
   and the view records (the depth resolves are recreated), so the next composite resets.
-- **Resolution scale change (2026-11-28).** The pass reallocates its textures when the composite
-  target's size changes, and used to destroy its framebuffers right there, while the command list
-  being recorded could still use them. The user's game crashed (SIGSEGV on the render thread, a
-  garbage render target pointer in a queued command) ~2 minutes after switching 1440p -> 2160p;
-  toggling `resolution_scale` 1 <-> 2 every 8 s headless crashed once inside RADV's draw call
-  after 28 switches. They now go to the frame's temporary framebuffers (released after its
-  fence), as `ProcRescale` does with its own; 30 switches and 2 x 14 with a frame check after each
-  ran clean (TAA off: 14 clean as well). Not proven to be the user's crash, which happened once.
+- **Crashes on the render thread (2026-11-28).** Three SIGSEGVs in the user's game (two at 2160p,
+  one at 1440p, 10-40 minutes apart): a queued command (`SetRenderTarget`, `UnlockTextureRect`)
+  or an entry of the frame's temporary resources held garbage (float-like bytes) instead of a
+  pointer. Cause: `LocalRenderCommandQueue` (video.cpp) holds 20 commands, checked only by an
+  assert that the builds compile out. One bridge draw can queue more: the state flush alone is up
+  to 19 (booleans, 16 samplers, vertex and pixel constants), then TAA's restore of c8-c11, the
+  edge AA state, the draw and the TAA pass. The excess went past the array onto the stack and
+  was submitted as commands. Already possible before TAA (19 + edge AA + draw = 21) but rare;
+  TAA's extra commands made it frequent. Headless, a minute outdoors filled the queue several
+  times (log line `local render command queue full`, first 5). A full queue now goes to the
+  render queue first. Also fixed on the way: on a size change the TAA pass destroyed its
+  framebuffers while the command list being recorded could still use them; they now go to the
+  frame's temporary framebuffers, as `ProcRescale` does with its own.
 - **Prototype limits.** Camera reprojection only: no per-object motion vectors, so on a moving car
   or ped the history is mostly clipped and the output is close to the (unjittered, filtered)
   current frame: stable, but no accumulation there and a little softer (Laplacian while turning

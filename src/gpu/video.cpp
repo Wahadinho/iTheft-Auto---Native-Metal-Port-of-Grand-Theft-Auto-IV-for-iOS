@@ -5343,15 +5343,27 @@ struct LocalRenderCommandQueue
     RenderCommand commands[20];
     uint32_t count = 0;
 
+    // A full queue goes to the render queue first (same thread, so the order holds). A draw of the
+    // Xenos bridge can need more than 20: the state flush alone is up to 19 (booleans, 16 samplers,
+    // vertex and pixel constants), then temporal AA's constant restore, the edge AA state, the
+    // draw and the TAA pass. The old assert is compiled out, so the excess was written past the
+    // array onto the stack and submitted as commands: garbage pointers crashing the render thread.
     RenderCommand& enqueue()
     {
-        assert(count < std::size(commands));
+        if (count == std::size(commands))
+        {
+            static std::atomic<uint32_t> s_full = 0;
+            if (s_full++ < 5)
+                LOGF_IMPL(Utility, "Video", "local render command queue full ({} commands): submitted early", count);
+            submit();
+        }
         return commands[count++];
     }
 
     void submit()
     {
         g_renderQueue.enqueue_bulk(commands, count);
+        count = 0;
     }
 };
 
