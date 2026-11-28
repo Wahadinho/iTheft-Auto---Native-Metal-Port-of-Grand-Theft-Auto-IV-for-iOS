@@ -1389,6 +1389,8 @@ namespace XenosBridge
     // frame's matrices are known and the output can be accumulated (ProcTaa, xenos_taa_ps).
     static bool g_temporalAA = false;
     static uint32_t g_taaJitterIndex = 0;
+    static float g_taaClipGamma = 1.25f;   // variance box half-width (sigmas); dev: live file taa_tune "<gamma> <blend>"
+    static float g_taaHistoryBlend = 0.97f; // the still-scene history weight (xenos_taa_ps lowers it with motion)
     static int32_t g_taaFixedPhase = -1; // dev: live file taa_phase (0-7) pins the Halton phase, -1 cycles
     static std::vector<std::string> g_taaNoJitter; // dev: live file taa_nojitter, shader name patterns never jittered
     static int32_t g_overlayBiasOverride = -1;   // dev: live file overlay_bias "<constant> <slope>" (see the draw)
@@ -1496,7 +1498,7 @@ namespace XenosBridge
         float prevViewProj[16];     // +64
         float curXScale, curXOffset, curYScale, curYOffset; // +128
         float curZScale, curZOffset;                        // +144
-        float pad0[2];
+        float clipGamma, pad0; // +152: the variance box half-width in sigmas
         float prevXScale, prevXOffset, prevYScale, prevYOffset; // +160
         float curHalfX, curHalfY, prevHalfX, prevHalfY;          // +176
         float renderScale, historyBlend, velocityReject, flags; // +192
@@ -1635,7 +1637,8 @@ namespace XenosBridge
         constants.curHalfX = args.halfPixelX; constants.curHalfY = args.halfPixelY;
         constants.prevHalfX = args.halfPixelX; constants.prevHalfY = args.halfPixelY;
         constants.renderScale = ResolutionScale();
-        constants.historyBlend = 0.9f;
+        constants.historyBlend = g_taaHistoryBlend;
+        constants.clipGamma = g_taaClipGamma;
         constants.velocityReject = 64.0f;
         constants.flags = float((reset ? 1u : 0u) | (g_taaDebugView == 2 ? 2u : g_taaDebugView == 3 ? 4u : 0u));
         constants.width = int32_t(width);
@@ -5984,6 +5987,7 @@ namespace XenosBridge
         args.alphaBlendEnable = (blend & 0x1FFF1FFF) != 0x00010001 && !g_debug;
         const uint32_t colorMask = depthOnly ? 0 : Reg(RB_COLOR_MASK);
         args.colorWriteEnable = colorMask & 0xF;
+        bool alphaToMask = false; // RB_COLORCONTROL bit 4 (temporal AA dithers it, see the jitter)
         {
             // RB_COLORCONTROL: bits 0-2 alpha func, bit 3 alpha test enable, bit 4 alpha-to-mask.
             // The host shader can only do "alpha >= ref" (clip), which covers GREATER/GEQUAL, what
@@ -6014,6 +6018,7 @@ namespace XenosBridge
                 const float fade = std::bit_cast<float>(ByteSwap(alu[(256 + 39) * 4]));
                 args.alphaTest = true;
                 args.alphaRef = !s_a2mThreshold && fade < 0.999f ? -1.0f : 0.5f;
+                alphaToMask = !s_a2mThreshold;
             }
         }
         // MRT: targets 1-3 are bound up to the last one with a non-zero write mask; the ones before
@@ -6203,19 +6208,32 @@ namespace XenosBridge
                     g_device->dirtyFlags[0] = g_device->dirtyFlags[0].get() | __builtin_bitreverse64(1ull << 2);
                     taaJittered = true;
 
+                    // Alpha-to-mask under temporal AA: the hard 0.5 test of opaque cut-outs (rug
+                    // fringes, foliage, fences) flipped whole strips of a soft alpha edge with the
+                    // jitter (the user's rug border thinned to a dashed line in 2 of 8 phases), and
+                    // the neighbourhood clip discarded the history instead of averaging it. The
+                    // ordered dither, rotated with the phase (-1 - k, see XenosRecomp), changes
+                    // neighbouring pixels differently, so the clip box keeps the history, and over
+                    // the 8 phases the accumulated coverage is the alpha - the console's 2x MSAA
+                    // alpha-to-coverage, smoother still.
+                    if (alphaToMask)
+                        args.alphaRef = -1.0f - float((phase * 2) & 15);
+
                     // Overlays (depth test without depth write: emissive screens and lamps, decals,
                     // hair, sprites) sit on the surface they decorate and pass GEQUAL against GTA
                     // IV's reversed depth only by the game's own small margin (gta_emissive adds
                     // 1e-5 to clip z). The jitter eats that margin at grazing angles: the TV screen
                     // in the user's apartment (gta_emissive over the gta_spec set) lost the test in
                     // 2 of the 8 phases and showed the lit set behind it - only while the set was
-                    // jittered, whatever the overlay's own jitter. A slope-scaled bias of one pixel
-                    // towards the camera restores the margin in every phase (measured: constant
-                    // biases up to 4096 ulps or 1/16 pixel of slope did not; 1 pixel did). Faces
-                    // seen head-on have no slope and get no bias.
+                    // jittered, whatever the overlay's own jitter. A slope-scaled bias towards the
+                    // camera restores the margin. It must stay small: overlays the unjittered frame
+                    // hides must stay hidden - a dirt decal over a wall picture (gta_decal_dirt)
+                    // showed on one triangle of the picture with 1 pixel. Measured with the phase
+                    // pinned (overlay_bias): the TV needs more than 1/4 pixel of slope, the picture
+                    // breaks at 1; 1/2 holds both. Faces seen head-on have no slope, no bias.
                     if (g_overlayBiasOverride < 0 && !args.zWriteEnable && (args.zFunc == RenderComparisonFunction::GREATER_EQUAL ||
                         args.zFunc == RenderComparisonFunction::GREATER))
-                        args.slopeScaledDepthBias = 1.0f;
+                        args.slopeScaledDepthBias = 0.5f;
                 }
                 if (crossTerms != 0.0f && args.zWriteEnable)
                 {
@@ -6912,6 +6930,18 @@ void Video::XenosSwap()
                 fclose(f);
             }
             XenosBridge::g_taaFixedPhase = phase;
+            XenosBridge::g_taaClipGamma = 1.25f;
+            XenosBridge::g_taaHistoryBlend = 0.97f;
+            if (FILE* f = fopen(Debug::Live("taa_tune").c_str(), "r"))
+            {
+                float gamma = 0.0f, blend = 0.0f;
+                if (fscanf(f, "%f %f", &gamma, &blend) == 2 && gamma > 0.0f && blend >= 0.0f && blend < 1.0f)
+                {
+                    XenosBridge::g_taaClipGamma = gamma;
+                    XenosBridge::g_taaHistoryBlend = blend;
+                }
+                fclose(f);
+            }
             XenosBridge::g_overlayBiasOverride = -1;
             XenosBridge::g_taaNoJitter.clear();
             if (FILE* f = fopen(Debug::Live("taa_nojitter").c_str(), "r"))

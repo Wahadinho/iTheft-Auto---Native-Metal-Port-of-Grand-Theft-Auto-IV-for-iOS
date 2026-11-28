@@ -32,6 +32,7 @@
 #define g_PrevViewProj(INDEX) vk::RawBufferLoad<float4>(g_PushConstants.SharedConstants + 64 + (INDEX) * 16, 0x10)
 #define g_CurXScale vk::RawBufferLoad<float4>(g_PushConstants.SharedConstants + 128)
 #define g_CurZScale vk::RawBufferLoad<float2>(g_PushConstants.SharedConstants + 144)
+#define g_ClipGamma vk::RawBufferLoad<float>(g_PushConstants.SharedConstants + 152)
 #define g_PrevXScale vk::RawBufferLoad<float4>(g_PushConstants.SharedConstants + 160)
 #define g_HalfPixel vk::RawBufferLoad<float4>(g_PushConstants.SharedConstants + 176)  // xy: current, zw: previous frame
 #define g_Params vk::RawBufferLoad<float4>(g_PushConstants.SharedConstants + 192)     // x: renderScale, y: historyBlend, z: velocityReject, w: flags
@@ -46,6 +47,7 @@ cbuffer SharedConstants : register(b2, space4)
     float4 g_PrevViewProjRows[4] : packoffset(c4);
     float4 g_CurXScale : packoffset(c8);   // xScale, xOffset, yScale, yOffset (guest pixels)
     float2 g_CurZScale : packoffset(c9);   // zScale, zOffset
+    float g_ClipGamma : packoffset(c9.z);  // variance box half-width in sigmas
     float4 g_PrevXScale : packoffset(c10);
     float4 g_HalfPixel : packoffset(c11);
     float4 g_Params : packoffset(c12);
@@ -210,15 +212,25 @@ PSOutput shaderMain(in float4 position : SV_Position)
         {
             const float3 mean = m1 / 9.0;
             const float3 sigma = sqrt(max(m2 / 9.0 - mean * mean, 0.0));
-            const float3 boxLo = max(lo, mean - 1.25 * sigma);
-            const float3 boxHi = min(hi, mean + 1.25 * sigma);
+            const float3 boxLo = max(lo, mean - g_ClipGamma * sigma);
+            const float3 boxHi = min(hi, mean + g_ClipGamma * sigma);
             const float3 curY = RgbToYCoCg(cur.rgb);
-            const float3 hist = ClipToBox(RgbToYCoCg(SampleHistory(history, prevPx, maxP)), min(boxLo, curY), max(boxHi, curY));
+            const float3 histRaw = RgbToYCoCg(SampleHistory(history, prevPx, maxP));
+            const float3 clipLo = min(boxLo, curY), clipHi = max(boxHi, curY);
+            const float3 hist = ClipToBox(histRaw, clipLo, clipHi);
+
+            // History weight: g_Params.y (0.97) where the scene holds still and the history fits
+            // the box, so what changes with the jitter phase by design - dithered alpha-to-mask
+            // fringes, sub-pixel detail - averages instead of fizzing at the current frame's
+            // share; down to 0.88 with one pixel of motion or a clipped (disoccluded, changed)
+            // history, so moving content does not ghost.
+            const float clipped = saturate(length(hist - histRaw) / max(length(clipHi - clipLo) * 0.5, 1e-4));
+            const float blend = lerp(g_Params.y, min(g_Params.y, 0.88), saturate(max(velocity, clipped)));
 
             // Luminance-weighted blend (Karis): a single bright sample cannot dominate the
             // average, which is what makes thin highlights flicker through the jitter phases.
-            const float wCur = (1.0 - g_Params.y) / (1.0 + max(curY.x, 0.0));
-            const float wHist = g_Params.y / (1.0 + max(hist.x, 0.0));
+            const float wCur = (1.0 - blend) / (1.0 + max(curY.x, 0.0));
+            const float wHist = blend / (1.0 + max(hist.x, 0.0));
             const float3 blended = (curY * wCur + hist * wHist) / (wCur + wHist);
             output.color = float4(max(YCoCgToRgb(blended), 0.0), cur.a);
             output.history = output.color;

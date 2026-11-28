@@ -353,7 +353,7 @@ index e54c999..3bcf473 100644
  {
      if (g_SpecConstants() & SPEC_CONSTANT_R11G11B10_NORMAL)
 diff --git a/XenosRecomp/shader_recompiler.cpp b/XenosRecomp/shader_recompiler.cpp
-index 777050a..d1e62d0 100644
+index 777050a..d2e86ff 100644
 --- a/XenosRecomp/shader_recompiler.cpp
 +++ b/XenosRecomp/shader_recompiler.cpp
 @@ -17,7 +17,7 @@ static constexpr const char* USAGE_TYPES[] =
@@ -739,7 +739,7 @@ index 777050a..d1e62d0 100644
              if (shouldReturn)
              {
                  if (isPixelShader)
-@@ -2218,12 +2371,50 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+@@ -2218,12 +2371,55 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
                      indent();
                      out += "{\n";
  
@@ -747,6 +747,9 @@ index 777050a..d1e62d0 100644
 +                    // alpha into sample coverage with a dither, so a fading object covers that share
 +                    // of its pixels. Without MSAA an ordered 4x4 dither on the guest pixel grid
 +                    // gives the same look (GTA IV fades buildings in and out this way).
++                    // -1 - k rotates the thresholds by k (mod 16): temporal AA passes k = 2 x its
++                    // jitter phase, so over the 8 phases every pixel sees 8 evenly spaced
++                    // thresholds and the accumulated coverage is the alpha, as with MSAA.
 +                    indent();
 +                    out += "\tfloat alphaThreshold = g_AlphaThreshold;\n";
 +                    indent();
@@ -758,7 +761,9 @@ index 777050a..d1e62d0 100644
 +                    indent();
 +                    out += "\t\tuint2 ditherPos = uint2(input.iPos.xy * g_PixelPositionScale) & 3;\n";
 +                    indent();
-+                    out += "\t\talphaThreshold = (ditherMatrix[ditherPos.y * 4 + ditherPos.x] + 0.5) / 16.0;\n";
++                    out += "\t\tconst float ditherRotation = floor(-alphaThreshold - 1.0 + 0.5);\n";
++                    indent();
++                    out += "\t\talphaThreshold = (fmod(ditherMatrix[ditherPos.y * 4 + ditherPos.x] + ditherRotation, 16.0) + 0.5) / 16.0;\n";
 +                    indent();
 +                    out += "\t}\n";
                      indent();

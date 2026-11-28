@@ -1741,11 +1741,28 @@ Live files `script_cmd`, `teleport`, `time`, `weather`, `position`, `spawn_car`,
   per-family unjittering (`taa_nojitter`): the failure follows the *set's* jitter only, not the
   overlay's own, and no depth test of the draw list changes (identical traces at phases 0 and 7).
   The exact mechanism stays open (the set is drawn into the 2x MSAA G-buffer twin, the overlay
-  into the 1x light pass; their depth sample positions may differ). Measured fix: jittered
-  overlays (no depth write, GEQUAL/GREATER) get a slope-scaled depth bias of 1 pixel towards the
-  camera (`overlay_bias` sweep at phase 7: constants up to 4096 ulps and 1/16 pixel of slope did
-  not help, 65536 ulps or 1 pixel did). Faces seen head-on have no slope and get no bias; nothing
-  unjittered is biased.
+  into the 1x light pass; their depth sample positions may differ; rounding the jitter to 1/16
+  pixel, a multiple of the rasterizer's sub-pixel grid, did not help). Measured fix: jittered
+  overlays (no depth write, GEQUAL/GREATER) get a slope-scaled depth bias of **1/2 pixel** towards
+  the camera. It has a window: the TV needs more than 1/4 (`overlay_bias` sweep at phase 7), and
+  at 1 pixel a dirt decal over a wall picture (`gta_decal_dirt`, hidden in the unjittered frame)
+  showed on one triangle of the picture in phases 3 and 7 - the user's "edge of the wall picture
+  flickers" after turning ~35 degrees right from the apartment spawn. Faces seen head-on have no
+  slope and get no bias; nothing unjittered is biased.
+  **Alpha-to-mask (fixed 2026-11-28).** Opaque alpha-to-mask draws (`RB_COLORCONTROL` bit 4: the
+  apartment rug's fringe, foliage, fences) are emulated by a hard alpha test at 0.5. Under jitter
+  whole strips of a soft alpha edge flipped together - the rug border thinned to a dashed line in
+  phases 2 and 5 (the most negative y offsets) - and the neighbourhood clip threw the history away
+  instead of averaging it (rug edge: 27.5 % of its pixels flickering, 0 % with TAA off). While
+  jittered they use the ordered 4x4 dither the fades use, rotated by the phase (threshold -1 - k,
+  k = 2 x phase; XenosRecomp rotates the dither matrix by k): neighbouring pixels change
+  differently, the clip box keeps the history, and over the 8 phases the coverage is the alpha -
+  the console's 2x MSAA alpha-to-coverage, smoother still.
+  **History weight.** 0.97 where the reprojection moves less than a pixel and the history fits the
+  box, down to 0.88 with one pixel of motion or a clipped history: the dither and other
+  phase-dependent detail average out on a still screen (the near rug fringe: 4.8 % -> 0.3 % of
+  pixels flickering) without ghosting in motion (Laplacian while turning 1.6-1.8 vs 3.0-3.3 off,
+  as with a fixed 0.9).
   Shadow casters transform through `gShadowMatrix` and are untouched; the sun map is unjittered.
 - **Capture.** Every dense-matrix draw that writes the bound depth (and does not use the mirror
   clip plane) records its matrix **before the jitter** and `PA_CL_VPORT_*` registers in `g_taaViews[depthSurface]`; a
@@ -1795,6 +1812,11 @@ Live files `script_cmd`, `teleport`, `time`, `weather`, `position`, `spawn_car`,
   car or ped ghosts briefly where the neighbourhood clamp cannot bound it (thin bright movers
   smear a frame or two). The game's own motion blur composites (`/13` etc.) read
   `motionBlurMatrix` and blur over the jittered frame; the accumulation softens that too.
+- **Measuring flicker headless.** Freeze the game clock (live file `time_scale` 0.001): the
+  frames keep coming and the jitter keeps cycling, but Niko's idle animation and the camera sway
+  stop, so the spread of a few shots is the flicker alone (without it the sway inflated every
+  edge). `AUTOLOOK` turns land on slightly different angles from run to run, so a borderline
+  artifact can be present in one run and not the next: compare settings within one run.
 - **Headless comparison pitfall.** After an `AUTOLOOK` turn the game camera re-centres on its own
   some 15-20 s later, so a fixed screen box looks at something else in late shots (the "TV" box
   turned into the wall). Compare shots taken within ~10 s of the turn, and pin the jitter phase
