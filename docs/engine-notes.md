@@ -1609,3 +1609,30 @@ gamescope without limiter): 0-3 of 300 frames off per 5 s, windows where the gam
 aside; the user found it smooth. The host frame limiter is no longer used at 60 (the vblank does
 it). Live file `display_sync` (off | rate | full) and switch `DISPLAY_SYNC_LOG` in
 `docs/debugging.md`.
+
+## Script commands from the host (2026-11-28, issue #51)
+
+Mission scripts drive the game through named commands, and the host can call them the same way
+(`src/patches/gta4_script_commands.cpp`):
+
+- **Registration.** At startup `sub_827D6C90(name, handler)` registers the game commands and
+  `sub_827D76F8` the VM's own (`WAIT` and the like). Both hash the name with `sub_827D8498`
+  (joaat over the lower-cased name, `\` as `/`, a leading `"` quotes up to the next one, results
+  0 and 1 become 2 and 3) and insert `{ hash, handler }` into the table at `0x830F4FE0` with
+  `sub_827D7F48(table, hash, handler)`. 2764 commands are registered. The names are strings in
+  the image, so the table can also be read statically.
+- **Calls.** A handler gets one argument, the call context: `+0` pointer to the return value,
+  `+4` argument count, `+8` pointer to the arguments, 4 bytes each (ints, floats, handles;
+  out parameters and strings are guest pointers). `GET_CHAR_COORDINATES(ped, &x, &y, &z)` and
+  `GET_PLAYER_CHAR(index, &ped)` return through out parameters.
+- **Where.** Commands change the world, so they run on the game thread while a script runs.
+  `WAIT` (handler `0x827D4F00`) reads the running script thread from `0x830F4FBC`, and every
+  script calls it once per update. Our commands run from that handler, before the wait itself.
+  The call's guest memory comes from the guest stack.
+- **Teleports and streaming.** `SET_CHAR_COORDINATES` moves the ped at once. A target whose
+  collision isn't loaded drops it through the map: z = 0 outside Niko's apartment put him at
+  z = -64 a few seconds later.
+- Time and weather: `FORCE_TIME_OF_DAY h m` and `FORCE_WEATHER_NOW <n>` take effect on the next
+  frame (`GET_TIME_OF_DAY` and `GET_CURRENT_WEATHER` read them back).
+
+Live file `script_cmd` in `docs/debugging.md`.
