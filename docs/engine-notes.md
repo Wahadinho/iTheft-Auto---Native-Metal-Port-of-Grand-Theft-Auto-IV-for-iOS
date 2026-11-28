@@ -1698,13 +1698,21 @@ Live files `script_cmd`, `teleport`, `time`, `weather`, `position`, `spawn_car`,
 - **Jitter.** XenosRecomp tags the shaders that have `gWorldViewProj` with the trait bit
   `SHADER_TRAIT_WORLD_VIEW_PROJ` (recorded in the cache entry's spec constant mask like
   HAS_KILL / WRITES_DEPTH, never set as a spec constant). At each draw of such a shader the bridge
-  re-stages block 2 from the guest registers and adds the frame's Halton(2,3) offset:
-  rows[0] += ndcJitterX * rows[3], rows[1] += ndcJitterY * rows[3] (one guest pixel is 1/xScale in
-  NDC), amplitude +-1/2 host texel, i.e. 1/(2*scale) guest pixels, so the jitter stays within one
+  re-stages block 2 from the guest registers and adds the frame's Halton(2,3) offset to clip.xy
+  as a multiple of clip.w: in the row-vector convention that is rows[r][0] += ndcJitterX *
+  rows[r][3] and rows[r][1] += ndcJitterY * rows[r][3] for all four rows (one guest pixel is
+  1/xScale in NDC), amplitude +-1/2 host texel, i.e. 1/(2*scale) guest pixels, so the jitter stays within one
   rendered pixel at every scale. **Two exclusions, both found the hard way** (the first build
   jittered every draw with the constant, and the loading art, menus and HUD danced wildly - the
   user's report, then measured: consecutive frames of the static loading art differ by 42/255 per
   pixel with TAA on, 2.6 with it off):
+  - **The transposed formula (fixed 2026-11-28).** The first builds added j * rows[3] to rows[0]
+    (the column-vector formula). In the row-vector convention that adds p.x * j * (translation
+    row) to the clip position: an error sized by the mesh's object-space coordinates, not a
+    sub-pixel shift. The user's 720p clip of the rooftop terrace (still camera) showed it plainly:
+    the near floor slab swung by up to ~40 pixels, distant buildings by a few, repeating every 8
+    frames (the Halton period), mean frame-to-frame change 10-13/255 with nothing moving. The
+    camera-only headless checks missed it because the street scene's meshes are small.
   - Depth-writing, dense-matrix draws only. `gta_im` (the HUD, the phone, the loading spinner and
     art) **reuses the gWorldViewProj slot for a 2D blit**: c8-c10 are a diagonal pixel->NDC scale
     (c8 = (0.0015625, 0, 0, 0) for 1280 wide), c11 the offset (-1, 1, 0, 1) - and those draws
@@ -1717,7 +1725,7 @@ Live files `script_cmd`, `teleport`, `time`, `weather`, `position`, `spawn_car`,
     else would vibrate through the Halton pattern forever).
   Shadow casters transform through `gShadowMatrix` and are untouched; the sun map is unjittered.
 - **Capture.** Every jittered scene draw that writes the bound depth (and does not use the mirror
-  clip plane) records its matrix and `PA_CL_VPORT_*` registers in `g_taaViews[depthSurface]`; a
+  clip plane) records its matrix **before the jitter** and `PA_CL_VPORT_*` registers in `g_taaViews[depthSurface]`; a
   depth resolve copies the record onto the resolve texture. The composite's slot 1 is that resolve,
   so at the composite the current and previous frame's matrices are one map lookup away. The maps
   rotate at the swap; a record miss (first frame, load, cut) or a frame gap resets the history.
@@ -1725,7 +1733,9 @@ Live files `script_cmd`, `teleport`, `time`, `weather`, `position`, `spawn_car`,
   `ProcTaa`: a copy of the composite target (a bound target cannot be sampled), then
   `xenos_taa_ps` into [target, history] - the composite's clip position is reconstructed from
   depth (`z/w = (d - zOffset)/zScale`, GTA IV's reversed depth included), unprojected with the
-  inverse of this frame's matrix, reprojected with the previous frame's, the history sampled
+  inverse of this frame's matrix, reprojected with the previous frame's (both unjittered, so a
+  still camera maps every pixel onto itself and the history converges to the centred image
+  instead of following each frame's offset through a bilinear resample), the history sampled
   bilinearly there (manual, like the present pass's smooth scaling) and clamped to the current
   frame's 3x3 neighbourhood min/max, then blended at 0.85 (rejected above 64 px of velocity; on a
   reset the frame passes through and seeds the history). The D3D9 half-pixel offset the translated

@@ -5,8 +5,9 @@
 // accumulates the final composite (rage_postfx/12-19, tonemapped LDR) over frames:
 //
 // - The bridge jitters gWorldViewProj (vertex shader registers c8-c11, tagged by XenosRecomp) by
-//   a sub-pixel Halton offset each frame, and records the jittered matrix, the viewport registers
-//   it drew with and the depth surface for every scene draw. The composite's slot 1 is that depth
+//   a sub-pixel Halton offset each frame, and records the unjittered matrix, the viewport
+//   registers it drew with and the depth surface for every scene draw (reprojecting with the
+//   unjittered matrices keeps the history on the centred grid). The composite's slot 1 is that depth
 //   surface's resolve, so at the composite the current and previous frame's matrices are known.
 // - This pass reconstructs each pixel's clip position from its depth and the current frame's
 //   inverse matrix, reprojects it with the previous frame's matrix, and samples the accumulated

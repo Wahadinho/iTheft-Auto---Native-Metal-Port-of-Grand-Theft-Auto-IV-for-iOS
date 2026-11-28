@@ -1391,7 +1391,7 @@ namespace XenosBridge
     static uint32_t g_taaJitterIndex = 0;
     struct TaaView
     {
-        float rows[4][4]; // the jittered gWorldViewProj: clip = p.x*rows[0] + p.y*rows[1] + p.z*rows[2] + rows[3]
+        float rows[4][4]; // gWorldViewProj before the jitter:clip = p.x*rows[0] + p.y*rows[1] + p.z*rows[2] + rows[3]
         float xScale, xOffset, yScale, yOffset, zScale, zOffset;
     };
     static std::unordered_map<GuestSurface*, TaaView> g_taaViews;           // this frame, by depth surface
@@ -6085,7 +6085,7 @@ namespace XenosBridge
         // matrix with the depth surface it wrote for the composite's reprojection. gWorldViewProj
         // lives at c8-c11 (block 2), and no other constant is ever placed there (checked in every
         // shader's constant table); clip = p.x*rows[0] + p.y*rows[1] + p.z*rows[2] + rows[3], and
-        // shifting clip.x by j*w is rows[0] += j * rows[3].
+        // shifting clip.x by j*w is rows[r][0] += j * rows[r][3] for every row.
         // Two exclusions, found the hard way (the loading art and HUD warped through the Halton
         // pattern when they were not):
         // - Depth-writing draws only: the composite accumulates the jitter away for the scene, but
@@ -6093,10 +6093,11 @@ namespace XenosBridge
         //   point.)
         // - Dense matrices only: 2D blit shaders (gta_im: the HUD, the phone, the loading spinner
         //   and art) reuse the gWorldViewProj slot as a diagonal pixel->NDC scale in c8-c10 plus
-        //   the offset in c11, e.g. c8=(0.0015625, 0, 0, 0), c11=(-1, 1, 0, 1). There the jitter
-        //   lands in the scale entries (rows[0] += j*rows[3] changes 0.0015625 by +-50 %), which
-        //   stretches the quad instead of shifting it. A real world-view-projection is dense (the
-        //   world and view parts mix the axes); anything with all cross terms zero is a blit.
+        //   the offset in c11, e.g. c8=(0.0015625, 0, 0, 0), c11=(-1, 1, 0, 1). Such a quad is never
+        //   accumulated, so any jitter would shimmer through the Halton pattern (the first,
+        //   transposed jitter formula even stretched it by +-50 %). A real world-view-projection
+        //   is dense (the world and view parts mix the axes); anything with all cross terms zero
+        //   is a blit.
         // Mirror draws (user clip plane 0) use their own camera.
         if (g_temporalAA && vs != nullptr && vs->shaderCacheEntry != nullptr &&
             (vs->shaderCacheEntry->specConstantsMask & SHADER_TRAIT_WORLD_VIEW_PROJ) != 0 &&
@@ -6123,18 +6124,29 @@ namespace XenosBridge
                     const float ndcJitterX = jitterX / xScale;
                     const float ndcJitterY = jitterY / yScale;
 
-                    for (uint32_t k = 0; k < 4; k++)
-                        view.rows[0][k] += ndcJitterX * view.rows[3][k];
-                    for (uint32_t k = 0; k < 4; k++)
-                        view.rows[1][k] += ndcJitterY * view.rows[3][k];
+                    // Row-vector convention: clip.x and clip.y are the first two columns and w the
+                    // last, so clip.x += j * w is column 0 += j * column 3 in every row (rows[0] +=
+                    // j * rows[3] was the column-vector formula: it added p.x * j * translation, an
+                    // object-space-sized error - the floor near the camera swung by up to 40
+                    // pixels through the Halton cycle).
+                    float jittered[4][4];
+                    memcpy(jittered, view.rows, sizeof(jittered));
+                    for (uint32_t r = 0; r < 4; r++)
+                    {
+                        jittered[r][0] += ndcJitterX * jittered[r][3];
+                        jittered[r][1] += ndcJitterY * jittered[r][3];
+                    }
                     for (uint32_t r = 0; r < 4; r++)
                         for (uint32_t k = 0; k < 4; k++)
-                            g_device->vertexShaderFloatConstants[2 * 16 + r * 4 + k] = ByteSwap(std::bit_cast<uint32_t>(view.rows[r][k]));
+                            g_device->vertexShaderFloatConstants[2 * 16 + r * 4 + k] = ByteSwap(std::bit_cast<uint32_t>(jittered[r][k]));
                     // The block is staged here, not guest-dirty: apply its flag directly (the
                     // staging loop above ran already).
                     g_device->dirtyFlags[0] = g_device->dirtyFlags[0].get() | __builtin_bitreverse64(1ull << 2);
 
-                    // The composite's slot 1 resolves from this depth surface.
+                    // The composite's slot 1 resolves from this depth surface. The record keeps the
+                    // unjittered matrix: reprojecting with it keeps the history on the unjittered
+                    // grid, so the accumulation converges to the centred image instead of
+                    // following (and resampling) each frame's offset.
                     view.xScale = xScale; view.xOffset = xOffset;
                     view.yScale = yScale; view.yOffset = yOffset;
                     view.zScale = zScale; view.zOffset = zOffset;
