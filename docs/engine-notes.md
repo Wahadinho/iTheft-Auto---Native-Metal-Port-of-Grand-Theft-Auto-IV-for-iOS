@@ -1753,19 +1753,20 @@ Live files `script_cmd`, `teleport`, `time`, `weather`, `position`, `spawn_car`,
   1/2 pushed the dirt decal over the portraits; with the fix every phase is correct with no bias
   at all (TV, portraits, rug; `overlay_bias` stays as a dev knob).
   **Alpha-to-mask (2026-11-28).** Opaque alpha-to-mask draws (`RB_COLORCONTROL` bit 4: the
-  apartment rug's fringe, foliage, fences) are emulated by a hard alpha test at 0.5. Under jitter
-  whole strips of a soft alpha edge flip together, and the neighbourhood clip throws the history
-  away instead of averaging it (the rug edge measured 27.5 % of its pixels flickering, 0 % with TAA
-  off - measured while the late-jitter bug above was still in, so part of that was the split, not
-  the alpha test; the dither was kept, not re-measured on its own). While
-  jittered they use the ordered 4x4 dither the fades use, rotated by the phase (threshold -1 - k,
-  k = 2 x phase; XenosRecomp rotates the dither matrix by k): neighbouring pixels change
-  differently, the clip box keeps the history, and over the 8 phases the coverage is the alpha -
-  the console's 2x MSAA alpha-to-coverage, smoother still.
+  apartment rug's fringe, foliage, fences, sheer curtains) keep the hard alpha test at 0.5 under
+  TAA, as without it; only fading draws use the ordered 4x4 dither, rotated by the phase
+  (threshold -1 - k, k = 2 x phase; XenosRecomp rotates the dither matrix by k), so over the 8
+  phases a fade accumulates to its coverage. The first prototype dithered the opaque ones too,
+  for a rug edge that flickered on 27.5 % of its pixels - but that was the late jitter above, not
+  the test. The dither made the South Bohan apartment's curtains see-through (the window frame
+  behind them showed) and the 8-phase cycle never averaged out at weight 0.97: with the clock
+  frozen the curtains kept 5.5 % of their pixels changing by more than 2 levels (0.50 std), 0 %
+  with edge AA only. With the hard test: 0.08 % (0.11 std), the curtains opaque as with edge AA,
+  and the rug border of the user's replay 0.02 % (0.07 std). Live file `taa_a2m_dither` brings the
+  old dither back for A/B.
   **History weight.** 0.97 where the reprojection moves less than a pixel and the history fits the
   box, down to 0.88 with one pixel of motion or a clipped history: the dither and other
-  phase-dependent detail average out on a still screen (the near rug fringe: 4.8 % -> 0.3 % of
-  pixels flickering) without ghosting in motion (Laplacian while turning 1.6-1.8 vs 3.0-3.3 off,
+  phase-dependent detail average out on a still screen without ghosting in motion (Laplacian while turning 1.6-1.8 vs 3.0-3.3 off,
   as with a fixed 0.9).
   **The current frame without its jitter.** Where the history is rejected or weighs little -
   anything that moves on its own (cars, characters: camera reprojection only), disocclusions -

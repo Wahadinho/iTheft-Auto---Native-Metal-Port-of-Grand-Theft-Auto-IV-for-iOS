@@ -1396,6 +1396,7 @@ namespace XenosBridge
     static float g_taaFrameJitter[2] = {};    // its jitter (guest pixels): the TAA pass takes it back out
     static bool g_taaConstantsJittered = false; // the device's c8-c11 hold the last draw's jittered matrix
     static float g_taaJitterScale = 1.0f; // dev: live file taa_jitter_scale magnifies the jitter (who moves with whom)
+    static bool g_taaDitherOpaqueA2M = false; // dev: live file taa_a2m_dither, dither opaque alpha-to-mask too (old)
     static std::vector<std::string> g_taaNoJitter; // dev: live file taa_nojitter, shader name patterns never jittered
     static int32_t g_overlayBiasOverride = -1;   // dev: live file overlay_bias "<constant> <slope>" (see the draw)
     static float g_overlaySlopeOverride = 0.0f;
@@ -6288,15 +6289,13 @@ namespace XenosBridge
                     g_taaFrameJitter[0] = jitterX;
                     g_taaFrameJitter[1] = jitterY;
 
-                    // Alpha-to-mask under temporal AA: the hard 0.5 test of opaque cut-outs (rug
-                    // fringes, foliage, fences) flipped whole strips of a soft alpha edge with the
-                    // jitter (the user's rug border thinned to a dashed line in 2 of 8 phases), and
-                    // the neighbourhood clip discarded the history instead of averaging it. The
-                    // ordered dither, rotated with the phase (-1 - k, see XenosRecomp), changes
-                    // neighbouring pixels differently, so the clip box keeps the history, and over
-                    // the 8 phases the accumulated coverage is the alpha - the console's 2x MSAA
-                    // alpha-to-coverage, smoother still.
-                    if (alphaToMask)
+                    // Alpha-to-mask of a fading object: the ordered dither, rotated with the phase
+                    // (-1 - k, see XenosRecomp), so over the 8 phases the accumulated coverage is the
+                    // fade instead of a fixed dot pattern. Opaque cut-outs keep the hard 0.5 test, as
+                    // without temporal AA: dithering them too turned the sheer curtains of the South
+                    // Bohan apartment see-through and left the phase cycle shimmering in the
+                    // accumulation (the rug border thinning it was meant for was the late jitter).
+                    if (alphaToMask && (args.alphaRef < 0.0f || g_taaDitherOpaqueA2M))
                         args.alphaRef = -1.0f - float((phase * 2) & 15);
                 }
                 if (crossTerms != 0.0f && args.zWriteEnable)
@@ -7035,6 +7034,7 @@ void Video::XenosSwap()
                 fclose(f);
             }
             XenosBridge::g_overlayBiasOverride = -1;
+            { std::error_code ec; XenosBridge::g_taaDitherOpaqueA2M = std::filesystem::exists(Debug::Live("taa_a2m_dither"), ec); }
             XenosBridge::g_taaJitterScale = 1.0f;
             if (FILE* f = fopen(Debug::Live("taa_jitter_scale").c_str(), "r"))
             {
