@@ -1,0 +1,10 @@
+# Named places for the live file `teleport` and SETUP= (docs/debugging.md):
+#   <name> <x> <y> <z> [heading]
+# z is ground level (the player is placed there, nothing falls). Add places with the live file
+# `position`, which writes position.txt in this format without the name.
+# Measured headless with the test profile, 2026-11-28 (#51). The early-game islands raise a
+# wanted level when the player is put there.
+broker_street        900.19  -503.89  15.09  283.7   # outside Niko's first apartment (walk-out2)
+algonquin_north     -302.07  1499.15  19.77
+dukes_expressway    1199.56   299.38  34.11
+alderney_applewhite -1000.62 1002.98  20.96

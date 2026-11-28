@@ -11,7 +11,8 @@
 #
 # The game runs in build/run-x64/ (portable mode) with a copy of the profile, so your own
 # configuration and saves are never touched. The log goes to build/run-x64/reliberty.log, debug
-# triggers and outputs to build/run-x64/live (RELIBERTY_LIVE_DIR).
+# triggers and outputs to build/run-x64/live (RELIBERTY_LIVE_DIR). Named places for the live file
+# `teleport` come from test/locations.txt (RELIBERTY_LOCATIONS).
 set -u
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 SECS=$1; SHOT="$(realpath -m "$2")"; shift 2
@@ -44,6 +45,7 @@ KWIN=$!
 sleep 1.5
 env -u DISPLAY WAYLAND_DISPLAY=reliberty-test SDL_VIDEODRIVER=wayland SDL_AUDIODRIVER=dummy \
     RELIBERTY_GAMEFILES="${RELIBERTY_GAMEFILES:-$ROOT/gamefiles}" RELIBERTY_AUTOPRESS=60 \
+    RELIBERTY_LOCATIONS="${RELIBERTY_LOCATIONS:-$ROOT/test/locations.txt}" \
     "${REPLAY_ENV[@]}" "$@" ./reliberty > "$LOG" 2>&1 &
 GAME=$!
 sleep "$SECS"

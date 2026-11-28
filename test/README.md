@@ -29,6 +29,8 @@ Runs the build in a virtual KWin Wayland session (no window, no sound) in `build
 portable mode with a copy of `profile/`, and takes a screenshot after the given seconds.
 `PRESHOT="..."` runs commands first (e.g. `test/desktop/shot.sh` for more screenshots, or writing
 live files to `build/run-x64/live/`).
+Named places for the live file `teleport` are in `locations.txt` (`docs/debugging.md`); e.g.
+`PRESHOT="echo dukes_expressway > build/run-x64/live/teleport; sleep 8"`.
 
 ## Device (`device/`)
 

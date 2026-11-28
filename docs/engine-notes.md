@@ -1635,4 +1635,21 @@ Mission scripts drive the game through named commands, and the host can call the
 - Time and weather: `FORCE_TIME_OF_DAY h m` and `FORCE_WEATHER_NOW <n>` take effect on the next
   frame (`GET_TIME_OF_DAY` and `GET_CURRENT_WEATHER` read them back).
 
-Live file `script_cmd` in `docs/debugging.md`.
+- **Teleports and streaming, measured.** Moving the player, then calling `LOAD_SCENE x y z`, works
+  as the game's scripts do it: on islands far away the player stands on the street once it's
+  loaded (named places in `test/locations.txt`). The models can still be loading a few seconds
+  later (a dark view in some spots).
+- **Ground height.** `GET_GROUND_Z_FOR_3D_COORD x y start &z` (returns 1 on a hit) finds nothing in
+  the update right after `LOAD_SCENE`; the collision arrives a few updates later.
+  Starting from 200 it found a roof at 165 (-100, 0) and the ground at 10 (2100, 500). At
+  (0, 600) no start from 25-200 found anything within 15 s, yet the player landed at z 2.7-14.6
+  there (a dark view, "Nickel St"); `FREEZE_CHAR_POSITION` didn't always hold the player up
+  meanwhile. Not explained yet.
+- **Clock and weather.** `FORCE_TIME_OF_DAY` holds the clock until `RELEASE_TIME_OF_DAY`;
+  `SET_TIME_OF_DAY` lets it run on (a game minute is 2 s). `FORCE_WEATHER_NOW` holds the weather
+  until `RELEASE_WEATHER`, which leaves the current weather in place. Weather values: 0
+  extrasunny, 1 sunny, 2 sunny_windy, 3 cloudy, 4 rain, 5 drizzle, 6 foggy, 7 lightning.
+- The test profile is early in the story: a player put on a locked island gets a wanted level
+  (`SET_MAX_WANTED_LEVEL 0` through `script_cmd` prevents it).
+
+Live files `script_cmd`, `teleport`, `time`, `weather`, `position` in `docs/debugging.md`.

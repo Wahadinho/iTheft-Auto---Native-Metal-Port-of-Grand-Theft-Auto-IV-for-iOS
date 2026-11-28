@@ -23,6 +23,16 @@
 //   $name                      a value kept by an earlier out parameter
 // Arguments are not checked against the command: a missing out parameter makes the command
 // write to guest address 0. Extra argument slots read as 0. Lines starting with # are comments.
+//
+// Shortcuts, live files with one line (the log says what was done):
+//   teleport   "<x> <y> [z] [heading]" or a location name (lines `<name> <x> <y> <z> [heading]` in
+//              the file of switch LOCATIONS, else locations.txt in the debug directory). Moves
+//              the player, or the car the player is in, then loads the scene there (LOAD_SCENE);
+//              without z the player is held up until the ground there is found (up to 15 s)
+//   time       "<hh> <mm>" (the clock runs on), "<hh> <mm> freeze", "release"
+//   weather    extrasunny, sunny, sunny_windy, cloudy, rain, drizzle, foggy, lightning, 0-7, or
+//              "release"; held until released
+//   position   (touch) writes position.txt: "<x> <y> <z> <heading>" and the time and weather
 
 #include <stdafx.h>
 #include "gta4_script_commands.h"
@@ -30,6 +40,7 @@
 #include <kernel/function.h>
 #include <kernel/memory.h>
 #include <os/logger.h>
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <fstream>
@@ -304,6 +315,286 @@ namespace
         report += '\n';
     }
 
+    // Shortcuts: live files teleport, time, weather and position, a few commands each.
+
+    // FORCE_WEATHER_NOW / GET_CURRENT_WEATHER values.
+    constexpr std::array<const char*, 8> kWeathers = { "extrasunny", "sunny", "sunny_windy", "cloudy", "rain", "drizzle", "foggy", "lightning" };
+
+    Arg Int(uint32_t value) { return { Arg::Kind::Value, value }; }
+    Arg Float(float value) { return { Arg::Kind::Value, FloatBits(value) }; }
+    Arg Out() { return { Arg::Kind::OutInt }; }
+
+    // Runs a command, logging why it couldn't.
+    bool Run(std::string_view name, const std::vector<Arg>& args, Result& result)
+    {
+        std::string error;
+        if (CallByName(name, args, result, error))
+            return true;
+        LOGF_IMPL(Utility, "Script", "{}: {}", name, error);
+        return false;
+    }
+
+    bool Run(std::string_view name, const std::vector<Arg>& args)
+    {
+        Result result;
+        return Run(name, args, result);
+    }
+
+    bool PlayerPed(uint32_t& ped)
+    {
+        std::string error;
+        if (PlayerValue(true, ped, error))
+            return true;
+        LOGF_IMPL(Utility, "Script", "player: {}", error);
+        return false;
+    }
+
+    // The car the player is in, 0 on foot.
+    uint32_t PlayerCar(uint32_t ped)
+    {
+        Result in, car;
+        if (!Run("IS_CHAR_IN_ANY_CAR", { Int(ped) }, in) || in.value == 0)
+            return 0;
+        return Run("GET_CAR_CHAR_IS_USING", { Int(ped), Out() }, car) ? car.outs[1] : 0;
+    }
+
+    // Named places: lines `<name> <x> <y> <z> [heading]` in the file of switch LOCATIONS, else
+    // locations.txt in the debug directory.
+    bool FindLocation(const std::string& name, std::string& coordinates)
+    {
+        const char* path = Debug::Get("LOCATIONS");
+        std::ifstream file(path != nullptr ? std::filesystem::path(path) : Debug::LiveDirectory() / "locations.txt");
+        for (std::string line; std::getline(file, line);)
+        {
+            std::istringstream stream(line);
+            std::string first;
+            if (stream >> first && first == name)
+            {
+                std::getline(stream, coordinates);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // A teleport without z: the player (or car) is held at kSearchHeight until the collision
+    // there is in and the ground can be found. LOAD_SCENE loads it, but GET_GROUND_Z_FOR_3D_COORD
+    // only finds it on a later update; unheld, the player falls as soon as it appears.
+    constexpr float kSearchHeight = 200.0f;
+
+    struct GroundSearch
+    {
+        bool active = false;
+        float x = 0.0f, y = 0.0f;
+        uint32_t ped = 0, car = 0;
+        std::chrono::steady_clock::time_point deadline;
+    };
+
+    GroundSearch g_search;
+
+    bool Place(uint32_t ped, uint32_t car, float x, float y, float z)
+    {
+        return car != 0
+            ? Run("SET_CAR_COORDINATES", { Int(car), Float(x), Float(y), Float(z) })
+            : Run("SET_CHAR_COORDINATES", { Int(ped), Float(x), Float(y), Float(z) });
+    }
+
+    void Hold(const GroundSearch& search, bool hold)
+    {
+        if (search.car != 0)
+            Run("FREEZE_CAR_POSITION", { Int(search.car), Int(hold) });
+        else
+            Run("FREEZE_CHAR_POSITION", { Int(search.ped), Int(hold) });
+    }
+
+    // Each live poll while a search runs: the highest ground below kSearchHeight, for 15 s.
+    void SearchGround()
+    {
+        if (!g_search.active)
+            return;
+        // A probe from kSearchHeight does not always reach the street (0, 600: none in 15 s,
+        // ground at 10), so lower starts are tried too; the highest hit wins (roofs).
+        bool found = false;
+        float z = 0.0f;
+        for (const float start : { kSearchHeight, 150.0f, 100.0f, 50.0f, 25.0f })
+        {
+            Result result;
+            if (Run("GET_GROUND_Z_FOR_3D_COORD", { Float(g_search.x), Float(g_search.y), Float(start), Out() }, result) && result.value != 0)
+            {
+                found = true;
+                z = AsFloat(result.outs[3]);
+                break;
+            }
+        }
+        if (found)
+        {
+            Hold(g_search, false);
+            Place(g_search.ped, g_search.car, g_search.x, g_search.y, z);
+            LOGF_IMPL(Utility, "Script", "teleport: ground at {:.2f}", z);
+            g_search.active = false;
+        }
+        else if (std::chrono::steady_clock::now() > g_search.deadline)
+        {
+            Hold(g_search, false);
+            LOGF_IMPL(Utility, "Script", "teleport: no ground found below {:g}, released there", kSearchHeight);
+            g_search.active = false;
+        }
+    }
+
+    // "<x> <y> [z] [heading]" or "<location>". The player (or the car the player is in) is moved
+    // first and the scene (collision and models) loaded there after, as the game's scripts do.
+    void Teleport(const std::string& text)
+    {
+        std::string coordinates = text;
+        std::istringstream first(text);
+        std::string name;
+        first >> name;
+        if (!name.empty() && !isdigit(static_cast<unsigned char>(name[0])) && name[0] != '-' && name[0] != '.')
+        {
+            if (!FindLocation(name, coordinates))
+            {
+                LOGF_IMPL(Utility, "Script", "teleport: no location {}", name);
+                return;
+            }
+        }
+        std::istringstream stream(coordinates);
+        std::array<float, 4> v{};
+        size_t count = 0;
+        while (count < v.size() && stream >> v[count])
+            count++;
+        if (count < 2)
+        {
+            LOGF_IMPL(Utility, "Script", "teleport: \"{}\": <x> <y> [z] [heading] or a location", text);
+            return;
+        }
+        const float x = v[0], y = v[1], z = count >= 3 ? v[2] : kSearchHeight;
+
+        uint32_t ped;
+        if (!PlayerPed(ped))
+            return;
+        const uint32_t car = PlayerCar(ped);
+        if (g_search.active)
+            Hold(g_search, false);
+        g_search.active = false;
+        if (!Place(ped, car, x, y, z))
+            return;
+        if (count >= 4)
+        {
+            if (car != 0)
+                Run("SET_CAR_HEADING", { Int(car), Float(v[3]) });
+            else
+                Run("SET_CHAR_HEADING", { Int(ped), Float(v[3]) });
+        }
+        if (count < 3)
+        {
+            g_search = { true, x, y, ped, car, std::chrono::steady_clock::now() + std::chrono::seconds(15) };
+            Hold(g_search, true);
+        }
+        Run("LOAD_SCENE", { Float(x), Float(y), Float(z) });
+        LOGF_IMPL(Utility, "Script", "teleport{}: {:.2f} {:.2f} {}{}", car != 0 ? " (car)" : "", x, y,
+            count >= 3 ? fmt::format("{:.2f}", z) : "(ground)", count >= 4 ? fmt::format(" heading {:g}", v[3]) : "");
+    }
+
+    // "<hh> <mm> [freeze]" or "release": the clock runs on from that time, or stays there.
+    void Time(const std::string& text)
+    {
+        std::istringstream stream(text);
+        std::string first, mode;
+        stream >> first;
+        if (first == "release")
+        {
+            Run("RELEASE_TIME_OF_DAY", {});
+            LOG_IMPL(Utility, "Script", "time: released");
+            return;
+        }
+        int hour = -1, minute = 0;
+        std::istringstream(first) >> hour;
+        stream >> minute >> mode;
+        if (hour < 0 || hour > 23 || minute < 0 || minute > 59)
+        {
+            LOGF_IMPL(Utility, "Script", "time: \"{}\": <hh> <mm> [freeze] or release", text);
+            return;
+        }
+        const bool freeze = mode == "freeze";
+        if (freeze)
+        {
+            Run("FORCE_TIME_OF_DAY", { Int(hour), Int(minute) });
+        }
+        else
+        {
+            Run("RELEASE_TIME_OF_DAY", {});
+            Run("SET_TIME_OF_DAY", { Int(hour), Int(minute) });
+        }
+        LOGF_IMPL(Utility, "Script", "time: {:02}:{:02}{}", hour, minute, freeze ? " (frozen)" : "");
+    }
+
+    // "<name>" (kWeathers) or "<n>", held until "release".
+    void Weather(const std::string& text)
+    {
+        std::string name;
+        std::istringstream(text) >> name;
+        std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return char(tolower(c)); });
+        if (name == "release")
+        {
+            Run("RELEASE_WEATHER", {});
+            LOG_IMPL(Utility, "Script", "weather: released");
+            return;
+        }
+        int weather = -1;
+        for (size_t i = 0; i < kWeathers.size(); i++)
+        {
+            if (name == kWeathers[i])
+                weather = int(i);
+        }
+        if (weather < 0 && !name.empty() && isdigit(static_cast<unsigned char>(name[0])))
+            weather = atoi(name.c_str());
+        if (weather < 0 || weather >= int(kWeathers.size()))
+        {
+            LOGF_IMPL(Utility, "Script", "weather: \"{}\": extrasunny, sunny, sunny_windy, cloudy, rain, drizzle, foggy, lightning, 0-7 or release", text);
+            return;
+        }
+        Run("FORCE_WEATHER_NOW", { Int(weather) });
+        LOGF_IMPL(Utility, "Script", "weather: {} ({})", kWeathers[weather], weather);
+    }
+
+    // position.txt: "<x> <y> <z> <heading>" of the player (or the car), ready for a teleport or a
+    // locations line, then the time and weather as a comment.
+    void Position()
+    {
+        uint32_t ped;
+        if (!PlayerPed(ped))
+            return;
+        const uint32_t car = PlayerCar(ped);
+        Result where, heading, time, weather;
+        const bool ok = car != 0
+            ? Run("GET_CAR_COORDINATES", { Int(car), Out(), Out(), Out() }, where) && Run("GET_CAR_HEADING", { Int(car), Out() }, heading)
+            : Run("GET_CHAR_COORDINATES", { Int(ped), Out(), Out(), Out() }, where) && Run("GET_CHAR_HEADING", { Int(ped), Out() }, heading);
+        if (!ok || !Run("GET_TIME_OF_DAY", { Out(), Out() }, time) || !Run("GET_CURRENT_WEATHER", { Out() }, weather))
+            return;
+        const uint32_t w = weather.outs[0];
+        const std::string text = fmt::format("{:.2f} {:.2f} {:.2f} {:.1f}\n# {}, {:02}:{:02}, weather {}\n",
+            AsFloat(where.outs[1]), AsFloat(where.outs[2]), AsFloat(where.outs[3]), AsFloat(heading.outs[1]),
+            car != 0 ? "in a car" : "on foot", time.outs[0], time.outs[1], w < kWeathers.size() ? kWeathers[w] : std::to_string(w));
+        std::ofstream(Debug::Live("position.txt"), std::ios::trunc) << text;
+        LOGF_IMPL(Utility, "Script", "position: {}", text.substr(0, text.find('\n')));
+    }
+
+    // Reads and removes live file <name>; false when it doesn't exist.
+    bool TakeLive(const char* name, std::vector<std::string>& lines)
+    {
+        std::error_code ec;
+        const auto path = Debug::Live(name);
+        if (!std::filesystem::exists(path, ec))
+            return false;
+        {
+            std::ifstream file(path);
+            for (std::string line; std::getline(file, line);)
+                lines.push_back(line);
+        }
+        std::filesystem::remove(path, ec);
+        return true;
+    }
+
     void PollLive()
     {
         static auto s_next = std::chrono::steady_clock::time_point{};
@@ -313,22 +604,26 @@ namespace
             return;
         s_next = now + std::chrono::milliseconds(250);
 
-        std::error_code ec;
-        const auto path = Debug::Live("script_cmd");
-        if (!std::filesystem::exists(path, ec))
-            return;
         std::vector<std::string> lines;
+        if (TakeLive("script_cmd", lines))
         {
-            std::ifstream file(path);
-            for (std::string line; std::getline(file, line);)
-                lines.push_back(line);
+            std::string report;
+            for (const std::string& line : lines)
+                RunLine(line, s_vars, report);
+            std::ofstream(Debug::Live("script_cmd.out"), std::ios::trunc) << report;
         }
-        std::filesystem::remove(path, ec);
-
-        std::string report;
-        for (const std::string& line : lines)
-            RunLine(line, s_vars, report);
-        std::ofstream(Debug::Live("script_cmd.out"), std::ios::trunc) << report;
+        const std::pair<const char*, void (*)(const std::string&)> shortcuts[] = {
+            { "teleport", Teleport }, { "time", Time }, { "weather", Weather } };
+        for (const auto& [name, run] : shortcuts)
+        {
+            lines.clear();
+            if (TakeLive(name, lines))
+                run(lines.empty() ? std::string() : lines[0]);
+        }
+        lines.clear();
+        if (TakeLive("position", lines))
+            Position();
+        SearchGround();
     }
 }
 
