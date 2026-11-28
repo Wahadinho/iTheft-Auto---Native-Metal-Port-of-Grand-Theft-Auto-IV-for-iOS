@@ -40,7 +40,9 @@
 #define g_Size vk::RawBufferLoad<int2>(g_PushConstants.SharedConstants + 208)          // width/height
 #define g_Jitter vk::RawBufferLoad<float2>(g_PushConstants.SharedConstants + 216)      // this frame's jitter, guest pixels
 #define g_Descriptors vk::RawBufferLoad<uint3>(g_PushConstants.SharedConstants + 224)   // x: current, y: depth, z: history
+#define g_StencilDescriptor vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 236) // the game's material flags
 #define g_Previous vk::RawBufferLoad<uint3>(g_PushConstants.SharedConstants + 240)      // the last three frames' snapshots
+#define g_DynamicBlend vk::RawBufferLoad<float>(g_PushConstants.SharedConstants + 252)  // history weight cap on characters/vehicles
 
 #else
 
@@ -58,13 +60,18 @@ cbuffer SharedConstants : register(b2, space4)
     int2 g_Size : packoffset(c13);
     float2 g_Jitter : packoffset(c13.z);
     uint3 g_Descriptors : packoffset(c14);
+    uint g_StencilDescriptor : packoffset(c14.w); // stencil view of the depth: the game's material flags
     uint3 g_Previous : packoffset(c15);    // the last three frames' snapshots, newest first
+    float g_DynamicBlend : packoffset(c15.w); // history weight cap on characters and vehicles (< 0: off)
 };
 
 #define g_InvCurViewProj(INDEX) g_InvCurViewProjRows[INDEX]
 #define g_PrevViewProj(INDEX) g_PrevViewProjRows[INDEX]
 
 #endif
+
+// The stencil view of the scene depth (the same binding as the float heap, as in xenos_depth_to_color_ps).
+[[vk::binding(0, 0)]] Texture2D<uint4> g_UintTexture2DDescriptorHeap[] : register(t0, space6);
 
 #define TAA_FLAG_RESET 1
 #define TAA_FLAG_DEBUG_VIEW 2
@@ -194,7 +201,7 @@ PSOutput shaderMain(in float4 position : SV_Position)
 
     PSOutput output;
     output.color = curFiltered;
-    output.history = curFiltered;
+    output.history = float4(curFiltered.rgb, 0.0); // alpha: a character or vehicle was here (see below)
 
     const uint flags = uint(g_Params.w);
     bool used = false;
@@ -207,6 +214,8 @@ PSOutput shaderMain(in float4 position : SV_Position)
         float3 lo = 1e9, hi = -1e9;
         float nearest = -1.0;
         int2 nearestP = p;
+        Texture2D<uint4> stencil = g_UintTexture2DDescriptorHeap[g_StencilDescriptor];
+        bool dynamic = false;
         [unroll]
         for (int y = -1; y <= 1; y++)
         {
@@ -220,6 +229,7 @@ PSOutput shaderMain(in float4 position : SV_Position)
                 lo = min(lo, c);
                 hi = max(hi, c);
                 const float d = depth.Load(int3(q, 0)).r;
+                dynamic = dynamic || (stencil.Load(int3(q, 0)).r & 3) != 0;
                 if (d > nearest)
                 {
                     nearest = d;
@@ -260,8 +270,19 @@ PSOutput shaderMain(in float4 position : SV_Position)
             // three frames at most. (A clip distance learned over ~2 s did the first part too, but
             // a character's swaying edges trained it just like the jitter does: trails that took
             // ~40 frames to fade.) Moving, the snapshots no longer line up with this frame.
+            // Characters and vehicles (the game's G-buffer stencil: bit 0 pedestrian, bit 1 vehicle;
+            // its own motion blur reads the same flags) move on their own, which the camera
+            // reprojection cannot follow: their history is last frame's pose. Clipped into the 3x3
+            // box it survives wherever old and new colours are alike (an arm over the jacket, the
+            // jacket's edge over a similar wall) and faded at the still-scene rate: the smear of
+            // Niko's idle animation. Where the 3x3 holds such a pixel now, or did last frame (the
+            // history's alpha; the background a character just left), the union is off and the
+            // history weight is capped at g_DynamicBlend.
+            const bool wasDynamic = history.Load(int3(clamp(int2(round(prevPx)), int2(0, 0), maxP), 0)).a > 0.5;
+            const bool moving = g_DynamicBlend >= 0.0 && (dynamic || wasDynamic);
+
             float3 unionLo = clipLo, unionHi = clipHi;
-            if (velocity < 0.5)
+            if (velocity < 0.5 && !moving)
             {
                 const int2 q0 = clamp(int2(round(prevPx)), int2(0, 0), maxP);
                 [unroll]
@@ -292,8 +313,8 @@ PSOutput shaderMain(in float4 position : SV_Position)
             // share; down to 0.88 with one pixel of motion or a clipped (disoccluded, changed)
             // history, so moving content does not ghost.
             const float clipped = saturate(length(hist - histRaw) / max(length(unionHi - unionLo) * 0.5, 1e-4));
-            const float weak = saturate(max(velocity, clipped));
-            const float blend = lerp(g_Params.y, min(g_Params.y, 0.88), weak);
+            const float weak = moving ? 1.0 : saturate(max(velocity, clipped));
+            const float blend = moving ? min(g_Params.y, g_DynamicBlend) : lerp(g_Params.y, min(g_Params.y, 0.88), weak);
             const float3 curY = lerp(curRawY, RgbToYCoCg(curFiltered.rgb), weak);
 
             // Luminance-weighted blend (Karis): a single bright sample cannot dominate the
@@ -302,7 +323,7 @@ PSOutput shaderMain(in float4 position : SV_Position)
             const float wHist = blend / (1.0 + max(hist.x, 0.0));
             const float3 blended = (curY * wCur + hist * wHist) / (wCur + wHist);
             output.color = float4(max(YCoCgToRgb(blended), 0.0), curRaw.a);
-            output.history = output.color;
+            output.history = float4(output.color.rgb, dynamic ? 1.0 : 0.0);
             used = true;
         }
     }

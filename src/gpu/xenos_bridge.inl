@@ -1392,6 +1392,7 @@ namespace XenosBridge
     static float g_taaClipGamma = 1.25f;   // variance box half-width (sigmas); dev: live file taa_tune "<gamma> <blend>"
     static float g_taaHistoryBlend = 0.97f; // the still-scene history weight (xenos_taa_ps lowers it with motion)
     static uint32_t g_taaUnionFrames = 3;   // previous raw frames in the clip box (camera still); dev: live file taa_union
+    static float g_taaDynamicBlend = 0.5f;  // history weight cap on characters and vehicles (< 0: off); dev: taa_dynamic
     static int32_t g_taaFixedPhase = -1; // dev: live file taa_phase (0-7) pins the Halton phase, -1 cycles
     static uint32_t g_taaJitterFrame = ~0u;   // frame index of the last jittered draw
     static float g_taaFrameJitter[2] = {};    // its jitter (guest pixels): the TAA pass takes it back out
@@ -1508,6 +1509,16 @@ namespace XenosBridge
         std::unique_ptr<RenderFramebuffer> accumulate[2]; // [composite target, history 0/1]
     };
     static std::unordered_map<const RenderTexture*, TaaFramebuffers> g_taaFramebuffers;
+    // Stencil-aspect views of the scene depth resolves the pass reads (the game's material flags:
+    // bit 0 pedestrian, bit 1 vehicle, bit 7 player), keyed by the depth texture. Recreated with the
+    // resolves on a scale change; the retired views live until the next one.
+    struct TaaStencilView
+    {
+        std::unique_ptr<RenderTextureView> view;
+        uint32_t descriptor = 0;
+    };
+    static std::unordered_map<const RenderTexture*, TaaStencilView> g_taaStencilViews;
+    static std::vector<std::unique_ptr<RenderTextureView>> g_taaRetiredStencilViews;
 
     static float RadicalInverse(uint32_t i, uint32_t base)
     {
@@ -1585,9 +1596,9 @@ namespace XenosBridge
         int32_t width, height;                                   // +208
         float jitterX, jitterY; // +216: this frame's jitter, guest pixels (screen x right, y down)
         uint32_t currentDescriptor, depthDescriptor, historyDescriptor; // +224
-        uint32_t pad2;
+        uint32_t stencilDescriptor;      // +236: stencil view of the depth (the game's material flags)
         uint32_t previousDescriptors[3]; // +240: snapshots of the last three frames, newest first
-        uint32_t pad3;
+        float dynamicBlend;              // +252: history weight cap on characters and vehicles (< 0: off)
     };
     static_assert(offsetof(TaaConstants, prevViewProj) == 64);
     static_assert(offsetof(TaaConstants, curXScale) == 128);
@@ -1663,6 +1674,13 @@ namespace XenosBridge
                     g_tempFramebuffers[g_frame].push_back(std::move(accumulate));
             }
             g_taaFramebuffers.clear();
+            g_taaRetiredStencilViews.clear(); // from the scale change before, long done
+            for (auto& [key, stencil] : g_taaStencilViews)
+            {
+                g_taaRetiredStencilViews.push_back(std::move(stencil.view));
+                g_tempDescriptors[g_frame].push_back(stencil.descriptor);
+            }
+            g_taaStencilViews.clear();
             auto allocate = [&]()
             {
                 auto* texture = g_userHeap.AllocPhysical<GuestTexture>(ResourceType::Texture);
@@ -1752,6 +1770,20 @@ namespace XenosBridge
         constants.width = int32_t(width);
         constants.height = int32_t(height);
         constants.currentDescriptor = current->descriptorIndex;
+        auto& stencil = g_taaStencilViews[args.depth->texture];
+        if (stencil.view == nullptr)
+        {
+            RenderTextureViewDesc stencilDesc;
+            stencilDesc.dimension = RenderTextureViewDimension::TEXTURE_2D;
+            stencilDesc.format = args.depth->format;
+            stencilDesc.mipLevels = 1;
+            stencilDesc.stencilAspect = true;
+            stencil.view = args.depth->texture->createTextureView(stencilDesc);
+            stencil.descriptor = g_textureDescriptorAllocator.allocate();
+            g_textureDescriptorSet->setTexture(stencil.descriptor, args.depth->texture, RenderTextureLayout::SHADER_READ, stencil.view.get());
+        }
+        constants.stencilDescriptor = stencil.descriptor;
+        constants.dynamicBlend = g_taaDynamicBlend;
         constants.depthDescriptor = args.depth->descriptorIndex;
         constants.historyDescriptor = historyOld->descriptorIndex;
 
@@ -7069,6 +7101,14 @@ void Video::XenosSwap()
                 fclose(f);
             }
             XenosBridge::g_taaUnionFrames = 3;
+            XenosBridge::g_taaDynamicBlend = 0.5f;
+            if (FILE* f = fopen(Debug::Live("taa_dynamic").c_str(), "r"))
+            {
+                float blend = 0.5f;
+                if (fscanf(f, "%f", &blend) == 1)
+                    XenosBridge::g_taaDynamicBlend = std::min(blend, 0.97f);
+                fclose(f);
+            }
             if (FILE* f = fopen(Debug::Live("taa_union").c_str(), "r"))
             {
                 uint32_t frames = 3;

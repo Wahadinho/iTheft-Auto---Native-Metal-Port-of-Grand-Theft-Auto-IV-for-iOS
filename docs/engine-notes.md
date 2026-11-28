@@ -1854,6 +1854,19 @@ Live files `script_cmd`, `teleport`, `time`, `weather`, `position`, `spawn_car`,
   `[Graphics] TemporalAA` - rows 1 and 2 are the pure pair for a live A/B. Dev builds: the live
   file `taa` overrides, like `edge_aa`. A resolution scale change drops the history (size-keyed)
   and the view records (the depth resolves are recreated), so the next composite resets.
+- **Characters and vehicles (2026-11-28).** Niko's idle animation at the spawn point smeared: his
+  arm and jacket left translucent copies that faded over a few frames, with the union on or off
+  (headless bursts at the spawn view; TAA off is clean). The pass reprojects with the camera only,
+  so a character's history is last frame's pose, and clipped into the 3x3 box it survives
+  wherever the old and new colours are alike, fading at the still-scene weight. The game marks
+  them itself: the G-buffer pass writes material flags into stencil (frame dump of the depth
+  resolve's depth-as-color copy, `<address+1>`): bit 0 pedestrian, bit 1 vehicle, bit 7 the player
+  (outside: world 0, taxi 2, its driver 1, Niko 129; the apartment: 8, Niko 137), and its own
+  motion blur (`rage_postfx/13`, PLAYER_MASK) reads them. The pass gets a stencil-aspect view of
+  its depth input; where the 3x3 holds a pedestrian or vehicle pixel now, or did last frame (the
+  history's alpha, for the background a character just left), the union is off, the current
+  frame is the unjittered reconstruction, and the history weight is capped at 0.5 (live file
+  `taa_dynamic`, `< 0` off). Frozen-clock check: with the cap at 0 only Niko's figure changes.
 - **Crashes on the render thread (2026-11-28).** Three SIGSEGVs in the user's game (two at 2160p,
   one at 1440p, 10-40 minutes apart): a queued command (`SetRenderTarget`, `UnlockTextureRect`)
   or an entry of the frame's temporary resources held garbage (float-like bytes) instead of a
