@@ -620,6 +620,12 @@ Captures from the laptop (all glitches reproduce there; Turnip set aside).
     (the 37 KB uncompressed XML).
   - The table of contents is re-encrypted (AES-256-ECB x16), and the reported file size includes
     the appended data. Appending all five .gxt files (+15 MB) made the game fail at startup.
+  - One .gxt at a time relocates fine (2026-11-28, the AA row's texts): the menu keys had eaten
+    every language's padding budget and `text/spanish.gxt` no longer fit its slot (needed 2877582,
+    slot held 2877440 - already 76 bytes over before the AA row), which used to drop **all** menu
+    texts for that language. The overlay now relocates a .gxt that does not fit (+2.8 MB, startup
+    unaffected, measured headless) instead of skipping it, and logs the slot numbers; a relocation
+    warning means the next rows' texts are what pushed it out, not a failure.
 - **Why a menu jump and not a quit action.**
   - The action table (`0x820A8B28`, {name, value} pairs) has `MENUOPT_QUIT` = 20, but the
     console build ignores it.

@@ -345,15 +345,19 @@ namespace
                 continue;
             if (auto data = readEntry(index); data && PatchText(*data, keys))
             {
-                // Appending a .gxt past the archive's end breaks startup (see docs/engine-notes.md):
-                // the added keys must fit the file's slot padding.
+                // The added keys must fit the file's slot padding when they can: appending past
+                // the archive's end grows what the game reads into memory at startup (one big
+                // read of the whole archive), and appending all five .gxt files at once (+15 MB)
+                // made it fail at startup (see docs/engine-notes.md). One relocated .gxt is
+                // +~3 MB, which works - so only the languages whose padding is exhausted move.
                 const uint32_t offset = Load32(toc.data() + index * 16 + 8);
-                if (offset + data->size() > slotEnd(index))
-                {
-                    LOGF_WARNING("RpfOverlay: {} would not fit its slot with the menu texts ({} bytes), left unchanged", name, data->size());
-                    continue;
-                }
-                replace(index, *data);
+                const uint64_t end = slotEnd(index);
+                if (offset + data->size() > end)
+                    LOGF_WARNING("RpfOverlay: {} does not fit its slot with the menu texts ({} bytes, slot holds {}); relocating it past the archive's end",
+                        name, data->size(), end - offset);
+                else if (end - (offset + data->size()) < 256)
+                    LOGF_WARNING("RpfOverlay: {} fits its slot with only {} bytes to spare; the next menu texts will relocate it", name, end - (offset + data->size()));
+                replace(index, *data); // moves the file past the archive's end when it does not fit
                 changed++;
             }
             else

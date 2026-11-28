@@ -68,9 +68,12 @@ namespace
     // 4x and 8x are not offered: long 8x sessions fell through the map and hung (issue #21).
     constexpr const char* kDrawDistances[] = { "RL_DD1", "RL_DD2" };
     constexpr const char* kStreamingMemory[] = { "RL_SMCON", "RL_SM40", "RL_SM52" };
-    // Off / GTA IV's own edge blend (the default) / temporal only / temporal on top of the edge
-    // blend: the pure pair is rows 1 and 2, to compare the two live (issue #47).
-    constexpr const char* kAntiAliasing[] = { "RL_AA0", "RL_AA1", "RL_AA2", "RL_AA3" };
+    // Off (the game's own MO_OFF, so its translations are reused) / GTA IV's own edge blend (the
+    // default) / temporal only / temporal on top of the edge blend: rows 1 and 2 are the pure pair
+    // for a live comparison (issue #47). The texts are short on purpose: they are appended to
+    // every text/*.gxt of common.rpf, and the tightest slot (spanish.gxt) has only a few dozen
+    // bytes of padding left.
+    constexpr const char* kAntiAliasing[] = { "MO_OFF", "RL_AA1", "RL_AA2", "RL_AA3" };
 
     constexpr GameMenuSettings::ValueList kValueLists[] =
     {
@@ -98,7 +101,7 @@ namespace
         { "RL_MSENS", "Mouse sensitivity" }, { "RL_MINV", "Invert mouse" },
         { "RL_GYRO", "Gyro aim" }, { "RL_GSENS", "Gyro sensitivity" },
         { "RL_STREAM", "Streaming memory (needs restart)" }, { "RL_SMCON", "Console" }, { "RL_SM40", "+40 MB" }, { "RL_SM52", "+52 MB" },
-        { "RL_ANTIALIAS", "Anti-aliasing" }, { "RL_AA0", "Off" }, { "RL_AA1", "Game edges" }, { "RL_AA2", "TAA" }, { "RL_AA3", "TAA + edges" },
+        { "RL_ANTIALIAS", "Anti-aliasing" }, { "RL_AA1", "Edges" }, { "RL_AA2", "TAA" }, { "RL_AA3", "TAA+edges" },
     };
 
     constexpr int32_t kFps[] = { 30, 60 };
