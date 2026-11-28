@@ -4,6 +4,7 @@
 # is never touched), waits <seconds>, runs $PRESHOT on the device, takes a screenshot to
 # build/device-shot.ppm and stops the game.
 #   REPLAY=<name>   input recording from test/replays
+#   SETUP=<name>    setup from test/setups, run at gameplay start before the replay
 set -euo pipefail
 . "$(dirname "$0")/common.sh"
 SECS=$1; shift
@@ -13,6 +14,10 @@ EXTRA="RELIBERTY_LIVE_DIR=$LIVE"
 if [ -n "${REPLAY:-}" ]; then
     scp -q "$ROOT/test/replays/${REPLAY%.txt}.txt" "$DEV:$DIR/replays/"
     EXTRA="$EXTRA RELIBERTY_INPUT_REPLAY=$DIR/replays/${REPLAY%.txt}.txt"
+fi
+if [ -n "${SETUP:-}" ]; then
+    scp -q "$ROOT/test/setups/${SETUP%.txt}.txt" "$ROOT/test/locations.txt" "$DEV:$DIR/replays/"
+    EXTRA="$EXTRA RELIBERTY_SETUP=$DIR/replays/${SETUP%.txt}.txt RELIBERTY_LOCATIONS=$DIR/replays/locations.txt"
 fi
 ENVSETUP="E=()"
 [ -n "${RELIBERTY_DEVICE_ENV:-}" ] && ENVSETUP="mapfile -d '' E < '$RELIBERTY_DEVICE_ENV'"

@@ -1,0 +1,7 @@
+# Dukes Expressway at night in the rain, no police, clock and weather held.
+# SETUP=dukes-night-rain (test/desktop/run-headless.sh, test/device/run.sh); see test/README.md.
+SET_MAX_WANTED_LEVEL 0
+weather rain
+time 22 30 freeze
+teleport dukes_expressway
+wait 3

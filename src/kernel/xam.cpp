@@ -24,6 +24,8 @@ std::atomic<int64_t> g_gameplayStartNs{ 0 };
 extern std::atomic<bool> g_xenosCaptureActive; // gpu/xenos_bridge.inl
 std::atomic<bool> g_captureRequested{ false }; // set by the capture key (ui/game_window.cpp)
 std::atomic<bool> g_gameplayStartArmed{ false };
+// Set while a SETUP file holds gameplay start (patches/gta4_script_commands.cpp): the pad reads idle.
+std::atomic<bool> g_gameplayHeld{ false };
 
 struct XamListener : KernelObject
 {
@@ -830,6 +832,10 @@ uint32_t XamInputGetState(uint32_t userIndex, uint32_t flags, XAMINPUT_STATE* st
         if (ms > 20000 && ms < s_autoPressUntil * 1000ll && (ms % 1000) < 150)
             state->Gamepad.wButtons |= ms < 30000 ? XAMINPUT_GAMEPAD_START : XAMINPUT_GAMEPAD_A;
     }
+    // A SETUP file is running: no input until the replay starts after it (autopress would
+    // otherwise open the pause menu).
+    if (g_gameplayHeld.load(std::memory_order_relaxed))
+        state->Gamepad = {};
 
     // Testing aid: RELIBERTY_AUTOSTICK=<start s>,<end s>,<lx>,<ly>,<rx>,<ry> holds the sticks
     // (values -1..1) between the two times; several segments can be separated by ';'.

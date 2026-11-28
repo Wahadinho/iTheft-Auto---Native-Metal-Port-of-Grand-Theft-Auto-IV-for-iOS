@@ -5,6 +5,8 @@
 # Usage: test/desktop/run-headless.sh <seconds> <screenshot.ppm> [ENV=VALUE ...]
 #   BIN=<binary>       default: build/x64-dev/dist/reliberty
 #   REPLAY=<name|file> input recording from test/replays (e.g. walk-out2)
+#   SETUP=<name|file>  setup from test/setups run at gameplay start, before the replay
+#                      (e.g. dukes-night-rain)
 #   PRESHOT="cmd"      run before the final screenshot (e.g. test/desktop/shot.sh extra shots)
 #   PROFILE=<dir>      profile to copy (save/ and profile_settings.bin), default test/profile;
 #                      e.g. PROFILE=~/.local/share/reliberty to start from your own latest save
@@ -37,6 +39,10 @@ REPLAY_ENV=()
 if [ -n "${REPLAY:-}" ]; then
     replay="$REPLAY"; [ -f "$replay" ] || replay="$ROOT/test/replays/${REPLAY%.txt}.txt"
     REPLAY_ENV=(RELIBERTY_INPUT_REPLAY="$replay")
+fi
+if [ -n "${SETUP:-}" ]; then
+    setup="$SETUP"; [ -f "$setup" ] || setup="$ROOT/test/setups/${SETUP%.txt}.txt"
+    REPLAY_ENV+=(RELIBERTY_SETUP="$(realpath "$setup")")
 fi
 
 cd "$RUN"

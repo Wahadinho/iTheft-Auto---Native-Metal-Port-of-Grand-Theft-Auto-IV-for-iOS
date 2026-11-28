@@ -33,6 +33,11 @@
 //   weather    extrasunny, sunny, sunny_windy, cloudy, rain, drizzle, foggy, lightning, 0-7, or
 //              "release"; held until released
 //   position   (touch) writes position.txt: "<x> <y> <z> <heading>" and the time and weather
+//
+// Setup (see Sequence): SETUP=<file> runs the file at every gameplay start, and input replays and
+// CAPTURE_AT start when it is done (the pad reads idle meanwhile); the live file `setup` runs its
+// lines at once. Lines: the
+// shortcuts above (`teleport dukes_expressway`), script_cmd lines, `wait <seconds>`, # comments.
 
 #include <stdafx.h>
 #include "gta4_script_commands.h"
@@ -43,10 +48,14 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <deque>
 #include <fstream>
 #include <mutex>
 #include <sstream>
 #include <unordered_map>
+
+extern std::atomic<int64_t> g_gameplayStartNs; // kernel/xam.cpp
+extern std::atomic<bool> g_gameplayHeld; // kernel/xam.cpp
 
 namespace
 {
@@ -595,6 +604,111 @@ namespace
         return true;
     }
 
+    // Setup sequences: lines run in order, each a shortcut (teleport, time, weather, position), a
+    // script command line as in script_cmd, `wait <seconds>` or a # comment. A wait or a
+    // teleport's ground search holds the next line. SETUP=<file> runs its file at every gameplay
+    // start and holds the gameplay start time (input replays, CAPTURE_AT) at 0 until it is done,
+    // so a replay starts after the setup. The live file `setup` runs its lines at once.
+    struct Sequence
+    {
+        bool active = false;
+        bool holdsGameplay = false;
+        std::deque<std::string> lines;
+        std::chrono::steady_clock::time_point resume;
+        std::chrono::steady_clock::time_point started;
+    };
+
+    Sequence g_sequence;
+    int64_t g_setupStart = 0; // the gameplay start the SETUP file ran for
+
+    void StartSequence(std::vector<std::string> lines, bool holdsGameplay)
+    {
+        g_sequence = { true, holdsGameplay, std::deque<std::string>(lines.begin(), lines.end()), {}, std::chrono::steady_clock::now() };
+    }
+
+    int64_t NowNs()
+    {
+        return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    }
+
+    void StepSequence(std::unordered_map<std::string, uint32_t>& vars)
+    {
+        if (!g_sequence.active)
+            return;
+        while (true)
+        {
+            if (g_search.active || std::chrono::steady_clock::now() < g_sequence.resume)
+                return;
+            if (g_sequence.lines.empty())
+                break;
+            const std::string line = g_sequence.lines.front();
+            g_sequence.lines.pop_front();
+            std::istringstream stream(line);
+            std::string first, rest;
+            stream >> first;
+            std::getline(stream >> std::ws, rest);
+            if (first.empty() || first[0] == '#')
+                continue;
+            if (first == "wait")
+            {
+                const float seconds = float(atof(rest.c_str()));
+                g_sequence.resume = std::chrono::steady_clock::now() + std::chrono::milliseconds(int64_t(seconds * 1000.0f));
+                LOGF_IMPL(Utility, "Script", "setup: wait {:g} s", seconds);
+            }
+            else if (first == "teleport")
+                Teleport(rest);
+            else if (first == "time")
+                Time(rest);
+            else if (first == "weather")
+                Weather(rest);
+            else if (first == "position")
+                Position();
+            else
+            {
+                std::string report;
+                RunLine(line, vars, report);
+            }
+        }
+        g_sequence.active = false;
+        const float seconds = std::chrono::duration<float>(std::chrono::steady_clock::now() - g_sequence.started).count();
+        if (g_sequence.holdsGameplay)
+        {
+            g_setupStart = NowNs();
+            g_gameplayStartNs = g_setupStart;
+            g_gameplayHeld = false;
+            LOGF_IMPL(Utility, "Script", "setup done after {:.1f} s: gameplay timing (replays, CAPTURE_AT) starts now", seconds);
+        }
+        else
+        {
+            LOGF_IMPL(Utility, "Script", "setup done after {:.1f} s", seconds);
+        }
+    }
+
+    // SETUP=<file>: at every gameplay start (a save loaded), before the replay.
+    void StartSetup()
+    {
+        static const char* s_setup = Debug::Get("SETUP");
+        if (s_setup == nullptr || g_sequence.active)
+            return;
+        const int64_t start = g_gameplayStartNs.load();
+        if (start == 0 || start == g_setupStart)
+            return;
+        g_setupStart = start;
+        std::ifstream file(s_setup);
+        if (!file)
+        {
+            LOGF_IMPL(Utility, "Script", "setup: can't read {}", s_setup);
+            return;
+        }
+        std::vector<std::string> lines;
+        for (std::string line; std::getline(file, line);)
+            lines.push_back(line);
+        g_gameplayStartNs = 0;
+        g_gameplayHeld = true;
+        StartSequence(std::move(lines), true);
+        LOGF_IMPL(Utility, "Script", "setup: {} lines from {}, gameplay timing held", g_sequence.lines.size(), s_setup);
+    }
+
     void PollLive()
     {
         static auto s_next = std::chrono::steady_clock::time_point{};
@@ -623,7 +737,12 @@ namespace
         lines.clear();
         if (TakeLive("position", lines))
             Position();
+        lines.clear();
+        if (TakeLive("setup", lines))
+            StartSequence(std::move(lines), false);
+        StartSetup();
         SearchGround();
+        StepSequence(s_vars);
     }
 }
 

@@ -1652,4 +1652,12 @@ Mission scripts drive the game through named commands, and the host can call the
 - The test profile is early in the story: a player put on a locked island gets a wanted level
   (`SET_MAX_WANTED_LEVEL 0` through `script_cmd` prevents it).
 
-Live files `script_cmd`, `teleport`, `time`, `weather`, `position` in `docs/debugging.md`.
+- **Setups before replays.** `SETUP=<file>` runs at gameplay start, which is when the first 3D
+  frames appear after a save is loaded. While it runs it holds `g_gameplayStartNs` at 0, so the
+  input replay, `CAPTURE_AT` and auto-look count from its end. It also idles the pad:
+  `AUTOPRESS` taps START until 30 s, the replay would normally overwrite those taps, and without
+  this one opened the pause menu. `dukes-night-rain` takes 5 s: 1.5-2 s for the teleport and
+  load, then a 3 s wait.
+
+Live files `script_cmd`, `teleport`, `time`, `weather`, `position`, `setup` and switches `SETUP`,
+`LOCATIONS` in `docs/debugging.md`.

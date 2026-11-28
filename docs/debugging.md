@@ -55,6 +55,8 @@ XENOS_FRAME_SUMMARY = true
 | `RENDERDOC_FRAME=<n>[,<n>]` | dev builds: trigger a RenderDoc capture at the given render frame (the layer captures the next frame; captures go to `<debug dir>/renderdoc/`). Needs the RenderDoc Vulkan layer (`librenderdoc.so`); its Arch build has no Wayland support, so run the game through Xwayland (`SDL_VIDEODRIVER=x11`) |
 | `INPUT_RECORD=<file>` / `INPUT_REPLAY=<file>` | record / replay the gamepad, timed from gameplay start (see `test/replays`) |
 | `AUTOPRESS=<frames>`, `AUTOSTICK` | press A through the start screens / hold a stick |
+| `SETUP=<file>` | at every gameplay start, run the file's lines before anything else: the live-file shortcuts (`teleport dukes_expressway`, `time 22 30 freeze`, `weather rain`, `position`), `script_cmd` lines, `wait <seconds>` and `#` comments. Gameplay start (input replays, `CAPTURE_AT`) moves to when it ends, and the pad reads idle meanwhile. Examples in `test/setups` |
+| `LOCATIONS=<file>` | named places for `teleport` (default `locations.txt` in the debug directory; the test scripts pass `test/locations.txt`) |
 | `AUTOLOOK=<start s>,<end s>,<yaw rad/s>,<pitch rad/s>[;...]` | turn the camera 1:1 like the mouse (positive = right / up), timed from gameplay start; each segment adds exactly rate x duration (issue #26) |
 | `AUTOKEY=<start s>,<end s>,<action>[;...]` | hold a keyboard / mouse action (names from `src/patches/gta4_actions.inl`, e.g. `MoveUp`, `Sprint`, `Pause`, `MenuRight`) between those times after gameplay start, through the same injection as the real keys (issue #6) |
 | `CAMERA_LOOK_LOG` | log heading / pitch for every camera update that took a look delta, and `pace d=<yaw> frame=<ms>` for every on-foot camera update (`[CameraLook]`) |
@@ -138,6 +140,7 @@ too.
 | `teleport` (`<x> <y> [z] [heading]` or a name) | move the player (or the car the player is in) and load the scene there. With z the player is put exactly there: use ground-level positions from `position` or `test/locations.txt` (`<name> <x> <y> <z> [heading]`; the file of switch `LOCATIONS`, else `locations.txt` in the debug directory; `run-headless.sh` passes `test/locations.txt`). Without z the player is held up while the ground is searched, for up to 15 s: best effort, it found roofs and streets but at (0, 600) found nothing, and the player dropped |
 | `time` (`<hh> <mm> [freeze]`, `release`) | set the clock; it runs on from there, or with `freeze` stays there until `release` |
 | `weather` (`extrasunny`, `sunny`, `sunny_windy`, `cloudy`, `rain`, `drizzle`, `foggy`, `lightning`, `0`-`7`, `release`) | change the weather now and hold it until `release` |
+| `setup` (lines) | run the lines as a `SETUP` file does, at once, without holding gameplay start |
 | `position` (touch) | write `position.txt`: `<x> <y> <z> <heading>` of the player (or the car), ready for `teleport` or a `test/locations.txt` line, and the time and weather as a comment |
 | `dump_mem` (`<gpu address hex> <size hex>` lines) | write guest memory to `mem_<address>.bin` |
 | `ps_const` (`<ps name substring> c<reg>.<xyzw>=<value>` lines) | override pixel shader constants of matching draws (A/B tests) |
