@@ -1609,3 +1609,66 @@ gamescope without limiter): 0-3 of 300 frames off per 5 s, windows where the gam
 aside; the user found it smooth. The host frame limiter is no longer used at 60 (the vblank does
 it). Live file `display_sync` (off | rate | full) and switch `DISPLAY_SYNC_LOG` in
 `docs/debugging.md`.
+
+## Script commands from the host (2026-11-28, issue #51)
+
+Mission scripts drive the game through named commands, and the host can call them the same way
+(`src/patches/gta4_script_commands.cpp`):
+
+- **Registration.** At startup `sub_827D6C90(name, handler)` registers the game commands and
+  `sub_827D76F8` the VM's own (`WAIT` and the like). Both hash the name with `sub_827D8498`
+  (joaat over the lower-cased name, `\` as `/`, a leading `"` quotes up to the next one, results
+  0 and 1 become 2 and 3) and insert `{ hash, handler }` into the table at `0x830F4FE0` with
+  `sub_827D7F48(table, hash, handler)`. 2764 commands are registered. The names are strings in
+  the image, so the table can also be read statically.
+- **Calls.** A handler gets one argument, the call context: `+0` pointer to the return value,
+  `+4` argument count, `+8` pointer to the arguments, 4 bytes each (ints, floats, handles;
+  out parameters and strings are guest pointers). `GET_CHAR_COORDINATES(ped, &x, &y, &z)` and
+  `GET_PLAYER_CHAR(index, &ped)` return through out parameters.
+- **Where.** Commands change the world, so they run on the game thread while a script runs.
+  `WAIT` (handler `0x827D4F00`) reads the running script thread from `0x830F4FBC`, and every
+  script calls it once per update. Our commands run from that handler, before the wait itself.
+  The call's guest memory comes from the guest stack.
+- **Teleports and streaming.** `SET_CHAR_COORDINATES` moves the ped at once. A target whose
+  collision isn't loaded drops it through the map: z = 0 outside Niko's apartment put him at
+  z = -64 a few seconds later.
+- Time and weather: `FORCE_TIME_OF_DAY h m` and `FORCE_WEATHER_NOW <n>` take effect on the next
+  frame (`GET_TIME_OF_DAY` and `GET_CURRENT_WEATHER` read them back).
+
+- **Teleports and streaming, measured.** Moving the player, then calling `LOAD_SCENE x y z`, works
+  as the game's scripts do it: on islands far away the player stands on the street once it's
+  loaded (named places in `test/locations.txt`). The models can still be loading a few seconds
+  later (a dark view in some spots).
+- **Ground height.** `GET_GROUND_Z_FOR_3D_COORD x y start &z` (returns 1 on a hit) finds nothing in
+  the update right after `LOAD_SCENE`; the collision arrives a few updates later.
+  Starting from 200 it found a roof at 165 (-100, 0) and the ground at 10 (2100, 500). At
+  (0, 600) no start from 25-200 found anything within 15 s, yet the player landed at z 2.7-14.6
+  there (a dark view, "Nickel St"); `FREEZE_CHAR_POSITION` didn't always hold the player up
+  meanwhile. Not explained yet.
+- **Clock and weather.** `FORCE_TIME_OF_DAY` holds the clock until `RELEASE_TIME_OF_DAY`;
+  `SET_TIME_OF_DAY` lets it run on (a game minute is 2 s). `FORCE_WEATHER_NOW` holds the weather
+  until `RELEASE_WEATHER`, which leaves the current weather in place. Weather values: 0
+  extrasunny, 1 sunny, 2 sunny_windy, 3 cloudy, 4 rain, 5 drizzle, 6 foggy, 7 lightning.
+- The test profile is early in the story: a player put on a locked island gets a wanted level
+  (`SET_MAX_WANTED_LEVEL 0` through `script_cmd` prevents it).
+
+- **Setups before replays.** `SETUP=<file>` runs at gameplay start, which is when the first 3D
+  frames appear after a save is loaded. While it runs it holds `g_gameplayStartNs` at 0, so the
+  input replay, `CAPTURE_AT` and auto-look count from its end. It also idles the pad:
+  `AUTOPRESS` taps START until 30 s, the replay would normally overwrite those taps, and without
+  this one opened the pause menu. `dukes-night-rain` takes 5 s: 1.5-2 s for the teleport and
+  load, then a 3 s wait.
+
+- **Spawning.** `REQUEST_MODEL` / `HAS_MODEL_LOADED` (a few updates), then
+  `CREATE_CAR(model, x, y, z, &car, 1)` or `CREATE_CHAR(type, model, x, y, z, &ped, 1)`.
+  Model hashes are the same joaat as the command names (`GET_HASH_KEY "taxi"` = `Hash("taxi")`
+  = `0xC703DB5F`). Handles are pool index << 8 | generation byte; the vehicle pool is at
+  `*0x82EF5FE0`, and `DOES_VEHICLE_EXIST` compares the byte. `MARK_CAR_AS_NO_LONGER_NEEDED` and
+  `MARK_CHAR_AS_NO_LONGER_NEEDED` take a pointer to the handle. After them the game treats the
+  entity like traffic: 10 taxis all still existed 5 s later, and none 15 s after the player
+  teleported to another island. Cars created at the same point destroyed each other (fire), so
+  spawns queued together go side by side. They're created inside whatever script reaches `WAIT`
+  first. Releasing them at once means nothing depends on that script living on.
+
+Live files `script_cmd`, `teleport`, `time`, `weather`, `position`, `spawn_car`, `spawn_ped`,
+`setup` and switches `SETUP`, `LOCATIONS` in `docs/debugging.md`.

@@ -29,6 +29,26 @@ Runs the build in a virtual KWin Wayland session (no window, no sound) in `build
 portable mode with a copy of `profile/`, and takes a screenshot after the given seconds.
 `PRESHOT="..."` runs commands first (e.g. `test/desktop/shot.sh` for more screenshots, or writing
 live files to `build/run-x64/live/`).
+Named places for the live file `teleport` are in `locations.txt` (`docs/debugging.md`); e.g.
+`PRESHOT="echo dukes_expressway > build/run-x64/live/teleport; sleep 8"`.
+
+## Setups (`setups/`)
+
+`SETUP=<name>` (desktop and device scripts) runs `setups/<name>.txt` when gameplay starts, before
+the replay: teleport, time of day, weather, cars and peds (`spawn_car`, `spawn_ped`) and any
+script command, so a repro needs no save of its own (`docs/debugging.md`, switch `SETUP`). The replay and `CAPTURE_AT` count from the end of
+the setup.
+
+| Setup | What it does |
+|---|---|
+| `dukes-night-rain` | Dukes Expressway at 22:30 (frozen) in the rain, no wanted level |
+
+```
+SETUP=dukes-night-rain REPLAY=walk-out2 test/desktop/run-headless.sh 55 build/dukes.ppm
+```
+
+Gameplay starts about 30-35 s into a headless run and a setup takes a few seconds (5 s for the
+one above), so leave room for both before the screenshot.
 
 ## Device (`device/`)
 
