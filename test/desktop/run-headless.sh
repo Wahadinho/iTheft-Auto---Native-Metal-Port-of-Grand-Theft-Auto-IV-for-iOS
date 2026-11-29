@@ -50,7 +50,7 @@ kwin_wayland --virtual --width 1280 --height 720 --socket reliberty-test > "$RUN
 KWIN=$!
 sleep 1.5
 env -u DISPLAY WAYLAND_DISPLAY=reliberty-test SDL_VIDEODRIVER=wayland SDL_AUDIODRIVER=dummy \
-    RELIBERTY_GAMEFILES="${RELIBERTY_GAMEFILES:-$ROOT/gamefiles}" RELIBERTY_AUTOPRESS=60 \
+    RELIBERTY_GAMEFILES="${RELIBERTY_GAMEFILES:-$ROOT/gamefiles}" \
     RELIBERTY_LOCATIONS="${RELIBERTY_LOCATIONS:-$ROOT/test/locations.txt}" \
     "${REPLAY_ENV[@]}" "$@" ./reliberty > "$LOG" 2>&1 &
 GAME=$!

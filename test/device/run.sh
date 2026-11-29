@@ -22,7 +22,7 @@ fi
 ENVSETUP="E=()"
 [ -n "${RELIBERTY_DEVICE_ENV:-}" ] && ENVSETUP="mapfile -d '' E < '$RELIBERTY_DEVICE_ENV'"
 dev "pkill -9 -x reliberty; cd '$DIR' && $ENVSETUP; \
-    setsid -f env -i \"\${E[@]}\" RELIBERTY_AUTOPRESS=90 $EXTRA $* setarch -R ./reliberty > logs/test.log 2>&1; \
+    setsid -f env -i \"\${E[@]}\" $EXTRA $* setarch -R ./reliberty > logs/test.log 2>&1; \
     sleep $SECS; ${PRESHOT:-true}; bin/reliberty-shot.sh '$LIVE' '$DIR/logs/shot.ppm'; pkill -9 -x reliberty; true"
 mkdir -p "$ROOT/build"
 scp -q "$DEV:$DIR/logs/shot.ppm" "$ROOT/build/device-shot.ppm" 2>/dev/null && echo "screenshot: build/device-shot.ppm"
