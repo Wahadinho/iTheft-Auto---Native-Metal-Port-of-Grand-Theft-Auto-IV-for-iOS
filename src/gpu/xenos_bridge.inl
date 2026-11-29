@@ -1589,14 +1589,41 @@ namespace XenosBridge
     static std::unordered_map<const RenderTexture*, TaaFramebuffers> g_taaFramebuffers;
     // Stencil-aspect views of the scene depth resolves the pass reads (the game's material flags:
     // bit 0 pedestrian, bit 1 vehicle, bit 7 player), keyed by the depth texture. Recreated with the
-    // resolves on a scale change; the retired views live until the next one.
+    // resolves on a scale change. Retired into this frame's temporaries and destroyed before the
+    // depth image: keeping them until the next scale change destroyed the view after the image.
     struct TaaStencilView
     {
         std::unique_ptr<RenderTextureView> view;
         uint32_t descriptor = 0;
     };
     static std::unordered_map<const RenderTexture*, TaaStencilView> g_taaStencilViews;
-    static std::vector<std::unique_ptr<RenderTextureView>> g_taaRetiredStencilViews;
+
+    // Framebuffers reference the composite target and history; stencil views reference the depth
+    // resolves. Both are released with this frame's temporaries (after its fence) and destroyed
+    // before those images. Called from ProcRescale, so the views share the depth resolves' batch
+    // even when this frame's composite has not run yet, and from ProcTaa when only the history
+    // size changed.
+    static void RetireTaaTargets()
+    {
+        for (auto& [key, framebuffers] : g_taaFramebuffers)
+        {
+            for (auto& copy : framebuffers.copy)
+                if (copy != nullptr)
+                    g_tempFramebuffers[g_frame].push_back(std::move(copy));
+            for (auto& accumulate : framebuffers.accumulate)
+                if (accumulate != nullptr)
+                    g_tempFramebuffers[g_frame].push_back(std::move(accumulate));
+        }
+        g_taaFramebuffers.clear();
+        for (auto& [key, stencil] : g_taaStencilViews)
+        {
+            if (stencil.view != nullptr)
+                g_tempTextureViews[g_frame].push_back(std::move(stencil.view));
+            if (stencil.descriptor != 0)
+                g_tempDescriptors[g_frame].push_back(stencil.descriptor);
+        }
+        g_taaStencilViews.clear();
+    }
 
     static float RadicalInverse(uint32_t i, uint32_t base)
     {
@@ -1741,24 +1768,10 @@ namespace XenosBridge
                 if (texture != nullptr)
                     g_tempResources[g_frame].push_back(texture);
             g_taaHistoryIndex = 0;
-            // Keyed by the target texture, which changes with the scale. Released with this frame's
-            // temporaries, after its fence, as ProcRescale does: the command list being recorded
-            // may still use them (destroying them here was undefined behaviour in the driver).
-            for (auto& [key, framebuffers] : g_taaFramebuffers)
-            {
-                for (auto& copy : framebuffers.copy)
-                    g_tempFramebuffers[g_frame].push_back(std::move(copy));
-                for (auto& accumulate : framebuffers.accumulate)
-                    g_tempFramebuffers[g_frame].push_back(std::move(accumulate));
-            }
-            g_taaFramebuffers.clear();
-            g_taaRetiredStencilViews.clear(); // from the scale change before, long done
-            for (auto& [key, stencil] : g_taaStencilViews)
-            {
-                g_taaRetiredStencilViews.push_back(std::move(stencil.view));
-                g_tempDescriptors[g_frame].push_back(stencil.descriptor);
-            }
-            g_taaStencilViews.clear();
+            // Released with this frame's temporaries, after its fence. Destroying the views here
+            // was undefined behaviour in the driver, and holding them until the next scale change
+            // destroyed them after the depth image.
+            RetireTaaTargets();
             auto allocate = [&]()
             {
                 auto* texture = g_userHeap.AllocPhysical<GuestTexture>(ResourceType::Texture);
@@ -6942,6 +6955,7 @@ namespace XenosBridge
     {
         std::vector<GuestResource*>* resources;
         std::vector<uint32_t>* descriptors; // extra descriptors (depth-as-color stencil views)
+        std::vector<std::unique_ptr<RenderTextureView>>* views; // those views, destroyed before the images
     };
 
     static void ApplyResolutionScaleChange()
@@ -7004,6 +7018,7 @@ namespace XenosBridge
 
         auto* resources = new std::vector<GuestResource*>();
         auto* descriptors = new std::vector<uint32_t>();
+        auto* views = new std::vector<std::unique_ptr<RenderTextureView>>();
         for (auto& [key, surface] : g_surfaces)
             if (surface != nullptr)
                 resources->push_back(surface);
@@ -7023,6 +7038,8 @@ namespace XenosBridge
         {
             if (entry.texture != nullptr)
                 resources->push_back(entry.texture);
+            if (entry.stencilView != nullptr)
+                views->push_back(std::move(entry.stencilView));
             if (entry.stencilDescriptorIndex != 0)
                 descriptors->push_back(entry.stencilDescriptorIndex);
         }
@@ -7074,7 +7091,7 @@ namespace XenosBridge
         LOGF_IMPL(Utility, "Xenos", "resolution scale {} -> {}: {} render targets and resolve textures recreated", ResolutionScale(), requested, resources->size());
         g_resolutionScale = requested;
 
-        RescaleArgs args{ resources, descriptors };
+        RescaleArgs args{ resources, descriptors, views };
         RenderCommand cmd;
         cmd.type = RenderCommandType::XenosRescale;
         cmd.xenos.args = g_intermediaryUploadAllocator.allocate(&args, sizeof(args));
@@ -7106,10 +7123,16 @@ namespace XenosBridge
         g_dirtyStates.renderTargetAndDepthStencil = true;
         for (uint32_t descriptor : *args.descriptors)
             g_tempDescriptors[g_frame].push_back(descriptor);
+        for (auto& view : *args.views)
+            if (view != nullptr)
+                g_tempTextureViews[g_frame].push_back(std::move(view));
         for (GuestResource* resource : *args.resources)
             g_tempResources[g_frame].push_back(resource);
+        // Same batch as the depth resolves above. ProcTaa may not run this frame (pause menu).
+        RetireTaaTargets();
         delete args.resources;
         delete args.descriptors;
+        delete args.views;
     }
 
 }
