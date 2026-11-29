@@ -1998,3 +1998,33 @@ point-sampled one texel per guest pixel. Far shadow edges stayed chunky at 4K.
   3x, `walk-rot4` at 3x): tree crown and car shadows in every case, no self-shadowing on Niko
   with the 2x map, 75 GPU passes in every 3x frame (the per-draw version split the caster pass
   into ~8 more).
+
+## Draw-constant uploads (2026-11-29)
+
+Foliage and the sun-shadow casters are one draw per tree or prop. The frame-time graph drops into
+the 40s there while the GPU time stays well under the frame: on a 120 Hz display a frame that
+misses 16.7 ms is released a refresh later (25 ms, 40 fps) and then waits, so neither processor
+looks busy.
+
+Each such draw rewrites its world matrix, and the render thread turned that into a scalar
+byte-swap of the **whole** vertex-constant buffer (4 KB) and a fresh upload. A caster that also
+rewrites `gShadowMatrix` at c60 uploaded the fourteen blocks between the two as well. With temporal
+AA on, the jitter was applied after that upload and flushed again, so every scene draw paid it
+twice. The camera view-projection the jitter records (`gWorld^-1 * gWorldViewProj`) was inverted
+in double precision on every depth-writing draw, even though the draws of one depth surface agree.
+
+- The host keeps a byte-swapped copy of the constant buffers. A draw swaps only the dwords that
+  changed, and skips the upload when the bytes are the ones already uploaded (the shadow matrix
+  is rewritten every caster and usually has not changed). The GPU buffer is still the whole
+  constant block, copied from that host image.
+- Dirty blocks go out as contiguous runs, not as the span from the first dirty block to the last.
+- The jitter is written into c8-c11 before the draw's single flush. The view-projection inverse
+  runs once per depth surface per frame; `taa` = 2 still checks every draw (the spread log).
+  Frame stats log the kilobytes actually byte-swapped next to the upload counts.
+- **Measured** (laptop, headless, 1x, `walk-out2`, TAA on; the same replay on the previous build).
+  Once outside, both stay on the 16.7 ms cap (GPU ~11 ms, so the swap was not the limit at 720p).
+  Per frame, ~3100 draws: vertex-constant uploads 1975 -> 1319. This build byte-swapped 396 KB
+  of vertex constants and 297 KB of pixel constants; the previous one swapped the whole buffer
+  on every upload (1975 x 4 KB of vertex constants, 1323 x 3.5 KB of pixel constants). Temporal
+  AA still accumulated (the health log is silent once every composite succeeds; the first
+  window, mostly loading, was 8 accumulated and the usual first-frame reset).
