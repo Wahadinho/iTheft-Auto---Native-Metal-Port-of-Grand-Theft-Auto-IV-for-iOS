@@ -81,6 +81,10 @@ CONFIG_DEFINE("Graphics", bool, TemporalAA, false, false);
 // and blend them (bilinear PCF) instead of one texel per tap, so shadow edges are gradients
 // instead of texel-sized steps at high resolutions.
 CONFIG_DEFINE("Graphics", bool, ShadowFiltering, true, false);
+// ShadowMapResolution: size of the sun shadow map relative to the guest 1280x1280 map.
+// 0 = native (one guest texel, the console's map), 1 = 2x at any scene scale, 2 = the scene's
+// resolution scale. Native is the default: a finer map needs the PCF bias (issue #3, issue #48).
+CONFIG_DEFINE("Graphics", int32_t, ShadowMapResolution, 0, false);
 // AdrenoGmemRendering: let Turnip (Adreno GPUs) render in tiles (GMEM). Off by default: direct
 // (sysmem) rendering is faster for GTA IV's many small draws.
 CONFIG_DEFINE("Graphics", bool, AdrenoGmemRendering, false, true);

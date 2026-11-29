@@ -18,7 +18,7 @@ XENOS_FRAME_SUMMARY = true
 | `XENOS_TRACE_FRAMES=<n,...>` | full draw trace of these frame numbers |
 | `XENOS_TRACE_CONSTANTS=<name,...>` | traced frames (and captures) always log VS/PS float constants, by default for every draw as changes since the previous draw (`tools/trace_constants.py <log> <draw>` rebuilds a draw's full set); with names, only for draws whose shader file name contains one of these, each with all non-zero constants |
 | `XENOS_TRACE_VERTICES=<name>` | in traced frames, log every vertex (stream 0, guest words) and the indices of draws whose vertex shader name contains this |
-| `XENOS_SHADOW_MAP_SCALED` | keep the sun shadow map the sun pass samples (`1A733000`) at the internal scale instead of guest resolution (A/B for issue #3) |
+| `XENOS_SHADOW_MAP_SCALED` | force the sun shadow map to the scene's resolution scale (`full` in Pause > Game > PC settings; issue #48). Without it the map follows `[Graphics] ShadowMapResolution` |
 | `XENOS_SHADOW_HOST_HALF_PIXEL` | offset the sun shadow map geometry by half a host pixel again (old behaviour: a shadow wedge through the followed car at 3x, issue #3); live: `shadow_half_pixel` |
 | `XENOS_NO_COLOR_EXP_BIAS` | ignore the RB_COLOR_INFO exponent bias (old behaviour, A/B) |
 | `XENOS_CONTIGUOUS_MRT` | old MRT rule: stop binding extra targets at the first one with a zero write mask (A/B) |
@@ -133,7 +133,8 @@ too.
 | `taa_a2m_dither` (exists) | alpha-to-mask uses the old dither on the guest pixel grid, opaque cut-outs included (dotted roads at a raised scale, see-through sheer curtains, shimmer), A/B |
 | `overlay_bias` (`<constant> <slope>`) | depth bias (host units: constant ulps, slope in pixels) for every draw that tests depth GEQUAL/GREATER without writing it, jittered or not (temporal AA no longer biases them itself) |
 | `shadow_filter` (0 or 1) | live override of `[Graphics] ShadowFiltering` (bilinear PCF of the sun shadow compares) |
-| `shadow_bias` (number) | depth bias of the filtered sun shadow compares (default 0; units of the stored shadow map value) |
+| `shadow_bias` (number) | depth bias of the filtered sun shadow compares (units of the stored shadow map value). Absent: 0 for the native map, 0.0002 for a finer one (the guest texel margin, issue #3). A file replaces that, including 0 |
+| `shadow_map` (`native`, `2x`, `full`) | live override of `[Graphics] ShadowMapResolution` (issue #48). `native` is the guest 1280 map, `2x` is twice that at any scene scale, `full` matches the render resolution |
 | `resolution_scale` (number) | switch the internal resolution scale (1, 1.5, 2, 3) at the next frame, as Pause > Game > PC settings does |
 | `shadow_half_pixel` (`host`, `guest`, `mirror`) | half-pixel offset of the sun shadow map geometry: `guest` (default, the fix for issue #3), `host` (old), `mirror` (the guest correction in the opposite direction, for sign checks) |
 | `texture_log`, `stream_log` (exist) | the `XENOS_TEXTURE_LOG` / `STREAM_LOG` logs while the file exists (looked at every 32 frames / once a second), to switch them on in a game that is already running; both carry `t<ms>` (SDL ticks) to line them up |

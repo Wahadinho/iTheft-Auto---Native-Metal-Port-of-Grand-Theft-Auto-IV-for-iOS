@@ -731,6 +731,12 @@ void Config::CreateCallbacks()
         def->Value = best;
     };
 
+    Config::ShadowMapResolution.Callback = [](ConfigDef<int32_t>* def)
+    {
+        if (def->Value < 0 || def->Value > 2)
+            def->Value = 0;
+    };
+
     Config::DrawDistance.Callback = [](ConfigDef<int32_t>* def)
     {
         static constexpr int32_t kScales[] = { 1, 2 }; // 4x and 8x: issue #21

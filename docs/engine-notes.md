@@ -1963,3 +1963,32 @@ rejected the rotating pattern instead of averaging it. Fading draws now dither a
 pixel grid, rotated with the TAA phase as before (threshold `-1 - k`; `-33 - k` is the guest grid,
 the dev file `taa_a2m_dither`). Opaque cut-outs keep the hard test at 0.5.
 
+## Sun shadow map resolution (2026-11-29, issue #48)
+
+The map the sun pass samples stayed 1280x1280 at every integer scene scale (issue #3): a finer
+map let surfaces shadow themselves, because the compare has no bias and part of the game's
+margin is the guest texel. The casters were still rasterised at the scene scale and the resolve
+point-sampled one texel per guest pixel (`k * p + k / 2`). At 3x that depth pass was 3-5 ms,
+and on a full view the frame sat over the 16.7 ms slot.
+
+`[Graphics] ShadowMapResolution` (Pause > Game > PC settings > Shadow map):
+
+- **Native** (0, the default). The shadow depth and `shadowsmartblit` render at guest resolution,
+  into a stand-in surface when the scene scale is not 1. The stored map stays 1280. The
+  half-pixel correction is already half a guest pixel, and at scale 1 that extra term is zero,
+  which is the console's offset.
+- **2x** (1). The same pass at twice the guest size, including when the scene is 3x or 1.5x.
+  The resolve only point-downsamples by an integer, so 3x scene to a 2x map cannot be a
+  downsample of the scene surface; the stand-in is the source.
+- **Full** (2). The pass stays on the scene surface and the stored map is the scene scale.
+  `RELIBERTY_XENOS_SHADOW_MAP_SCALED` forces this.
+
+The scene depth and the shadow depth are the same EDRAM surface, so the stand-in is a second
+host texture. It is used only for draws whose viewport is the square 1280 map. `shadowsmartblit`
+also fills local-light tiles, and a 320-pitch surface is the reflection and the blurred frame
+copy: redirecting those redrew them at the shadow scale (a blurry, misplaced layer of the
+picture). The G-buffer is unchanged.
+
+A map finer than native loses the guest texel margin (about 2e-4 of the stored value). While
+`shadow_bias` is absent, 2x and full use 0.0002; the file replaces it, including with 0.
+`shadow_map` (`native`, `2x`, `full`) overrides the setting live.
