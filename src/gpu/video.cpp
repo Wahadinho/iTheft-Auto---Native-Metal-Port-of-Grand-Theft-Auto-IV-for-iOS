@@ -351,6 +351,7 @@ static uint32_t ProfileFrame()
 static struct
 {
     uint32_t framebufferChanges, pipelineBinds, vsUploads, psUploads, sharedUploads, vertexBinds, indexBinds, flushes;
+    uint64_t vsSwapBytes, psSwapBytes; // guest constants actually byte-swapped (not the whole buffer)
 } g_renderCounters;
 
 static RenderViewport g_viewport(0.0f, 0.0f, 1280.0f, 720.0f);
@@ -359,6 +360,21 @@ static int32_t g_depthBias;
 static float g_slopeScaledDepthBias;
 static uint32_t g_vertexShaderConstants[0x400];
 static uint32_t g_pixelShaderConstants[0x380];
+// Host-endian copy of the guest (big-endian) constant arrays. A draw uploads this whole buffer,
+// because the shader can read any register, but only the dwords a command actually changed are
+// byte-swapped into it. Foliage and shadow casters are one draw per object: swapping all 4 KB
+// of vertex constants for each of them, in a scalar loop, was several milliseconds on the render
+// thread while the GPU sat idle.
+static uint32_t g_vertexShaderConstantsHost[0x400];
+static uint32_t g_pixelShaderConstantsHost[0x380];
+static bool g_vertexConstantsHostReady = false;
+static bool g_pixelConstantsHostReady = false;
+
+static void ByteSwapConstants(uint32_t* destination, const uint32_t* source, uint32_t bytes)
+{
+    for (uint32_t i = 0; i < bytes / 4; i++)
+        destination[i] = ByteSwap(source[i]);
+}
 static SharedConstants g_sharedConstants;
 // Xenos draws set the D3D9 half-pixel offset themselves (from the viewport, see XenosBridge::ProcDraw).
 static bool g_halfPixelOffsetOverride = false;
@@ -3600,8 +3616,9 @@ void Video::Present()
             sum / 300, sorted[150], sorted[284], sorted[296], sorted[299],
             s_gpuMs / 300, s_gpuMaxMs, s_recordWaitMs / 300, s_swapWaitMs / 300, s_fenceWaitMs / 300, s_presentThreadWaitMs / 300);
         const auto& c = g_renderCounters;
-        LOGF_IMPL(Utility, "Video", "per frame: {} draws flushed, {} framebuffer changes, {} pipeline binds, {} vs / {} ps / {} shared constant uploads, {} vertex / {} index buffer binds",
+        LOGF_IMPL(Utility, "Video", "per frame: {} draws flushed, {} framebuffer changes, {} pipeline binds, {} vs / {} ps / {} shared constant uploads ({} / {} KB byte-swapped), {} vertex / {} index buffer binds",
             c.flushes / 300, c.framebufferChanges / 300, c.pipelineBinds / 300, c.vsUploads / 300, c.psUploads / 300, c.sharedUploads / 300,
+            c.vsSwapBytes / 300 / 1024, c.psSwapBytes / 300 / 1024,
             c.vertexBinds / 300, c.indexBinds / 300);
         g_renderCounters = {};
         s_recordWaitMs = s_swapWaitMs = s_fenceWaitMs = s_presentThreadWaitMs = s_gpuMs = s_gpuMaxMs = 0;
@@ -5398,39 +5415,45 @@ static void FlushRenderStateForMainThread(GuestDevice* device, LocalRenderComman
         }
     }
 
-    uint64_t dirtyFlags = device->dirtyFlags[0].get();
-    if (dirtyFlags != 0)
+    // One command per contiguous run of dirty blocks. A shadow caster writes the world matrix
+    // (block 0) and gShadowMatrix (block 15); the old span uploaded the 14 blocks between them too.
+    auto enqueueRuns = [&](uint64_t dirtyFlags, int maxBlock, const uint32_t* constants, bool vertex)
     {
-        int startRegister = std::countl_zero(dirtyFlags);
-        int endRegister = 64 - std::countr_zero(dirtyFlags);
-
-        uint32_t index = startRegister * 16;
-        uint32_t size = (endRegister - startRegister) * 64;
-
-        auto& cmd = queue.enqueue();
-        cmd.type = RenderCommandType::SetVertexShaderConstants;
-        cmd.setVertexShaderConstants.memory = g_intermediaryUploadAllocator.allocate(&device->vertexShaderFloatConstants[index], size);
-        cmd.setVertexShaderConstants.index = index;
-        cmd.setVertexShaderConstants.size = size;
-
+        while (dirtyFlags != 0)
+        {
+            const int start = std::countl_zero(dirtyFlags);
+            if (start >= maxBlock)
+                break;
+            const int run = std::min<int>(std::countl_one(dirtyFlags << start), maxBlock - start);
+            const uint32_t index = uint32_t(start) * 16;
+            const uint32_t size = uint32_t(run) * 64;
+            auto& cmd = queue.enqueue();
+            if (vertex)
+            {
+                cmd.type = RenderCommandType::SetVertexShaderConstants;
+                cmd.setVertexShaderConstants.memory = g_intermediaryUploadAllocator.allocate(constants + index, size);
+                cmd.setVertexShaderConstants.index = index;
+                cmd.setVertexShaderConstants.size = size;
+            }
+            else
+            {
+                cmd.type = RenderCommandType::SetPixelShaderConstants;
+                cmd.setPixelShaderConstants.memory = g_intermediaryUploadAllocator.allocate(constants + index, size);
+                cmd.setPixelShaderConstants.index = index;
+                cmd.setPixelShaderConstants.size = size;
+            }
+            const int consumed = start + run;
+            dirtyFlags = consumed >= 64 ? 0 : dirtyFlags & ((1ull << (64 - consumed)) - 1);
+        }
+    };
+    if (const uint64_t dirtyFlags = device->dirtyFlags[0].get())
+    {
+        enqueueRuns(dirtyFlags, 64, device->vertexShaderFloatConstants, true);
         device->dirtyFlags[0] = 0;
     }
-
-    dirtyFlags = device->dirtyFlags[1].get();
-    if (dirtyFlags != 0)
+    if (const uint64_t dirtyFlags = device->dirtyFlags[1].get())
     {
-        int startRegister = std::countl_zero(dirtyFlags);
-        int endRegister = std::min(56, 64 - std::countr_zero(dirtyFlags));
-
-        uint32_t index = startRegister * 16;
-        uint32_t size = (endRegister - startRegister) * 64;
-
-        auto& cmd = queue.enqueue();
-        cmd.type = RenderCommandType::SetPixelShaderConstants;
-        cmd.setPixelShaderConstants.memory = g_intermediaryUploadAllocator.allocate(&device->pixelShaderFloatConstants[index], size);
-        cmd.setPixelShaderConstants.index = index;
-        cmd.setPixelShaderConstants.size = size;
-
+        enqueueRuns(dirtyFlags, 56, device->pixelShaderFloatConstants, false);
         device->dirtyFlags[1] = 0;
     }
 }
@@ -5510,8 +5533,15 @@ static void ProcSetVertexShaderConstants(const RenderCommand& cmd)
 {
     auto& args = cmd.setVertexShaderConstants;
     assert((args.index * sizeof(uint32_t) + args.size) <= sizeof(g_vertexShaderConstants));
+    // The game rewrites gShadowMatrix on every caster. Identical bytes stay in the host copy and
+    // the draw does not upload.
+    if (args.size == 0 || memcmp(&g_vertexShaderConstants[args.index], args.memory, args.size) == 0)
+        return;
 
     memcpy(&g_vertexShaderConstants[args.index], args.memory, args.size);
+    ByteSwapConstants(g_vertexShaderConstantsHost + args.index, g_vertexShaderConstants + args.index, args.size);
+    g_renderCounters.vsSwapBytes += args.size;
+    g_vertexConstantsHostReady = true;
     g_dirtyStates.vertexShaderConstants = true;
 }
 
@@ -5519,8 +5549,13 @@ static void ProcSetPixelShaderConstants(const RenderCommand& cmd)
 {
     auto& args = cmd.setPixelShaderConstants;
     assert((args.index * sizeof(uint32_t) + args.size) <= sizeof(g_pixelShaderConstants));
+    if (args.size == 0 || memcmp(&g_pixelShaderConstants[args.index], args.memory, args.size) == 0)
+        return;
 
     memcpy(&g_pixelShaderConstants[args.index], args.memory, args.size);
+    ByteSwapConstants(g_pixelShaderConstantsHost + args.index, g_pixelShaderConstants + args.index, args.size);
+    g_renderCounters.psSwapBytes += args.size;
+    g_pixelConstantsHostReady = true;
     g_dirtyStates.pixelShaderConstants = true;
 }
 
@@ -5645,14 +5680,28 @@ static void FlushRenderStateForRenderThread()
 
     if (g_dirtyStates.vertexShaderConstants)
     {
-        auto vertexShaderConstants = g_uploadAllocators[g_frame].allocate<true>(g_vertexShaderConstants, sizeof(g_vertexShaderConstants), 0x100);
+        // The command list is new each frame, so the first draw rebinds even when nothing changed.
+        // Later draws upload only because a register changed; the host copy already holds the rest.
+        if (!g_vertexConstantsHostReady)
+        {
+            ByteSwapConstants(g_vertexShaderConstantsHost, g_vertexShaderConstants, sizeof(g_vertexShaderConstants));
+            g_vertexConstantsHostReady = true;
+            g_renderCounters.vsSwapBytes += sizeof(g_vertexShaderConstants);
+        }
+        auto vertexShaderConstants = g_uploadAllocators[g_frame].allocate<false>(g_vertexShaderConstantsHost, uint32_t(sizeof(g_vertexShaderConstantsHost)), 0x100);
         SetRootDescriptor(vertexShaderConstants, 0);
         ++g_renderCounters.vsUploads;
     }
 
     if (g_dirtyStates.pixelShaderConstants)
     {
-        auto pixelShaderConstants = g_uploadAllocators[g_frame].allocate<true>(g_pixelShaderConstants, sizeof(g_pixelShaderConstants), 0x100);
+        if (!g_pixelConstantsHostReady)
+        {
+            ByteSwapConstants(g_pixelShaderConstantsHost, g_pixelShaderConstants, sizeof(g_pixelShaderConstants));
+            g_pixelConstantsHostReady = true;
+            g_renderCounters.psSwapBytes += sizeof(g_pixelShaderConstants);
+        }
+        auto pixelShaderConstants = g_uploadAllocators[g_frame].allocate<false>(g_pixelShaderConstantsHost, uint32_t(sizeof(g_pixelShaderConstantsHost)), 0x100);
         SetRootDescriptor(pixelShaderConstants, 1);
         ++g_renderCounters.psUploads;
     }

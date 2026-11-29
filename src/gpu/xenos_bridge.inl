@@ -6001,8 +6001,16 @@ namespace XenosBridge
         g_device->dirtyFlags[1] = g_device->dirtyFlags[1].get() | __builtin_bitreverse64(dirtyConstants.pixel);
         g_device->dirtyFlags[2] = g_device->dirtyFlags[2].get() | samplerDirty;
 
+        // Flushed once, after the temporal-AA jitter below has patched c8-c11. Flushing here and
+        // again after the jitter uploaded every scene draw's vertex constants twice (foliage is
+        // thousands of those draws). Early outs flush on the way out so a skipped draw still
+        // publishes the constants it copied.
         LocalRenderCommandQueue queue;
-        FlushRenderStateForMainThread(g_device, queue);
+        const auto flushAndSubmit = [&]()
+        {
+            FlushRenderStateForMainThread(g_device, queue);
+            queue.submit();
+        };
 
         // Draw arguments (copied: the command runs later on the render thread).
         DrawArgs args{};
@@ -6035,7 +6043,7 @@ namespace XenosBridge
                 static uint32_t s_logged = 0;
                 if (s_logged++ < 10)
                     LOGF_IMPL(Utility, "Xenos", "stream skipped: const {} address 0x{:08X} size 0x{:X}", layout->streams[i].fetchConstant, address, size);
-                queue.submit();
+                flushAndSubmit();
                 return;
             }
             uint32_t dec3nOffsets[16];
@@ -6138,7 +6146,7 @@ namespace XenosBridge
                 ++g_skippedDraws;
                 ++g_skipRect;
                 watch.drop = DrawDrop::Rect;
-                queue.submit();
+                flushAndSubmit();
                 return;
             }
             const uint32_t rects = info.count / 3;
@@ -6154,7 +6162,7 @@ namespace XenosBridge
                     ++g_skippedDraws;
                     ++g_skipRect;
                     watch.drop = DrawDrop::Rect;
-                    queue.submit();
+                    flushAndSubmit();
                     return;
                 }
                 auto* out = reinterpret_cast<uint8_t*>(g_intermediaryUploadAllocator.allocate(rects * 4 * stride));
@@ -6492,12 +6500,17 @@ namespace XenosBridge
                         jittered[r][0] += ndcJitterX * jittered[r][3];
                         jittered[r][1] += ndcJitterY * jittered[r][3];
                     }
+                    // The flush below is the draw's only one, so this is what the GPU gets. Same
+                    // matrix and same phase as the previous draw: leave the uploaded block alone.
+                    uint32_t jitteredWords[16];
                     for (uint32_t r = 0; r < 4; r++)
                         for (uint32_t k = 0; k < 4; k++)
-                            g_device->vertexShaderFloatConstants[2 * 16 + r * 4 + k] = ByteSwap(std::bit_cast<uint32_t>(jittered[r][k]));
-                    // Uploaded by the second flush below: the constants were flushed before this
-                    // point.
-                    g_device->dirtyFlags[0] = g_device->dirtyFlags[0].get() | __builtin_bitreverse64(1ull << 2);
+                            jitteredWords[r * 4 + k] = ByteSwap(std::bit_cast<uint32_t>(jittered[r][k]));
+                    if (memcmp(&g_device->vertexShaderFloatConstants[2 * 16], jitteredWords, sizeof(jitteredWords)) != 0)
+                    {
+                        memcpy(&g_device->vertexShaderFloatConstants[2 * 16], jitteredWords, sizeof(jitteredWords));
+                        g_device->dirtyFlags[0] = g_device->dirtyFlags[0].get() | __builtin_bitreverse64(1ull << 2);
+                    }
                     taaJittered = true;
                     // Screen shift in guest pixels: NDC x maps by xScale, NDC y by yScale (negative,
                     // y down), so both come out as jitterX / jitterY.
@@ -6529,29 +6542,38 @@ namespace XenosBridge
                     // that was a moving car or a character, the whole frame reprojected with its
                     // motion. gWorld (c0-c3, set together with it) takes it back out: the view-
                     // projection is gWorld^-1 * gWorldViewProj, the same for every draw of the
-                    // frame, and static geometry reprojects exactly whatever is drawn last.
-                    if (TaaViewProjection(aluConstants, view))
+                    // frame (they agree to ~2e-7). One inverse per depth surface per frame: a
+                    // tree is a draw, and the double inverse was on every one of them. The debug
+                    // view still checks every draw (the spread log). The viewport is the last
+                    // draw's; the matrix stays the first successful one.
+                    auto recorded = g_taaViews.find(depthSurface);
+                    if (g_taaDebugView == 0 && recorded != g_taaViews.end())
+                    {
+                        recorded->second.xScale = view.xScale;
+                        recorded->second.xOffset = view.xOffset;
+                        recorded->second.yScale = view.yScale;
+                        recorded->second.yOffset = view.yOffset;
+                        recorded->second.zScale = view.zScale;
+                        recorded->second.zOffset = view.zOffset;
+                        recorded->second.shader = view.shader;
+                    }
+                    else if (TaaViewProjection(aluConstants, view))
                         g_taaViews[depthSurface] = view;
                 }
             }
         }
 
-        // The jittered matrix goes out with this draw: the constants were flushed above, before the
-        // jitter was known, so a second flush uploads it. (Until this, the jitter only reached the
-        // next draw, and only when the game did not rewrite c8-c11 in between: the first draw
-        // after each matrix change stayed unjittered, the following draws with that matrix were
-        // jittered. Surfaces and their overlays fell on different sides of that split, so the TV
-        // screen, the dirt decal over the wall pictures and the rug won or lost their depth tests
-        // through the Halton pattern.) Block 2 keeps its jittered values on the device until the
-        // game rewrites it; a following draw that must not be jittered gets the guest's back.
-        if (!taaJittered && g_taaConstantsJittered)
+        // Block 2 keeps its jittered values on the device until the game rewrites it; a following
+        // draw that must not be jittered gets the guest's back. One flush for the draw, jitter
+        // included (a second flush here uploaded every scene draw's constants twice).
+        if (!taaJittered && g_taaConstantsJittered &&
+            memcmp(&g_device->vertexShaderFloatConstants[2 * 16], aluConstants + 2 * 16, 64) != 0)
         {
             memcpy(&g_device->vertexShaderFloatConstants[2 * 16], aluConstants + 2 * 16, 64);
             g_device->dirtyFlags[0] = g_device->dirtyFlags[0].get() | __builtin_bitreverse64(1ull << 2);
         }
         g_taaConstantsJittered = taaJittered;
-        if (g_device->dirtyFlags[0].get() != 0)
-            FlushRenderStateForMainThread(g_device, queue);
+        FlushRenderStateForMainThread(g_device, queue);
 
         if (g_temporalAA && g_taaDebugView != 0 && !taaJittered && args.zEnable && g_taaLastFrame != g_frameIndex &&
             vs != nullptr && vs->shaderCacheEntry != nullptr && GetDepthSurface() != nullptr)
