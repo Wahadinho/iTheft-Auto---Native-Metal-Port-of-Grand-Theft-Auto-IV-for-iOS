@@ -72,7 +72,7 @@ XENOS_FRAME_SUMMARY = true
 | `XENOS_NO_CONSTANT_FETCHES` | old vertex fetch for inputs missing from the declaration |
 | `XENOS_CLAMP_BLEND_SOURCE` | old 7e3 blend clamping |
 | `XENOS_DUMP_FETCHES=<shader>` | log original and patched vertex fetches of matching shaders |
-| `XENOS_A2M_THRESHOLD` | alpha-to-mask as a hard alpha test at 0.5 for every draw (old behaviour); by default a fading draw (pixel shader `globalScalars.x`, c39.x, below 1) blends its colour by that alpha, and only a fully faded pixel is discarded. Opaque cut-outs stay a hard test at 0.5 (issue #34) |
+| `XENOS_A2M_THRESHOLD` | alpha-to-mask as a hard alpha test at 0.5 for every draw (old behaviour); by default a fading draw (pixel shader `globalScalars.x`, c39.x, below 1) gets an ordered 4x4 dither on the host pixel grid, rotated with temporal AA's phase. Opaque cut-outs stay a hard test at 0.5 (issues #34, #56) |
 | `XENOS_NO_CLIP_PLANES` | ignore the user clip planes (`PA_CL_CLIP_CNTL` UCP_ENA): old behaviour, mirrors show the wall behind them (issue #28) |
 | `XENOS_REFLECTION_SCALED` | keep planar reflections (surfaces drawn with a user clip plane) at the internal scale instead of resolving them to guest resolution (old behaviour at 2-4x: streaks in mirrors, issue #28) |
 | `XENOS_NO_TEXTURES`, `XENOS_NO_STENCIL`, `XENOS_NO_CULL`, `XENOS_NO_DEPTH_TEST`, `XENOS_NO_MRT`, `XENOS_NO_ALPHA_TEST`, ... | turn one emulated feature off (A/B tests) |
@@ -130,7 +130,7 @@ too.
 | `taa_jitter_scale` (float) | multiplies temporal AA's jitter (20: ~9 pixels), to see which draws move together; 1 or no file: normal |
 | `taa_dynamic` (`<weight>`) | temporal AA's history weight cap on pedestrians and vehicles (the game's G-buffer stencil flags, and where they were last frame); default 0.5, 0 = no history there, negative = off |
 | `taa_union` (`<frames>`) | temporal AA's clip box also spans the previous 0-3 frames' snapshots while the camera is still (sub-pixel detail that some jitter phases miss); default 3, 0 is the plain clip |
-| `taa_a2m_dither` (exists) | alpha-to-mask fades use the ordered 4x4 dither again, and opaque cut-outs are dithered too (dotted roads, see-through sheer curtains, shimmer), A/B |
+| `taa_a2m_dither` (exists) | alpha-to-mask uses the old dither on the guest pixel grid, opaque cut-outs included (dotted roads at a raised scale, see-through sheer curtains, shimmer), A/B |
 | `overlay_bias` (`<constant> <slope>`) | depth bias (host units: constant ulps, slope in pixels) for every draw that tests depth GEQUAL/GREATER without writing it, jittered or not (temporal AA no longer biases them itself) |
 | `shadow_filter` (0 or 1) | live override of `[Graphics] ShadowFiltering` (bilinear PCF of the sun shadow compares) |
 | `shadow_bias` (number) | depth bias of the filtered sun shadow compares (default 0; units of the stored shadow map value) |

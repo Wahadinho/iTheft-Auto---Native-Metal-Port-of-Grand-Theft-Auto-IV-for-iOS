@@ -353,7 +353,7 @@ index e54c999..3bcf473 100644
  {
      if (g_SpecConstants() & SPEC_CONSTANT_R11G11B10_NORMAL)
 diff --git a/XenosRecomp/shader_recompiler.cpp b/XenosRecomp/shader_recompiler.cpp
-index 777050a..d2e86ff 100644
+index 777050a..386a4f3 100644
 --- a/XenosRecomp/shader_recompiler.cpp
 +++ b/XenosRecomp/shader_recompiler.cpp
 @@ -17,7 +17,7 @@ static constexpr const char* USAGE_TYPES[] =
@@ -739,18 +739,21 @@ index 777050a..d2e86ff 100644
              if (shouldReturn)
              {
                  if (isPixelShader)
-@@ -2218,12 +2371,55 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+@@ -2218,12 +2371,61 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
                      indent();
                      out += "{\n";
  
 +                    // A negative threshold is alpha-to-mask (RB_COLORCONTROL bit 4): the Xenos turns
 +                    // alpha into sample coverage with a dither, so a fading object covers that share
-+                    // of its pixels. Without MSAA an ordered 4x4 dither on the guest pixel grid
++                    // of its pixels. Without MSAA an ordered 4x4 dither
 +                    // gives the same look (GTA IV fades buildings in and out this way).
 +                    // -1 - k rotates the thresholds by k (mod 16): temporal AA passes k = 2 x its
 +                    // jitter phase, so over the 8 phases every pixel sees 8 evenly spaced
 +                    // thresholds and the accumulated coverage is the alpha, as with MSAA.
-+                    indent();
++                    // The pattern is on the host pixel grid (fine at a raised resolution scale);
++                    // -33 - k puts it on the guest pixel grid instead (the old, coarser pattern).
+                     indent();
+-                    out += "\tclip(output.oC0.w - g_AlphaThreshold);\n";
 +                    out += "\tfloat alphaThreshold = g_AlphaThreshold;\n";
 +                    indent();
 +                    out += "\tif (alphaThreshold < 0.0)\n";
@@ -759,15 +762,18 @@ index 777050a..d2e86ff 100644
 +                    indent();
 +                    out += "\t\tconst float ditherMatrix[16] = { 0.0, 8.0, 2.0, 10.0, 12.0, 4.0, 14.0, 6.0, 3.0, 11.0, 1.0, 9.0, 15.0, 7.0, 13.0, 5.0 };\n";
 +                    indent();
-+                    out += "\t\tuint2 ditherPos = uint2(input.iPos.xy * g_PixelPositionScale) & 3;\n";
++                    out += "\t\tfloat ditherRotation = floor(-alphaThreshold - 1.0 + 0.5);\n";
 +                    indent();
-+                    out += "\t\tconst float ditherRotation = floor(-alphaThreshold - 1.0 + 0.5);\n";
++                    out += "\t\tconst bool ditherGuest = ditherRotation >= 32.0;\n";
++                    indent();
++                    out += "\t\tditherRotation -= ditherGuest ? 32.0 : 0.0;\n";
++                    indent();
++                    out += "\t\tuint2 ditherPos = uint2(input.iPos.xy * (ditherGuest ? g_PixelPositionScale : 1.0)) & 3;\n";
 +                    indent();
 +                    out += "\t\talphaThreshold = (fmod(ditherMatrix[ditherPos.y * 4 + ditherPos.x] + ditherRotation, 16.0) + 0.5) / 16.0;\n";
 +                    indent();
 +                    out += "\t}\n";
-                     indent();
--                    out += "\tclip(output.oC0.w - g_AlphaThreshold);\n";
++                    indent();
 +                    out += "\tclip(output.oC0.w - alphaThreshold);\n";
  
                      indent();

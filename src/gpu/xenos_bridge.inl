@@ -1398,7 +1398,7 @@ namespace XenosBridge
     static float g_taaFrameJitter[2] = {};    // its jitter (guest pixels): the TAA pass takes it back out
     static bool g_taaConstantsJittered = false; // the device's c8-c11 hold the last draw's jittered matrix
     static float g_taaJitterScale = 1.0f; // dev: live file taa_jitter_scale magnifies the jitter (who moves with whom)
-    static bool g_taaDitherOpaqueA2M = false; // dev: live file taa_a2m_dither, dither opaque alpha-to-mask too (old)
+    static bool g_taaDitherOpaqueA2M = false; // dev: live file taa_a2m_dither, the old guest-grid dither, opaque alpha-to-mask too
     static std::vector<std::string> g_taaNoJitter; // dev: live file taa_nojitter, shader name patterns never jittered
     static int32_t g_overlayBiasOverride = -1;   // dev: live file overlay_bias "<constant> <slope>" (see the draw)
     static float g_overlaySlopeOverride = 0.0f;
@@ -6131,21 +6131,22 @@ namespace XenosBridge
         const uint32_t colorMask = depthOnly ? 0 : Reg(RB_COLOR_MASK);
         args.colorWriteEnable = colorMask & 0xF;
         bool alphaToMask = false; // RB_COLORCONTROL bit 4 (temporal AA dithers it, see the jitter)
-        bool smoothFade = false; // fading alpha-to-mask: blend RT0 by the shader alpha instead of dithering
         {
             // RB_COLORCONTROL: bits 0-2 alpha func, bit 3 alpha test enable, bit 4 alpha-to-mask.
             // The host shader can only do "alpha >= ref" (clip), which covers GREATER/GEQUAL, what
             // games use for cut-outs. Alpha-to-mask (foliage, fences, and GTA IV's fade of buildings
             // and roads: globalScalars.x times the texture and vertex alpha) has no MSAA here.
             // A hard test at 0.5 cut a fading surface to nothing until the fade crossed 0.5, then to
-            // patches (issue #34). An ordered 4x4 dither covered the right share of pixels, which
-            // reads as a smooth fade on a building drawn over its low-detail model, but on a road
-            // or any large flat surface it is a dotted pattern (and, while the fade is low, a black
-            // surface that only fills in up close). Temporal AA rotates that pattern, so it shimmers.
-            // Fading draws now blend RT0 by the shader's own alpha (the coverage the 360's 2x MSAA
-            // resolve averages) and still discard only a fully faded pixel. Opaque cut-outs keep the
-            // hard 0.5 test: dithering them punched holes in sheer curtains. RELIBERTY_XENOS_A2M_THRESHOLD
-            // restores the hard test for every draw; the live file taa_a2m_dither restores the dither.
+            // patches (issue #34). Fading draws (see below) get an ordered 4x4 dither instead: the
+            // threshold -1 makes the shader cover that share of its pixels (XenosRecomp), so every
+            // G-buffer target, depth and stencil fade together, as with the 360's sample coverage.
+            // The pattern is on the host pixel grid: on the guest grid it was 3x3 blocks at 3x, dots
+            // on far roads that temporal AA could not average (issue #54). Blending RT0 instead
+            // (#54) left normals, specular and depth at full strength over the whole draw, so a
+            // fading building was lit as if complete over a dark albedo until the fade ended (#56).
+            // Opaque cut-outs keep the hard 0.5 test: dithering them punched holes in sheer curtains.
+            // RELIBERTY_XENOS_A2M_THRESHOLD restores the hard test for every draw; the live file
+            // taa_a2m_dither the old guest-grid dither (opaque cut-outs too).
             static const bool s_noAlphaTest = Debug::Get("XENOS_NO_ALPHA_TEST") != nullptr;
             static const bool s_a2mThreshold = Debug::Get("XENOS_A2M_THRESHOLD") != nullptr;
             const uint32_t colorControl = Reg(RB_COLORCONTROL);
@@ -6161,20 +6162,13 @@ namespace XenosBridge
             }
             else if (colorControl & 0x10)
             {
-                // Only while the object fades (globalScalars.x, PS c39.x, below 1). The blend is
-                // RT0 only: the G-buffer's other targets store normals and specular with an alpha
-                // that is not the coverage (often 0), so blending them would drop the write.
+                // Only while the object fades (globalScalars.x, PS c39.x, below 1).
                 const auto* alu = reinterpret_cast<const uint32_t*>(g_memory.base + 0x7FC80000 + SHADER_CONSTANT_ALU * 4);
                 const float fade = std::bit_cast<float>(ByteSwap(alu[(256 + 39) * 4]));
                 args.alphaTest = true;
                 alphaToMask = !s_a2mThreshold;
-                if (alphaToMask && fade < 0.999f && !g_taaDitherOpaqueA2M && !args.alphaBlendEnable && !g_debug)
-                {
-                    args.alphaRef = 1.0f / 256.0f; // the shader clips alpha < ref; keep a fully faded pixel out
-                    smoothFade = true;
-                }
-                else
-                    args.alphaRef = !s_a2mThreshold && fade < 0.999f ? -1.0f : 0.5f;
+                // -1: dither on the host grid; -33: on the guest grid (dev, taa_a2m_dither).
+                args.alphaRef = !s_a2mThreshold && fade < 0.999f ? (g_taaDitherOpaqueA2M ? -33.0f : -1.0f) : 0.5f;
             }
         }
         // MRT: targets 1-3 are bound up to the last one with a non-zero write mask; the ones before
@@ -6202,20 +6196,6 @@ namespace XenosBridge
             // RB_BLENDCONTROL1..3 (0x2209-0x220B): each MRT target has its own blend.
             static const bool s_sharedBlend = Debug::Get("XENOS_SHARED_BLEND") != nullptr;
             args.extraBlend[i] = (s_sharedBlend || g_debug) ? 0 : (Reg(0x2209 + i) | 0x80000000u);
-        }
-
-        // Fading alpha-to-mask: RT0 blends by the pixel shader's alpha (already the coverage,
-        // globalScalars.x * texture alpha * vertex alpha, and the exponent bias puts it back
-        // before the blend). The other targets stay a replace: their alpha is not that coverage.
-        if (smoothFade)
-        {
-            args.alphaBlendEnable = true;
-            args.srcBlend = RenderBlend::SRC_ALPHA;
-            args.destBlend = RenderBlend::INV_SRC_ALPHA;
-            args.blendOp = RenderBlendOperation::ADD;
-            args.srcBlendAlpha = RenderBlend::ONE;
-            args.destBlendAlpha = RenderBlend::ZERO;
-            args.blendOpAlpha = RenderBlendOperation::ADD;
         }
 
         // 7e3 render targets (k_2_10_10_10_FLOAT(_AS_16_16_16_16)) hold [0, 31.875]; the host keeps
@@ -6383,12 +6363,13 @@ namespace XenosBridge
                     g_taaFrameJitter[0] = jitterX;
                     g_taaFrameJitter[1] = jitterY;
 
-                    // Dev file taa_a2m_dither: the old ordered dither, rotated with the phase
-                    // (-1 - k, see XenosRecomp). The default fade blends instead (no phase pattern
-                    // to shimmer). Opaque cut-outs keep the hard 0.5 test: dithering them turned the
-                    // sheer curtains of the South Bohan apartment see-through.
+                    // Alpha-to-mask of a fading object: the ordered dither, rotated with the phase
+                    // (-1 - k, see XenosRecomp), so over the 8 phases the accumulated coverage is the
+                    // fade. Opaque cut-outs keep the hard 0.5 test (dev file taa_a2m_dither dithers
+                    // them too, on the guest grid): dithering them turned the sheer curtains of the
+                    // South Bohan apartment see-through.
                     if (alphaToMask && (args.alphaRef < 0.0f || g_taaDitherOpaqueA2M))
-                        args.alphaRef = -1.0f - float((phase * 2) & 15);
+                        args.alphaRef = (g_taaDitherOpaqueA2M ? -33.0f : -1.0f) - float((phase * 2) & 15);
                 }
                 if (crossTerms != 0.0f && args.zWriteEnable)
                 {

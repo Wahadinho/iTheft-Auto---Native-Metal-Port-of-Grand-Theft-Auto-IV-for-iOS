@@ -1937,3 +1937,29 @@ already the coverage, and the exponent bias is applied before the blend) and cli
 below 1/256. Normals and specular stay a replace. Opaque cut-outs (foliage, fences, curtains)
 keep the hard test at 0.5. `XENOS_A2M_THRESHOLD` is the hard test for every draw;
 `taa_a2m_dither` brings the dither back.
+
+## Buildings late again: the RT0 blend of the fade (2026-11-29, issue #56)
+
+User report after #54: while driving, buildings get their detail late, closer the faster you go
+(the #34 symptom). Streaming and frame time were the same as before #54; the live file
+`taa_a2m_dither` (the #34 dither) fixed it in game.
+
+The fade is time-based: a building's `globalScalars.x` rises by about 1/128 per frame (roughly two
+seconds from 0 to 1), so at speed it is still fading when close. #54 blended only RT0 (albedo) by the shader alpha and clipped only alpha
+below 1/256, so everything else the draw writes stayed a full replace over every pixel of the model:
+depth, stencil (material ID), normals (RT1) and specular (RT2). The sun pass reads RT0's colour
+only; it lit each pixel with the new model's normal and position at full strength over an albedo
+that was mostly what RT0 held before, often the cleared G-buffer, since the sky is drawn later
+only where depth is still clear. The building looked complete in shape but dark and flat until the
+fade reached 1. A G-buffer cannot be blended into a composite; only coverage composites, and the
+360's lighting reads one resolved sample per pixel, so it covered pixels too. Forcing every `gta_`
+draw to fade 0.4 (`ps_const`) shows it on foliage: blended weed cards become dark blobs of the whole
+card, the dither leaves them see-through.
+
+What separates the far roads of #54 from the buildings is not the draw but the scale of the
+pattern: the #34 dither was on the guest pixel grid, 3x3 host pixels per cell at 3x, so a 12-pixel
+dot pattern, and temporal AA's 3x3 neighbourhood fell inside one guest pixel, so its clip box
+rejected the rotating pattern instead of averaging it. Fading draws now dither again, on the host
+pixel grid, rotated with the TAA phase as before (threshold `-1 - k`; `-33 - k` is the guest grid,
+the dev file `taa_a2m_dither`). Opaque cut-outs keep the hard test at 0.5.
+
