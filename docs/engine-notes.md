@@ -2029,15 +2029,18 @@ in double precision on every depth-writing draw, even though the draws of one de
   AA still accumulated (the health log is silent once every composite succeeds; the first
   window, mostly loading, was 8 accumulated and the usual first-frame reset).
 
-## Resolution switch crash: Vulkan create vs destroy (2026-11-29)
+## Resolution switch crash: stencil view outlives its image (2026-11-29)
 
-Switching render resolution 2160 -> 1440 -> 2160 crashed on the way back to 2160 (HTPC, SIGSEGV
-in `vkDestroyImageView`, render thread; the log stops while the command processor is still
-creating the new scale's surfaces). The old surfaces are freed on the render thread a couple of
-frames after the change, and the command processor creates the new ones on its own thread at the
-same time. `vkCreate*` / `vkDestroy*` / `vkUpdateDescriptorSets` all need the device externally
-synchronized; overlapping them faults the driver (Steam's fossilize layer is in the process).
-Plume now takes one lock around those calls.
+Switching 2160 -> 1440 -> 2160 crashed on the way back to 2160 (HTPC, SIGSEGV in
+`vkDestroyImageView` on the render thread). The 14:00 core is `g_taaRetiredStencilViews.clear()`
+inside ProcTaa, in a build that already locks Vulkan create and destroy. Those views are the
+stencil aspect of the scene depth resolves. The first switch stashes the resolves and frees them
+two frames later; the views stayed until the next switch, so the way back destroyed a view whose
+image was already gone. A device lock does not make that destroy valid.
+
+The views now join the same deferred batch as the images, and that batch drops framebuffers and
+views before the images. The depth-as-color stencil views were destroyed on the command processor
+at the moment of the switch (while frames in flight still sampled them); they take the same path.
 
 ## 4K at one street corner (2026-11-29)
 
