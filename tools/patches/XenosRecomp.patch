@@ -133,7 +133,7 @@ index a8b87a6..49f757b 100644
          writeAllBytes(output, f.out.data(), f.out.size());
      }
 diff --git a/XenosRecomp/shader_common.h b/XenosRecomp/shader_common.h
-index e54c999..3bcf473 100644
+index e54c999..a8a763d 100644
 --- a/XenosRecomp/shader_common.h
 +++ b/XenosRecomp/shader_common.h
 @@ -4,6 +4,23 @@
@@ -293,14 +293,15 @@ index e54c999..3bcf473 100644
  float2 getWeights2D(uint resourceDescriptorIndex, uint samplerDescriptorIndex, float2 texCoord, float2 offset)
  {
      Texture2D<float4> texture = g_Texture2DDescriptorHeap[resourceDescriptorIndex];
-@@ -465,6 +562,58 @@ float4 tfetch2DBicubic(uint resourceDescriptorIndex, uint samplerDescriptorIndex
+@@ -465,6 +562,59 @@ float4 tfetch2DBicubic(uint resourceDescriptorIndex, uint samplerDescriptorIndex
  
  #endif
  
 +// Sun shadow map compare (GTA IV's deferred_lighting sun passes, see ShaderRecompiler's shadow
 +// patch): the fraction of the map at texCoord that is at or beyond ref (lit). The game compares
 +// one point-sampled texel per tap; with g_ShadowFilter it is the bilinear blend of the compares of
-+// the four nearest texels, so shadow edges are gradients instead of texel-sized steps.
++// the four nearest texels, so shadow edges are gradients instead of texel-sized steps. bias
++// lowers ref in both (a map finer than the guest's loses the guest texel's margin).
 +#ifdef __air__
 +float shadowPcf(constant Texture2DDescriptorHeap* textureHeap,
 +                constant SamplerDescriptorHeap* samplerHeap,
@@ -310,6 +311,7 @@ index e54c999..3bcf473 100644
 +{
 +    texture2d<float> texture = textureHeap[resourceDescriptorIndex].tex;
 +    sampler samplerState = samplerHeap[samplerDescriptorIndex].samp;
++    ref -= bias;
 +    if (filter == 0)
 +        return texture.sample(samplerState, texCoord, level(0.0)).x >= ref ? 1.0 : 0.0;
 +    float2 dimensions = float2(getTexture2DDimensions(texture));
@@ -318,7 +320,6 @@ index e54c999..3bcf473 100644
 +    float2 t = position - base;
 +    float2 c = (base + 0.5) / dimensions;
 +    float2 d = 1.0 / dimensions;
-+    ref -= bias;
 +    float a = texture.sample(samplerState, c, level(0.0)).x >= ref ? 1.0 : 0.0;
 +    float b = texture.sample(samplerState, c + float2(d.x, 0.0), level(0.0)).x >= ref ? 1.0 : 0.0;
 +    float e = texture.sample(samplerState, c + float2(0.0, d.y), level(0.0)).x >= ref ? 1.0 : 0.0;
@@ -331,6 +332,7 @@ index e54c999..3bcf473 100644
 +{
 +    Texture2D<float4> texture = g_Texture2DDescriptorHeap[resourceDescriptorIndex];
 +    SamplerState samplerState = g_SamplerDescriptorHeap[samplerDescriptorIndex];
++    ref -= bias;
 +    if (filter == 0)
 +        return texture.SampleLevel(samplerState, texCoord, 0).x >= ref ? 1.0 : 0.0;
 +    float2 dimensions = float2(getTexture2DDimensions(texture));
@@ -339,7 +341,6 @@ index e54c999..3bcf473 100644
 +    float2 t = position - base;
 +    float2 c = (base + 0.5) / dimensions;
 +    float2 d = 1.0 / dimensions;
-+    ref -= bias;
 +    float a = texture.SampleLevel(samplerState, c, 0).x >= ref ? 1.0 : 0.0;
 +    float b = texture.SampleLevel(samplerState, c + float2(d.x, 0.0), 0).x >= ref ? 1.0 : 0.0;
 +    float e = texture.SampleLevel(samplerState, c + float2(0.0, d.y), 0).x >= ref ? 1.0 : 0.0;
