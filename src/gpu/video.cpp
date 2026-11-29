@@ -793,6 +793,9 @@ static std::vector<std::unique_ptr<RenderBuffer>> g_tempBuffers[NUM_FRAMES];
 // Released with the frame's other temporary resources, once the GPU is done with it (render
 // targets recreated for a new resolution scale, see XenosBridge::ProcRescale).
 static std::vector<std::unique_ptr<RenderFramebuffer>> g_tempFramebuffers[NUM_FRAMES];
+// Image views that are not members of the guest texture (TAA and depth-as-color stencil
+// views). Destroyed with this frame's temporaries, before the images they reference.
+static std::vector<std::unique_ptr<RenderTextureView>> g_tempTextureViews[NUM_FRAMES];
 static std::vector<uint32_t> g_tempDescriptors[NUM_FRAMES];
 
 template<GuestPrimitiveType PrimitiveType>
@@ -884,6 +887,14 @@ static PrimitiveIndexData<D3DPT_QUADLIST> g_quadIndexData;
 
 static void DestructTempResources()
 {
+    // The descriptor set, framebuffers and image views before the images. External stencil
+    // views are not members of the guest texture; destroying the image first faults
+    // vkDestroyImageView (2160 -> 1440 -> 2160).
+    for (uint32_t descriptor : g_tempDescriptors[g_frame])
+        g_textureDescriptorSet->setTexture(descriptor, nullptr, {});
+    g_tempFramebuffers[g_frame].clear();
+    g_tempTextureViews[g_frame].clear();
+
     for (auto resource : g_tempResources[g_frame])
     {
         switch (resource->type)
@@ -1005,12 +1016,8 @@ static void DestructTempResources()
     }
     // #endregion
     g_tempBuffers[g_frame].clear();
-    g_tempFramebuffers[g_frame].clear();
     for (uint32_t descriptor : g_tempDescriptors[g_frame])
-    {
-        g_textureDescriptorSet->setTexture(descriptor, nullptr, {});
         g_textureDescriptorAllocator.free(descriptor);
-    }
     g_tempDescriptors[g_frame].clear();
 }
 

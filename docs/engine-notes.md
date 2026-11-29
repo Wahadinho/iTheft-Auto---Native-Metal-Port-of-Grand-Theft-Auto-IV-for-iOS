@@ -2028,3 +2028,25 @@ in double precision on every depth-writing draw, even though the draws of one de
   on every upload (1975 x 4 KB of vertex constants, 1323 x 3.5 KB of pixel constants). Temporal
   AA still accumulated (the health log is silent once every composite succeeds; the first
   window, mostly loading, was 8 accumulated and the usual first-frame reset).
+
+## Resolution switch crash: stencil view outlives its image (2026-11-29)
+
+Switching 2160 -> 1440 -> 2160 crashed on the way back to 2160 (HTPC, SIGSEGV in
+`vkDestroyImageView` on the render thread). The 14:00 core is `g_taaRetiredStencilViews.clear()`
+inside ProcTaa, in a build that already locks Vulkan create and destroy. Those views are the
+stencil aspect of the scene depth resolves. The first switch stashes the resolves and frees them
+two frames later; the views stayed until the next switch, so the way back destroyed a view whose
+image was already gone. A device lock does not make that destroy valid.
+
+The views now join the same deferred batch as the images, and that batch drops framebuffers and
+views before the images. The depth-as-color stencil views were destroyed on the command processor
+at the moment of the switch (while frames in flight still sampled them); they take the same path.
+
+## 4K at one street corner (2026-11-29)
+
+Standing at about (448, 378, 9), camera turned off the default heading, 4K only. The same view at
+1440p holds 16.7 ms with the GPU at ~9 ms. At 4K the frame average is 22.5 ms (p50 21, p95 30)
+while the GPU is 15.9 ms average and 22.9 ms max, ~3100 draws, the same count as the 1440p
+window. The present thread is waiting on that GPU time and then the next release point, so a
+frame that misses 16.7 ms shows up around 40 fps. Draw count and the constant uploads are not
+what moved. A pass split of that view (scene, shadows, temporal AA) is the next measurement.
