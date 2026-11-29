@@ -287,48 +287,43 @@ namespace XenosBridge
         return surface;
     }
 
-    // Sun shadow map resolution (issue #48): 0 native (guest 1280), 1 = 2x, 2 = the scene's
-    // resolution scale. The map the sun pass samples used to stay at guest size while the casters
-    // were still rasterised at the scene scale and point-downsampled; each setting now draws the
-    // shadow pass at the map's own scale. -1 until the swap poll publishes the config.
-    static std::atomic<int> g_shadowMapMode{ -1 };
-
-    static int ShadowMapMode()
-    {
-        const int live = g_shadowMapMode.load(std::memory_order_relaxed);
-        if (live >= 0)
-            return live;
-        if (Debug::Get("XENOS_SHADOW_MAP_SCALED") != nullptr)
-            return 2;
-        const int mode = Config::ShadowMapResolution;
-        return mode < 0 || mode > 2 ? 0 : mode;
-    }
-
+    // Sun shadow map resolution (issue #48): the scene's resolution scale, at most 2x. The game
+    // draws its sun shadow map as a 1280x1280 depth target at the screen's pitch. Kept at guest
+    // size (issue #3) far shadow edges stayed chunky at 4K; at the scene's 3x the caster pass cost
+    // 3-5 ms. A map finer than the guest gets g_ShadowBias (the guest texel was part of the sun
+    // compare's margin, issue #3). RELIBERTY_XENOS_SHADOW_MAP_SCALE=<scale> overrides it for A/B
+    // (1: the guest map, 0: the scene's scale).
     static float ShadowMapScale()
     {
-        const int mode = ShadowMapMode();
-        if (mode == 2)
+        static const float s_override = []
+        {
+            const char* v = Debug::Get("XENOS_SHADOW_MAP_SCALE");
+            return v != nullptr ? std::clamp(float(atof(v)), 0.0f, 4.0f) : -1.0f;
+        }();
+        if (s_override >= 1.0f)
+            return s_override;
+        if (s_override == 0.0f)
             return ResolutionScale();
-        if (mode == 1)
-            return 2.0f;
-        return 1.0f;
+        return std::min(ResolutionScale(), 2.0f);
     }
 
-    // The scene depth is also the G-buffer depth (one EDRAM surface), so a map scale other than
-    // the scene's gets its own host surface. The resolve's point downsample only divides by an
-    // integer, which 3x scene to a 2x map is not.
+    // The shadow depth is also the scene depth (one EDRAM surface, the G-buffer's), so a map scale
+    // other than the scene's draws the sun shadow pass into stand-in surfaces at the map's scale.
     static bool ShadowSeparate()
     {
         return std::fabs(ShadowMapScale() - ResolutionScale()) > 0.01f;
     }
 
-    static std::unordered_map<uint64_t, GuestSurface*> g_shadowTargets;
-    static GuestSurface* g_shadowSceneDepth = nullptr;
-    static GuestSurface* g_shadowDepthTarget = nullptr;
-    static GuestSurface* g_shadowSceneColor = nullptr;
-    static GuestSurface* g_shadowColorTarget = nullptr;
-    static bool g_shadowDepthPending = false;
-    static bool g_shadowColorPending = false;
+    // The sun shadow pass, in the order the game draws it: the clear of the whole square depth
+    // starts it (Casters: the sector markings and the casters, depth-only draws and colour draws
+    // with a zero mask, e.g. tree crown cards, cut-outs and vehicles); its depth resolve starts the
+    // conversion pass (shadowsmartblit/10 into the R32F map), and the colour resolve of that map
+    // ends it until the swap. Draws on the square map viewport during the pass go to the
+    // stand-ins. Deciding per draw by state missed the colour-mode casters (issue #48).
+    enum class SunShadowPass { None, Casters, Conversion, Done };
+    static SunShadowPass g_sunShadowPass = SunShadowPass::None;
+    static GuestSurface* g_sunShadowDepth = nullptr; // the scene depth surface the pass cleared
+    static std::unordered_map<GuestSurface*, GuestSurface*> g_shadowTargets; // scene surface -> stand-in
     // Set for the BindSurfaces call of a shadow draw, then cleared. The render thread's binding
     // stays on the stand-in, and the next scene draw sees a different surface and rebinds.
     static GuestSurface* g_bindColorOverride = nullptr;
@@ -336,29 +331,40 @@ namespace XenosBridge
 
     static GuestSurface* ShadowTarget(GuestSurface* scene)
     {
-        const float scale = ShadowMapScale();
-        const uint64_t key = uint64_t(reinterpret_cast<uintptr_t>(scene)) ^ (uint64_t(uint32_t(std::lround(scale * 2.0f))) << 48);
-        auto& target = g_shadowTargets[key];
+        auto& target = g_shadowTargets[scene];
         if (target == nullptr)
         {
-            target = CreateHostSurface(scene->width, scene->height, scene->format, scene->guestFormat, scale);
-            LOGF_IMPL(Utility, "Xenos", "shadow surface {}x{} at scale {} (scene {})", scene->width, scene->height, scale, ResolutionScale());
+            target = CreateHostSurface(scene->width, scene->height, scene->format, scene->guestFormat, ShadowMapScale());
+            LOGF_IMPL(Utility, "Xenos", "sun shadow stand-in {}x{} format {} at scale {} (scene {})", scene->width, scene->height,
+                int(scene->format), ShadowMapScale(), ResolutionScale());
         }
         return target;
-    }
-
-    // A clear of the whole square shadow depth (the 1280x1280 map, including the 640x640 4x view
-    // doubled onto it). Tile and phone clears are smaller than the surface.
-    static bool IsFullShadowClear(GuestSurface* depth, const RenderRect& rect)
-    {
-        if (depth == nullptr || depth->width < 1280 || depth->width != depth->height)
-            return false;
-        return rect.right - rect.left >= int(depth->width) - 2 && rect.bottom - rect.top >= int(depth->height) - 2;
     }
 
     static bool SunShadowSurface(GuestSurface* surface)
     {
         return surface != nullptr && surface->width == 1280 && surface->height == 1280;
+    }
+
+    // The whole square shadow map (a clear, including the 640x640 4x view doubled onto it, or a
+    // resolve). Tile and phone clears are smaller than the surface, scene resolves are 1280x720.
+    static bool IsFullShadowRect(GuestSurface* surface, const RenderRect& rect)
+    {
+        return SunShadowSurface(surface) && rect.right - rect.left >= 1278 && rect.bottom - rect.top >= 1278;
+    }
+
+    // A depth clear: a full one starts the sun shadow pass, and during the pass it clears the
+    // stand-in. Returns the surface to clear.
+    static GuestSurface* SunShadowClear(GuestSurface* depth, const RenderRect& rect)
+    {
+        if (!IsFullShadowRect(depth, rect) || g_sunShadowPass == SunShadowPass::Done)
+            return depth;
+        if (g_sunShadowPass == SunShadowPass::None)
+        {
+            g_sunShadowPass = SunShadowPass::Casters;
+            g_sunShadowDepth = depth;
+        }
+        return depth == g_sunShadowDepth && ShadowSeparate() ? ShadowTarget(depth) : depth;
     }
 
     static void BindColorSurface(GuestSurface* colorSurface)
@@ -915,24 +921,11 @@ namespace XenosBridge
         const uint32_t textureWidth = args.texture != nullptr ? ScaledSize(args.texture->width, args.texture->scale) : 0;
         const uint32_t textureHeight = args.texture != nullptr ? ScaledSize(args.texture->height, args.texture->scale) : 0;
 
-        // The sun shadow map, when the source surface is an integer multiple of the stored map
-        // (2, 3 or 4): point-sample texel k * p + k / 2. A 2x map under a 3x scene is not an
-        // integer ratio; that map is drawn into its own surface instead (ShadowTarget) and the
-        // ratio here is 1. Other resolve textures may have a smaller scale and keep the plain copy.
-        uint32_t pointDown = 0;
-        if (args.texture != nullptr && args.downsampleSource == nullptr && args.texture->format == RenderFormat::R32_FLOAT &&
-            args.texture->width == 1280 && args.texture->height == 1280 && args.surface->scale > args.texture->scale + 0.01f)
-        {
-            const float ratio = args.surface->scale / args.texture->scale;
-            const int k = int(std::lround(ratio));
-            if (k >= 2 && k <= 4 && std::fabs(ratio - float(k)) < 0.01f)
-                pointDown = uint32_t(k);
-        }
         // Planar reflections kept at guest resolution: box downsample by the integer ratio.
         const uint32_t boxDown = args.reflection && args.texture != nullptr && args.downsampleSource == nullptr && args.texture->scale == 1.0f &&
             args.surface->scale > 1.0f ? uint32_t(args.surface->scale + 0.5f) : 0u;
         if (args.copy && args.texture != nullptr && !RenderFormatIsDepth(args.surface->format) &&
-            (args.downsampleSource != nullptr || args.expBias != 0 || args.clamp7e3 || pointDown >= 2 || boxDown >= 2))
+            (args.downsampleSource != nullptr || args.expBias != 0 || args.clamp7e3 || boxDown >= 2))
         {
             static std::unique_ptr<RenderShader> s_shader;
             static std::unordered_map<RenderFormat, std::unique_ptr<RenderPipeline>> s_pipelines;
@@ -976,22 +969,22 @@ namespace XenosBridge
             }
             RenderRect target(rect.left, rect.top, std::min<int32_t>(rect.right, textureWidth),
                 std::min<int32_t>(rect.bottom, textureHeight));
-            if (pointDown >= 2 || boxDown >= 2)
+            if (boxDown >= 2)
             {
                 const RenderRect r = ScaleRect(RenderRect(std::clamp<int32_t>(args.rect.left, 0, args.surface->width), std::clamp<int32_t>(args.rect.top, 0, args.surface->height),
                     std::clamp<int32_t>(args.rect.right, 0, args.surface->width), std::clamp<int32_t>(args.rect.bottom, 0, args.surface->height)), args.texture->scale);
                 target = RenderRect(r.left, r.top, std::min<int32_t>(r.right, textureWidth), std::min<int32_t>(r.bottom, textureHeight));
             }
             // The guest's sample selects >= 4 (averages) all mean "average all four" in the shader; 5-7
-            // are the shader's point downsample (pointDown) and must not leak through from the guest.
-            // With bit 27 clear (no 2x2 source), 5-7 are the shader's box downsample (boxDown).
-            const uint32_t sampleSelect = pointDown >= 2 ? std::min(pointDown, 4u) + 3 : boxDown >= 2 ? std::min(boxDown, 4u) + 3 : std::min(args.sampleSelect, 4u);
+            // are the shader's own downsamples and must not leak through from the guest. With bit 27
+            // clear (no 2x2 source), 5-7 are the box downsample (boxDown).
+            const uint32_t sampleSelect = boxDown >= 2 ? std::min(boxDown, 4u) + 3 : std::min(args.sampleSelect, 4u);
             commandList->setPipeline(pipeline.get());
             commandList->setViewports(RenderViewport(0.0f, 0.0f, float(textureWidth), float(textureHeight), 0.0f, 1.0f));
             commandList->setScissors(target);
             assert(source->descriptorIndex < (1u << 23));
             const uint32_t pushConstant = source->descriptorIndex | (args.clamp7e3 ? (1u << 23) : 0u) | ((sampleSelect & 7) << 24) |
-                (args.downsampleSource != nullptr || pointDown >= 2 ? (1u << 27) : 0u) | (uint32_t(std::clamp(args.expBias, -8, 7)) << 28);
+                (args.downsampleSource != nullptr ? (1u << 27) : 0u) | (uint32_t(std::clamp(args.expBias, -8, 7)) << 28);
             commandList->setGraphicsPushConstants(0, &pushConstant, 0, sizeof(uint32_t));
             commandList->drawInstanced(6, 1, 0, 0);
             AddBarrier(args.texture, RenderTextureLayout::SHADER_READ);
@@ -4065,37 +4058,22 @@ namespace XenosBridge
 
     static GuestTexture* GetResolveTexture(uint32_t destBase, GuestSurface* surface, uint32_t width, uint32_t height, bool reflection = false)
     {
-        // The sun shadow map (the 1280x1280 R32F resolve of shadowsmartblit/10). Its scale is the
-        // source surface's: native and 2x draw the shadow pass into a stand-in at the map's scale
-        // when that differs from the scene (ShadowTarget), and full uses the scene surface. A
-        // scene-scale source still point-downsamples when the ratio is an integer (ProcResolve),
-        // which is the old path and the fallback. The sun compare has no bias of its own (issue
-        // #3); a map finer than the guest gets g_ShadowBias.
-        // Planar reflections (issue #28) stay at guest resolution: the mirror shader blurs its
-        // 320x180 reflection with 4 taps one guest texel apart.
-        const bool shadowMap = !reflection && surface->format == RenderFormat::R32_FLOAT && width == 1280 && height == 1280;
-        const float sceneScale = surface->scale;
-        const bool integerScale = sceneScale == 2.0f || sceneScale == 3.0f || sceneScale == 4.0f;
-        float scale = sceneScale;
-        if (reflection && integerScale)
-            scale = 1.0f;
-        else if (shadowMap)
-        {
-            const float mapScale = ShadowMapScale();
-            const float ratio = sceneScale / mapScale;
-            const int k = int(std::lround(ratio));
-            if (mapScale + 0.01f < sceneScale && k >= 2 && k <= 4 && std::fabs(ratio - float(k)) < 0.01f)
-                scale = mapScale;
-        }
-        // Scale is part of the shadow map's key only: the same destination is recreated when the
-        // setting changes. Other resolves keep the key they have always had.
-        uint64_t textureKey = (uint64_t(destBase) << 32) ^ (uint64_t(width) << 20) ^
+        const uint64_t textureKey = (uint64_t(destBase) << 32) ^ (uint64_t(width) << 20) ^
             (uint64_t(height) << 8) ^ uint64_t(surface->format) ^ (reflection ? (1ull << 62) : 0);
-        if (shadowMap)
-            textureKey ^= uint64_t(uint32_t(std::lround(scale * 2.0f))) * 0x9E3779B97F4A7C15ull;
         auto& texture = g_resolveTextures[textureKey];
         if (texture == nullptr)
         {
+            // The sun shadow map (the 1280x1280 R32F resolve of shadowsmartblit/10) and its depth
+            // resolve take the scale of the surface they come from: the sun shadow pass is drawn at
+            // the map's scale (ShadowMapScale, issue #48), into stand-ins when that is not the
+            // scene's. Planar reflections (surfaces drawn with a user clip plane, issue #28) stay at
+            // guest resolution: the mirror shader blurs its 320x180 reflection with 4 taps one guest
+            // texel apart, smooth on the console's bilinear but 4 sharp copies of every edge on a
+            // scaled texture. The resolve averages each k x k block, like the console's 4x MSAA
+            // resolve.
+            const float k = surface->scale;
+            const bool integerScale = k == 2.0f || k == 3.0f || k == 4.0f;
+            const float scale = reflection && integerScale ? 1.0f : surface->scale;
             texture = g_userHeap.AllocPhysical<GuestTexture>(ResourceType::Texture);
             // Depth resolves are written by video.cpp's depth copy pass (a depth attachment) and
             // sampled through a depth-aspect view, which plume derives from DEPTH_TARGET.
@@ -4311,24 +4289,21 @@ namespace XenosBridge
         GuestSurface* surface = fromDepth ? GetDepthSurface() : GetColorSurface(source);
         if (surface == nullptr)
             return;
-        // The shadow pass drew into a stand-in. Only the square 1280 resolve is the map. A scene
-        // depth resolve of the same EDRAM surface is 1280x720 or a tile, and must stay on it.
-        const uint32_t shadowTl = Reg(PA_SC_WINDOW_SCISSOR_TL), shadowBr = Reg(PA_SC_WINDOW_SCISSOR_BR);
-        const RenderRect shadowRect(int32_t(shadowTl & 0x7FFF), int32_t((shadowTl >> 16) & 0x7FFF),
-            int32_t(shadowBr & 0x7FFF), int32_t((shadowBr >> 16) & 0x7FFF));
-        if (fromDepth && g_shadowDepthPending && surface == g_shadowSceneDepth && g_shadowDepthTarget != nullptr &&
-            IsFullShadowClear(surface, shadowRect))
+        const uint32_t tl = Reg(PA_SC_WINDOW_SCISSOR_TL), br = Reg(PA_SC_WINDOW_SCISSOR_BR);
+        const RenderRect rect(int32_t(tl & 0x7FFF), int32_t((tl >> 16) & 0x7FFF), int32_t(br & 0x7FFF), int32_t((br >> 16) & 0x7FFF));
+        // The sun shadow pass (issue #48): the depth resolve of the whole square map ends the
+        // casters, the colour resolve of the R32F map ends the pass. When the pass drew into
+        // stand-ins, these resolves read them; scene resolves of the same EDRAM are 1280x720.
+        const bool shadowDepthResolve = g_sunShadowPass == SunShadowPass::Casters && fromDepth && surface == g_sunShadowDepth &&
+            IsFullShadowRect(surface, rect);
+        const bool shadowMapResolve = g_sunShadowPass == SunShadowPass::Conversion && !fromDepth &&
+            surface->format == RenderFormat::R32_FLOAT && IsFullShadowRect(surface, rect);
+        if (shadowDepthResolve || shadowMapResolve)
         {
-            surface = g_shadowDepthTarget;
-            g_shadowDepthPending = false;
+            g_sunShadowPass = shadowDepthResolve ? SunShadowPass::Conversion : SunShadowPass::Done;
+            if (auto it = g_shadowTargets.find(surface); ShadowSeparate() && it != g_shadowTargets.end())
+                surface = it->second;
         }
-        else if (!fromDepth && g_shadowColorPending && surface == g_shadowSceneColor && g_shadowColorTarget != nullptr &&
-            surface->format == RenderFormat::R32_FLOAT && SunShadowSurface(surface))
-        {
-            surface = g_shadowColorTarget;
-            g_shadowColorPending = false;
-        }
-
 
         uint32_t destBase = Reg(RB_COPY_DEST_BASE) & 0x1FFFFFFF;
         if (g_frameSummaryEnabled && destBase >= 0x19471000 && destBase <= 0x19519000)
@@ -4343,8 +4318,7 @@ namespace XenosBridge
         ResolveArgs args{};
         args.surface = surface;
         args.copy = copy;
-        const uint32_t tl = Reg(PA_SC_WINDOW_SCISSOR_TL), br = Reg(PA_SC_WINDOW_SCISSOR_BR);
-        args.rect = RenderRect(int32_t(tl & 0x7FFF), int32_t((tl >> 16) & 0x7FFF), int32_t(br & 0x7FFF), int32_t((br >> 16) & 0x7FFF));
+        args.rect = rect;
 
         // Each predicated tile resolves to the address of its first row inside the destination
         // texture; the texture itself starts tileTop rows earlier.
@@ -4842,15 +4816,8 @@ namespace XenosBridge
                 twin.rect.top *= 2;
                 twin.rect.bottom *= 2;
             }
-            // The square shadow depth is cleared through this twin. Casters are drawn into the
-            // stand-in, so the clear has to land there too; the scene surface stays the G-buffer.
-            if (ShadowSeparate() && IsFullShadowClear(twin.depth, twin.rect))
-            {
-                g_shadowSceneDepth = twin.depth;
-                twin.depth = ShadowTarget(twin.depth);
-                g_shadowDepthTarget = twin.depth;
-                g_shadowDepthPending = true;
-            }
+            // The square shadow depth is cleared through this twin (the sun shadow pass starts).
+            twin.depth = SunShadowClear(twin.depth, twin.rect);
             if (TraceFrame())
                 LOGF_IMPL(Utility, "Xenos", "trace f{} twin clear ({},{})-({},{}) depth {} msaa {} (from frame {})", g_frameIndex, twin.rect.left, twin.rect.top,
                     twin.rect.right, twin.rect.bottom, twin.depth != nullptr, msaa, pending.frame);
@@ -4921,13 +4888,8 @@ namespace XenosBridge
 
         if (args.depth == nullptr && args.color[0] == nullptr && args.color[1] == nullptr)
             return;
-        if (ShadowSeparate() && args.color[0] == nullptr && IsFullShadowClear(args.depth, args.rect))
-        {
-            g_shadowSceneDepth = args.depth;
-            args.depth = ShadowTarget(args.depth);
-            g_shadowDepthTarget = args.depth;
-            g_shadowDepthPending = true;
-        }
+        if (args.color[0] == nullptr)
+            args.depth = SunShadowClear(args.depth, args.rect);
 
         if (TraceFrame())
             LOGF_IMPL(Utility, "Xenos", "trace f{} clear rect ({},{})-({},{}) depth {} {} stencil {} 0x{:X} (refmask 0x{:08X} bf 0x{:08X} depthctl 0x{:08X}) color mask 0x{:X} depth edram 0x{:X} pitch {} msaa {}", g_frameIndex,
@@ -5269,30 +5231,6 @@ namespace XenosBridge
         }
     }
 
-    // Sector markings and casters of the sun shadow map. Same test as the bookkeeping below, without
-    // updating it: BindSurfaces has to know before that runs.
-    static bool IsSunShadowGeometry(bool depthOnly)
-    {
-        if (!depthOnly)
-            return false;
-        const uint32_t depthControl = Reg(RB_DEPTHCONTROL);
-        const bool stencil = (depthControl & 1) != 0;
-        const uint32_t func = (depthControl >> 8) & 7, zpass = (depthControl >> 14) & 7;
-        if (stencil && func == 7 && zpass == 2)
-            return true;
-        return stencil && func == 2 && g_casterState.batch != 0;
-    }
-
-    // shadowsmartblit/10 writes the R32F map the sun pass samples. The same shader also fills
-    // local-light tiles, so the caller still has to check the viewport.
-    static bool IsShadowMapBlit(const uint8_t* psContainer, bool depthOnly)
-    {
-        if (depthOnly || psContainer == nullptr || (Reg(RB_COLOR_MASK) & 0xF) == 0)
-            return false;
-        GuestShader* ps = GetShader(psContainer, ResourceType::PixelShader);
-        return ps != nullptr && ps->shaderCacheEntry != nullptr && strstr(ps->shaderCacheEntry->filename, "shadowsmartblit") != nullptr;
-    }
-
     // The sun shadow map's own viewport: a square of the guest 1280 map. Local-light tiles and the
     // 320-pitch reflection / blur passes are smaller or not square, and the scene is 1280x720.
     static bool SunShadowViewport()
@@ -5423,44 +5361,34 @@ namespace XenosBridge
 
         if (depthOrStencil)
             ResolveDepthAliasing();
+        // The sun shadow pass (issue #48): draws on the square map viewport that use the pass's
+        // depth or (conversion) the R32F map. Pending twin clears first: the map's clear starts the
+        // pass. When the map's scale differs from the scene's, every surface the draw binds is
+        // replaced by its stand-in (all of them are 1280x1280, or none is), and colour draws with a
+        // zero mask (the colour-mode casters) bind no colour target, whose scene surface has the
+        // scene's size.
+        bool bindColor = !depthOnly;
+        const bool bindDepth = depthOrStencil || depthOnly;
+        FlushTwinClears(int32_t((Reg(RB_SURFACE_INFO) >> 16) & 3), bindColor ? GetColorSurface() : nullptr, bindDepth ? GetDepthSurface() : nullptr);
+        bool sunShadowDraw = false;
         float shadowRasterScale = 0.0f;
-        g_bindColorOverride = nullptr;
-        g_bindDepthOverride = nullptr;
-        if (!ShadowSeparate())
+        if ((g_sunShadowPass == SunShadowPass::Casters || g_sunShadowPass == SunShadowPass::Conversion) && SunShadowViewport())
         {
-            // Full uses the scene surfaces. Drop a stand-in armed earlier in the frame so its
-            // resolve cannot steal the scene depth or a reflection.
-            g_shadowDepthPending = false;
-            g_shadowColorPending = false;
-        }
-        else if (SunShadowViewport())
-        {
-            const bool shadowGeom = IsSunShadowGeometry(depthOnly);
-            const bool shadowBlit = IsShadowMapBlit(psContainer, depthOnly);
-            GuestSurface* depthScene = GetDepthSurface();
-            GuestSurface* colorScene = shadowBlit ? GetColorSurface() : nullptr;
-            if ((shadowGeom && SunShadowSurface(depthScene)) || (shadowBlit && SunShadowSurface(colorScene)))
+            GuestSurface* depthScene = bindDepth ? GetDepthSurface() : nullptr;
+            GuestSurface* colorScene = bindColor && (Reg(RB_COLOR_MASK) & 0xFFFF) != 0 ? GetColorSurface() : nullptr;
+            sunShadowDraw = (depthScene != nullptr && depthScene == g_sunShadowDepth) ||
+                (g_sunShadowPass == SunShadowPass::Conversion && colorScene != nullptr && colorScene->format == RenderFormat::R32_FLOAT &&
+                    SunShadowSurface(colorScene));
+            if (sunShadowDraw && ShadowSeparate() && (depthScene == nullptr || SunShadowSurface(depthScene)) &&
+                (colorScene == nullptr || SunShadowSurface(colorScene)) && (Reg(RB_COLOR_MASK) & 0xFFF0) == 0)
             {
                 shadowRasterScale = ShadowMapScale();
-                if (SunShadowSurface(depthScene) && (shadowGeom || (shadowBlit && depthOrStencil)))
-                {
-                    g_bindDepthOverride = ShadowTarget(depthScene);
-                    g_shadowSceneDepth = depthScene;
-                    g_shadowDepthTarget = g_bindDepthOverride;
-                    // The conversion pass samples the depth resolve; it must not arm another one.
-                    if (shadowGeom)
-                        g_shadowDepthPending = true;
-                }
-                if (shadowBlit && SunShadowSurface(colorScene))
-                {
-                    g_bindColorOverride = ShadowTarget(colorScene);
-                    g_shadowSceneColor = colorScene;
-                    g_shadowColorTarget = g_bindColorOverride;
-                    g_shadowColorPending = true;
-                }
+                bindColor = colorScene != nullptr;
+                g_bindColorOverride = colorScene != nullptr ? ShadowTarget(colorScene) : nullptr;
+                g_bindDepthOverride = depthScene != nullptr ? ShadowTarget(depthScene) : nullptr;
             }
         }
-        BindSurfaces(!depthOnly, depthOrStencil || depthOnly);
+        BindSurfaces(bindColor, bindDepth);
         g_bindColorOverride = nullptr;
         g_bindDepthOverride = nullptr;
 
@@ -6751,7 +6679,9 @@ namespace XenosBridge
             // map's border, which receivers never use. RELIBERTY_XENOS_SHADOW_HOST_HALF_PIXEL=1:
             // the old offset (A/B).
             static const bool s_shadowHostHalfPixel = Debug::Get("XENOS_SHADOW_HOST_HALF_PIXEL") != nullptr;
-            args.guestHalfPixel = shadowMapGeometry && !s_shadowHostHalfPixel && args.viewport.width > 0.0f && args.viewport.width == args.viewport.height;
+            // The colour-mode casters (zero colour mask, issue #48) are the same geometry.
+            const bool sunShadowGeometry = shadowMapGeometry || (sunShadowDraw && g_sunShadowPass == SunShadowPass::Casters);
+            args.guestHalfPixel = sunShadowGeometry && !s_shadowHostHalfPixel && args.viewport.width > 0.0f && args.viewport.width == args.viewport.height;
         }
         // The final composites (rage_postfx/12-19; /22 is another final pass variant): what the
         // edge anti-aliasing feeds below, and where temporal AA accumulates.
@@ -6947,10 +6877,9 @@ namespace XenosBridge
                 Reg(RB_COLOR_INFO) & 0xFFF, (Reg(RB_COLOR_INFO) >> 16) & 0xF, Reg(RB_SURFACE_INFO) & 0x3FFF, info.vertexShaderAddress, info.pixelShaderAddress);
         if (args.colorWriteEnable != 0)
         {
-            // The shadow conversion draws into its stand-in; noting the scene surface would make
-            // it look newer than the depth the G-buffer actually wrote.
-            GuestSurface* color = shadowRasterScale != 0.0f && g_shadowColorTarget != nullptr ? g_shadowColorTarget : GetColorSurface(0);
-            NoteSurfaceWrite(color);
+            // A sun shadow draw into stand-ins notes them, not the scene surfaces (which keep the
+            // G-buffer's order of writes).
+            NoteSurfaceWrite(shadowRasterScale != 0.0f ? g_boundColor : GetColorSurface(0));
             if (args.clipPlaneEnabled)
                 g_clipPlaneSurfaces.insert(GetColorSurface(0));
             else
@@ -6962,7 +6891,7 @@ namespace XenosBridge
                 NoteSurfaceWrite(args.extraTargets[i]);
         }
         if (args.zWriteEnable || args.stencilEnable)
-            NoteSurfaceWrite(shadowRasterScale != 0.0f && g_shadowDepthTarget != nullptr ? g_shadowDepthTarget : GetDepthSurface());
+            NoteSurfaceWrite(shadowRasterScale != 0.0f ? g_boundDepth : GetDepthSurface());
 
         ++g_draws;
     }
@@ -7081,9 +7010,8 @@ namespace XenosBridge
 
         g_surfaces.clear();
         g_shadowTargets.clear();
-        g_shadowSceneDepth = g_shadowDepthTarget = nullptr;
-        g_shadowSceneColor = g_shadowColorTarget = nullptr;
-        g_shadowDepthPending = g_shadowColorPending = false;
+        g_sunShadowPass = SunShadowPass::None;
+        g_sunShadowDepth = nullptr;
         g_surfaceDrawMsaa.clear();
         g_surfaceWrites.clear();
         g_pendingDepthRestores.clear();
@@ -7227,8 +7155,8 @@ void Video::XenosSwap()
     XenosBridge::EndTilePass();
 
     XenosBridge::g_casterState = {};
-    XenosBridge::g_shadowDepthPending = false;
-    XenosBridge::g_shadowColorPending = false;
+    XenosBridge::g_sunShadowPass = XenosBridge::SunShadowPass::None;
+    XenosBridge::g_sunShadowDepth = nullptr;
     // Temporal AA (issue #47): this frame's recorded views become the previous frame's, and the
     // jitter pattern moves on with every frame.
     XenosBridge::g_taaPrevViewByTexture = std::move(XenosBridge::g_taaViewByTexture);
@@ -7390,26 +7318,10 @@ void Video::XenosSwap()
                     filtering = v != 0;
                 fclose(f);
             }
-            int mode = std::clamp<int>(int(Config::ShadowMapResolution), 0, 2);
-            if (Debug::Get("XENOS_SHADOW_MAP_SCALED") != nullptr)
-                mode = 2;
-            if (FILE* f = fopen(Debug::Live("shadow_map").c_str(), "r"))
-            {
-                char word[16] = {};
-                if (fscanf(f, "%15s", word) == 1)
-                {
-                    if (strcmp(word, "native") == 0 || strcmp(word, "0") == 0)
-                        mode = 0;
-                    else if (strcmp(word, "2x") == 0 || strcmp(word, "2") == 0)
-                        mode = 1;
-                    else if (strcmp(word, "full") == 0)
-                        mode = 2;
-                }
-                fclose(f);
-            }
-            if (mode != XenosBridge::g_shadowMapMode.load(std::memory_order_relaxed))
-                LOGF_IMPL(Utility, "Xenos", "sun shadow map {} (scene scale {:.1f})", mode == 0 ? "native" : mode == 1 ? "2x" : "full", XenosBridge::ResolutionScale());
-            XenosBridge::g_shadowMapMode.store(mode, std::memory_order_relaxed);
+            static float s_loggedMapScale = 0.0f;
+            if (XenosBridge::ShadowMapScale() != s_loggedMapScale)
+                LOGF_IMPL(Utility, "Xenos", "sun shadow map at scale {} (scene scale {})", XenosBridge::ShadowMapScale(), XenosBridge::ResolutionScale());
+            s_loggedMapScale = XenosBridge::ShadowMapScale();
 
             float bias = 0.0f;
             bool biasFromFile = false;

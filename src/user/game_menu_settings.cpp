@@ -44,8 +44,6 @@ namespace
         // game's own edge blend / temporal / both, so the two can be compared live. Another
         // episodic slot the single player game does not access.
         { "RL_ANTIALIAS", "Anti-aliasing", "PREF_EPISODIC_GAMEMODE_3", 80, "MENU_DISPLAY_EXTRA_7", 4 },
-        // Sun shadow map size (issue #48). PREF_EPISODIC_GAMEMODE_4 is the next unused episodic slot.
-        { "RL_SHADOW", "Shadow map", "PREF_EPISODIC_GAMEMODE_4", 81, "MENU_DISPLAY_EXTRA_8", 3 },
     };
 
     constexpr const char* kDisplayModes[] = { "RL_FULLSCR", "RL_WINDOWED" };
@@ -76,9 +74,6 @@ namespace
     // every text/*.gxt of common.rpf, and the tightest slot (spanish.gxt) has only a few dozen
     // bytes of padding left.
     constexpr const char* kAntiAliasing[] = { "MO_OFF", "RL_AA1", "RL_AA2", "RL_AA3" };
-    // Native is the guest 1280 map. 2x is that map at twice the guest size whatever the scene
-    // scale is. Full matches the render resolution. RL_ANISO2 is already the text "2x".
-    constexpr const char* kShadowMap[] = { "RL_SHNAT", "RL_ANISO2", "RL_SHFULL" };
 
     constexpr GameMenuSettings::ValueList kValueLists[] =
     {
@@ -90,7 +85,6 @@ namespace
         { "MENU_DISPLAY_EXTRA_5", kDrawDistances, 2 },
         { "MENU_DISPLAY_EXTRA_6", kStreamingMemory, 3 },
         { "MENU_DISPLAY_EXTRA_7", kAntiAliasing, 4 },
-        { "MENU_DISPLAY_EXTRA_8", kShadowMap, 3 },
     };
 
     constexpr GameMenuSettings::Text kTexts[] =
@@ -108,7 +102,6 @@ namespace
         { "RL_GYRO", "Gyro aim" }, { "RL_GSENS", "Gyro sensitivity" },
         { "RL_STREAM", "Streaming memory (needs restart)" }, { "RL_SMCON", "Console" }, { "RL_SM40", "+40 MB" }, { "RL_SM52", "+52 MB" },
         { "RL_ANTIALIAS", "Anti-aliasing" }, { "RL_AA1", "Edges" }, { "RL_AA2", "TAA" }, { "RL_AA3", "TAA+edges" },
-        { "RL_SHADOW", "Shadow map" }, { "RL_SHNAT", "Native" }, { "RL_SHFULL", "Full" },
     };
 
     constexpr int32_t kFps[] = { 30, 60 };
@@ -212,7 +205,6 @@ namespace
         case 10: return int32_t(std::lround(std::clamp(float(Config::GyroSensitivity), 0.0f, 10.0f)));
         case 11: return std::clamp<int32_t>(Config::StreamingMemory, 0, 2);
         case 12: return (Config::TemporalAA ? 2 : 0) + (Config::EdgeAntiAliasing ? 1 : 0);
-        case 13: return std::clamp<int32_t>(Config::ShadowMapResolution, 0, 2);
         }
         return 0;
     }
@@ -291,10 +283,6 @@ namespace
             Config::TemporalAA = (value & 2) != 0;
             LOGF_UTILITY("Pause menu: anti-aliasing -> {}{}", Config::TemporalAA ? "TAA" : "no TAA",
                 Config::EdgeAntiAliasing ? " + game edges" : "");
-            break;
-        case 13:
-            Config::ShadowMapResolution = std::clamp<int32_t>(value, 0, 2);
-            LOGF_UTILITY("Pause menu: shadow map -> {}", value == 0 ? "native" : value == 1 ? "2x" : "full");
             break;
         }
         g_savePending = true;

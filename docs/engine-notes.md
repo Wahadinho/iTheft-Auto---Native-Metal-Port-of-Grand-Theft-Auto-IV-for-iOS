@@ -1001,7 +1001,8 @@ sets `SDL_STATIC`/`SDL_SHARED`). Things that behave differently from SDL2:
   So the map the sun pass samples (`1A733000`, the 1280x1280 R32F resolve of `shadowsmartblit/10`)
   now stays at guest resolution at integer scales: the resolve point-samples the scaled surface at
   each guest texel's sample position (downsample shader selects 5-7, `k * p + k / 2`). Shadows are
-  as sharp as on the console, not sharper. `RELIBERTY_XENOS_SHADOW_MAP_SCALED=1` keeps it scaled.
+  as sharp as on the console, not sharper. `RELIBERTY_XENOS_SHADOW_MAP_SCALED=1` kept it scaled (replaced in
+  issue #48, see "Sun shadow map resolution").
 - **Pitfall found on the way:** the resolve shader's sample select comes from the guest's
   RB_COPY_CONTROL too (GTA IV's 4x MSAA downsample resolves use a value >= 4, "average"). Giving
   5-7 a new meaning without clamping the guest's value turned those resolves into a 2/3-size ghost
@@ -1968,27 +1969,32 @@ the dev file `taa_a2m_dither`). Opaque cut-outs keep the hard test at 0.5.
 The map the sun pass samples stayed 1280x1280 at every integer scene scale (issue #3): a finer
 map let surfaces shadow themselves, because the compare has no bias and part of the game's
 margin is the guest texel. The casters were still rasterised at the scene scale and the resolve
-point-sampled one texel per guest pixel (`k * p + k / 2`). At 3x that depth pass was 3-5 ms,
-and on a full view the frame sat over the 16.7 ms slot.
+point-sampled one texel per guest pixel. Far shadow edges stayed chunky at 4K.
 
-`[Graphics] ShadowMapResolution` (Pause > Game > PC settings > Shadow map):
-
-- **Native** (0, the default). The shadow depth and `shadowsmartblit` render at guest resolution,
-  into a stand-in surface when the scene scale is not 1. The stored map stays 1280. The
-  half-pixel correction is already half a guest pixel, and at scale 1 that extra term is zero,
-  which is the console's offset.
-- **2x** (1). The same pass at twice the guest size, including when the scene is 3x or 1.5x.
-  The resolve only point-downsamples by an integer, so 3x scene to a 2x map cannot be a
-  downsample of the scene surface; the stand-in is the source.
-- **Full** (2). The pass stays on the scene surface and the stored map is the scene scale.
-  `RELIBERTY_XENOS_SHADOW_MAP_SCALED` forces this.
-
-The scene depth and the shadow depth are the same EDRAM surface, so the stand-in is a second
-host texture. It is used only for draws whose viewport is the square 1280 map. `shadowsmartblit`
-also fills local-light tiles, and a 320-pitch surface is the reflection and the blurred frame
-copy: redirecting those redrew them at the shadow scale (a blurry, misplaced layer of the
-picture). The G-buffer is unchanged.
-
-A map finer than native loses the guest texel margin (about 2e-4 of the stored value). While
-`shadow_bias` is absent, 2x and full use 0.0002; the file replaces it, including with 0.
-`shadow_map` (`native`, `2x`, `full`) overrides the setting live.
+- **Scale.** The map now follows the render resolution: the scene's scale, at most 2x (1x: 1280,
+  1.5x: 1920, 2x and 3x: 2560). No setting: a menu row that switched it live was tried first and
+  broke the map at every switch (the depth resolve the conversion pass reads kept its old scale,
+  and half-done passes mixed both). `RELIBERTY_XENOS_SHADOW_MAP_SCALE=<scale>` overrides it for
+  A/B (`1` the guest map, `0` the scene's scale).
+- **Bias.** A map finer than the guest gets `g_ShadowBias` 0.0002 (about the guest texel's
+  margin at 1x); the guest-size map keeps 0. It now applies to the unfiltered compare too
+  (`shadow_filter` 0), which ignored it. `shadow_bias` replaces it, including with 0.
+- **Stand-ins.** The shadow depth is the scene depth (one EDRAM surface, the G-buffer's), so at
+  3x the 2x map is drawn into stand-in surfaces (the resolve only downsamples by an integer,
+  which 3x to 2x is not). The pass is followed by its order, not by draw state:
+  - the clear of the whole square depth (the 640x640 4x view, doubled by its twin) starts it;
+  - every draw on the square 1280 viewport using that depth goes to the stand-in at the map's
+    scale (viewport, scissor and half-pixel offsets at that scale, `DrawArgs::rasterScale`);
+  - its depth resolve starts the conversion (`shadowsmartblit/10` into the R32F map), and the
+    map's colour resolve ends the pass until the swap. Both resolves read the stand-ins.
+- **Colour-mode casters.** About 160 casters per frame outdoors are not depth-only: tree crown
+  cards (`rage_billboard_nobump`), alpha-tested `gta_default` cut-outs and every vehicle part
+  (`gta_vehicle_*`) are drawn with `modecontrol 0x4` and a zero colour mask, stencil EQUAL 0x7F
+  like the rest. Picking shadow draws by "depth-only + stencil" sent them to the scene surface,
+  so with a stand-in the tree and car shadows were missing and changed with the view. In the pass
+  they bind no colour target (its scene surface has the scene's size) and get the casters'
+  guest half-pixel offset (issue #3) as well.
+- **Checked** (HTPC, headless, `road-corner` 3x / 2x / 1x and the map forced to 1x and 3x at
+  3x, `walk-rot4` at 3x): tree crown and car shadows in every case, no self-shadowing on Niko
+  with the 2x map, 75 GPU passes in every 3x frame (the per-draw version split the caster pass
+  into ~8 more).
