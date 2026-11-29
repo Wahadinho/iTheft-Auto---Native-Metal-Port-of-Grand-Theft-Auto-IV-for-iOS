@@ -2028,3 +2028,22 @@ in double precision on every depth-writing draw, even though the draws of one de
   on every upload (1975 x 4 KB of vertex constants, 1323 x 3.5 KB of pixel constants). Temporal
   AA still accumulated (the health log is silent once every composite succeeds; the first
   window, mostly loading, was 8 accumulated and the usual first-frame reset).
+
+## Resolution switch crash: Vulkan create vs destroy (2026-11-29)
+
+Switching render resolution 2160 -> 1440 -> 2160 crashed on the way back to 2160 (HTPC, SIGSEGV
+in `vkDestroyImageView`, render thread; the log stops while the command processor is still
+creating the new scale's surfaces). The old surfaces are freed on the render thread a couple of
+frames after the change, and the command processor creates the new ones on its own thread at the
+same time. `vkCreate*` / `vkDestroy*` / `vkUpdateDescriptorSets` all need the device externally
+synchronized; overlapping them faults the driver (Steam's fossilize layer is in the process).
+Plume now takes one lock around those calls.
+
+## 4K at one street corner (2026-11-29)
+
+Standing at about (448, 378, 9), camera turned off the default heading, 4K only. The same view at
+1440p holds 16.7 ms with the GPU at ~9 ms. At 4K the frame average is 22.5 ms (p50 21, p95 30)
+while the GPU is 15.9 ms average and 22.9 ms max, ~3100 draws, the same count as the 1440p
+window. The present thread is waiting on that GPU time and then the next release point, so a
+frame that misses 16.7 ms shows up around 40 fps. Draw count and the constant uploads are not
+what moved. A pass split of that view (scene, shadows, temporal AA) is the next measurement.
