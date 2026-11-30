@@ -536,7 +536,7 @@ namespace
                                     LOGF_IMPL(Utility, "GpuCP", "unmatched immediate {} hash 0x{:016X} size {} count {}", (addressType & 3) ? "PS" : "VS", hash, sizeDwords, it->second);
                                     if (inserted)
                                     {
-                                        if (FILE* f = fopen((Debug::LiveDirectory() / fmt::format("ucode-{:016X}.bin", hash)).c_str(), "wb"))
+                                        if (FILE* f = OpenHostFile(Debug::LiveDirectory() / fmt::format("ucode-{:016X}.bin", hash), "wb"))
                                         {
                                             fwrite(microcode, 4, sizeDwords, f);
                                             fclose(f);

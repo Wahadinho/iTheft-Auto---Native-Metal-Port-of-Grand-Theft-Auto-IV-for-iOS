@@ -19,9 +19,7 @@
 #include <kernel/memory.h>
 #include <kernel/xdbf.h>
 #include <plume_render_interface.h>
-#if !defined(RELIBERTY_RECOMP_D3D12) && !defined(RELIBERTY_RECOMP_METAL)
 #include <plume_vulkan.h>
-#endif
 #include <shader/shader_cache.h>
 #include <Liberty.h>
 #include <ui/game_window.h>
@@ -40,57 +38,7 @@
 
 #include "../../tools/XenosRecomp/XenosRecomp/shader_common.h"
 
-#ifdef RELIBERTY_RECOMP_D3D12
-#include "shader/hlsl/blend_color_alpha_ps.hlsl.dxil.h"
-#include "shader/hlsl/xenos_debug_ps.hlsl.dxil.h"
-#include "shader/hlsl/xenos_color_to_depth_ps.hlsl.dxil.h"
-#include "shader/hlsl/xenos_color_to_stencil_ps.hlsl.dxil.h"
-#include "shader/hlsl/xenos_depth_to_color_ps.hlsl.dxil.h"
-#include "shader/hlsl/xenos_downsample_ps.hlsl.dxil.h"
-#include "shader/hlsl/xenos_edge_codes_ps.hlsl.dxil.h"
-#include "shader/hlsl/copy_vs.hlsl.dxil.h"
-#include "shader/hlsl/copy_color_ps.hlsl.dxil.h"
-#include "shader/hlsl/copy_depth_ps.hlsl.dxil.h"
-#include "shader/hlsl/csd_filter_ps.hlsl.dxil.h"
-#include "shader/hlsl/csd_no_tex_vs.hlsl.dxil.h"
-#include "shader/hlsl/csd_vs.hlsl.dxil.h"
-#include "shader/hlsl/gamma_correction_ps.hlsl.dxil.h"
-#include "shader/hlsl/gaussian_blur_3x3.hlsl.dxil.h"
-#include "shader/hlsl/gaussian_blur_5x5.hlsl.dxil.h"
-#include "shader/hlsl/gaussian_blur_7x7.hlsl.dxil.h"
-#include "shader/hlsl/gaussian_blur_9x9.hlsl.dxil.h"
-#include "shader/hlsl/imgui_ps.hlsl.dxil.h"
-#include "shader/hlsl/imgui_vs.hlsl.dxil.h"
-#include "shader/hlsl/resolve_msaa_color_2x.hlsl.dxil.h"
-#include "shader/hlsl/resolve_msaa_color_4x.hlsl.dxil.h"
-#include "shader/hlsl/resolve_msaa_color_8x.hlsl.dxil.h"
-#include "shader/hlsl/resolve_msaa_depth_2x.hlsl.dxil.h"
-#include "shader/hlsl/resolve_msaa_depth_4x.hlsl.dxil.h"
-#include "shader/hlsl/resolve_msaa_depth_8x.hlsl.dxil.h"
-#endif
 
-#ifdef RELIBERTY_RECOMP_METAL
-#include "shader/msl/blend_color_alpha_ps.metal.metallib.h"
-#include "shader/msl/copy_vs.metal.metallib.h"
-#include "shader/msl/copy_color_ps.metal.metallib.h"
-#include "shader/msl/copy_depth_ps.metal.metallib.h"
-#include "shader/msl/csd_filter_ps.metal.metallib.h"
-#include "shader/msl/csd_no_tex_vs.metal.metallib.h"
-#include "shader/msl/csd_vs.metal.metallib.h"
-#include "shader/msl/gamma_correction_ps.metal.metallib.h"
-#include "shader/msl/gaussian_blur_3x3.metal.metallib.h"
-#include "shader/msl/gaussian_blur_5x5.metal.metallib.h"
-#include "shader/msl/gaussian_blur_7x7.metal.metallib.h"
-#include "shader/msl/gaussian_blur_9x9.metal.metallib.h"
-#include "shader/msl/imgui_ps.metal.metallib.h"
-#include "shader/msl/imgui_vs.metal.metallib.h"
-#include "shader/msl/resolve_msaa_color_2x.metal.metallib.h"
-#include "shader/msl/resolve_msaa_color_4x.metal.metallib.h"
-#include "shader/msl/resolve_msaa_color_8x.metal.metallib.h"
-#include "shader/msl/resolve_msaa_depth_2x.metal.metallib.h"
-#include "shader/msl/resolve_msaa_depth_4x.metal.metallib.h"
-#include "shader/msl/resolve_msaa_depth_8x.metal.metallib.h"
-#endif
 
 #include "shader/hlsl/blend_color_alpha_ps.hlsl.spirv.h"
 #include "shader/hlsl/xenos_debug_ps.hlsl.spirv.h"
@@ -105,7 +53,9 @@
 #include "shader/hlsl/copy_depth_ps.hlsl.spirv.h"
 #ifdef RELIBERTY_DEBUG_TOOLS
 #include "renderdoc_app.h"
+#ifndef _WIN32
 #include <dlfcn.h>
+#endif
 #endif
 #include "shader/hlsl/csd_filter_ps.hlsl.spirv.h"
 #include "shader/hlsl/csd_no_tex_vs.hlsl.spirv.h"
@@ -134,12 +84,6 @@ extern "C"
 
 namespace plume
 {
-#ifdef RELIBERTY_RECOMP_D3D12
-    extern std::unique_ptr<RenderInterface> CreateD3D12Interface();
-#endif
-#ifdef RELIBERTY_RECOMP_METAL
-extern std::unique_ptr<RenderInterface> CreateMetalInterface();
-#endif
 #ifdef SDL_VULKAN_ENABLED
     extern std::unique_ptr<RenderInterface> CreateVulkanInterface(RenderWindow sdlWindow);
 #else
@@ -293,6 +237,15 @@ static void MaybeTriggerRenderDocCapture()
     if (s_frames == nullptr)
         return;
     static RENDERDOC_API_1_6_0* s_api = [] () -> RENDERDOC_API_1_6_0* {
+#ifdef _WIN32
+        HMODULE lib = LoadLibraryA("renderdoc.dll");
+        if (lib == nullptr)
+        {
+            LOGF_IMPL(Utility, "Video", "RenderDoc API not available ({})", GetLastError());
+            return nullptr;
+        }
+        auto getApi = reinterpret_cast<pRENDERDOC_GetAPI>(GetProcAddress(lib, "RENDERDOC_GetAPI"));
+#else
         void* lib = dlopen("librenderdoc.so", RTLD_NOW | RTLD_LOCAL);
         if (lib == nullptr)
         {
@@ -300,6 +253,7 @@ static void MaybeTriggerRenderDocCapture()
             return nullptr;
         }
         auto getApi = reinterpret_cast<pRENDERDOC_GetAPI>(dlsym(lib, "RENDERDOC_GetAPI"));
+#endif
         void* api = nullptr;
         if (getApi == nullptr || getApi(eRENDERDOC_API_Version_1_6_0, &api) != 1 || api == nullptr)
         {
@@ -482,11 +436,7 @@ static Profiler g_swapChainAcquireProfiler;
 static bool g_profilerVisible;
 static bool g_profilerWasToggled;
 
-#if !defined(RELIBERTY_RECOMP_D3D12) && !defined(RELIBERTY_RECOMP_METAL)
 static constexpr Backend g_backend = Backend::VULKAN;
-#else
-static Backend g_backend;
-#endif
 
 // Swap chain calls (present, wait, acquire, resize) and the display sync's present wait polls
 // from its own thread: Vulkan wants the swap chain externally synchronised.
@@ -1062,17 +1012,6 @@ static void LoadEmbeddedResources()
         g_shaderCache = std::make_unique<uint8_t[]>(g_spirvCacheDecompressedSize);
         ZSTD_decompress(g_shaderCache.get(), g_spirvCacheDecompressedSize, g_compressedSpirvCache, g_spirvCacheCompressedSize);
         break;
-#if defined(RELIBERTY_RECOMP_D3D12)
-    case Backend::D3D12:
-        g_shaderCache = std::make_unique<uint8_t[]>(g_dxilCacheDecompressedSize);
-        ZSTD_decompress(g_shaderCache.get(), g_dxilCacheDecompressedSize, g_compressedDxilCache, g_dxilCacheCompressedSize);
-        break;
-#elif defined(RELIBERTY_RECOMP_METAL)
-    case Backend::METAL:
-        g_shaderCache = std::make_unique<uint8_t[]>(g_airCacheDecompressedSize);
-        ZSTD_decompress(g_shaderCache.get(), g_airCacheDecompressedSize, g_compressedAirCache, g_airCacheCompressedSize);
-        break;
-#endif
     default:
         assert(false);
     }
@@ -1741,38 +1680,9 @@ static std::unique_ptr<GuestShader> g_csdFilterShader;
 static GuestShader* g_csdShader;
 
 
-#if defined(RELIBERTY_RECOMP_D3D12)
-
-#define CREATE_SHADER(NAME) \
-    g_device->createShader( \
-        (g_backend == Backend::VULKAN) ? g_##NAME##_spirv : g_##NAME##_dxil, \
-        (g_backend == Backend::VULKAN) ? sizeof(g_##NAME##_spirv) : sizeof(g_##NAME##_dxil), \
-        "shaderMain", \
-        (g_backend == Backend::VULKAN) ? RenderShaderFormat::SPIRV : RenderShaderFormat::DXIL)
-
-#elif defined(RELIBERTY_RECOMP_METAL)
-
-#define CREATE_SHADER(NAME) \
-    g_device->createShader( \
-        (g_backend == Backend::VULKAN) ? g_##NAME##_spirv : g_##NAME##_air, \
-        (g_backend == Backend::VULKAN) ? sizeof(g_##NAME##_spirv) : sizeof(g_##NAME##_air), \
-        "shaderMain", \
-        (g_backend == Backend::VULKAN) ? RenderShaderFormat::SPIRV : RenderShaderFormat::METAL)
-
-#else
 
 #define CREATE_SHADER(NAME) \
     g_device->createShader(g_##NAME##_spirv, sizeof(g_##NAME##_spirv), "shaderMain", RenderShaderFormat::SPIRV)
-
-#endif
-
-#ifdef _WIN32
-static bool DetectWine()
-{
-    HMODULE dllHandle = GetModuleHandle("ntdll.dll");
-    return dllHandle != nullptr && GetProcAddress(dllHandle, "wine_get_version") != nullptr;
-}
-#endif
 
 static constexpr size_t TEXTURE_DESCRIPTOR_SIZE = 32768;
 static constexpr size_t SAMPLER_DESCRIPTOR_SIZE = 1024;
@@ -1961,11 +1871,7 @@ static std::atomic<bool> g_presentFailed{ false };
 
 static bool UsePresentThread()
 {
-#if !defined(RELIBERTY_RECOMP_D3D12) && !defined(RELIBERTY_RECOMP_METAL)
     return g_capabilities.presentWait;
-#else
-    return false;
-#endif
 }
 
 static bool PresentFrame(uint32_t backBuffer, uint32_t slot)
@@ -1977,7 +1883,6 @@ static bool PresentFrame(uint32_t backBuffer, uint32_t slot)
         valid = g_swapChain->present(backBuffer, signalSemaphores, std::size(signalSemaphores));
     }
 
-#if !defined(RELIBERTY_RECOMP_D3D12) && !defined(RELIBERTY_RECOMP_METAL)
     // When each frame reaches the screen, for the display sync.
     if (valid && g_capabilities.presentWait)
     {
@@ -1991,14 +1896,12 @@ static bool PresentFrame(uint32_t backBuffer, uint32_t slot)
             return result == VK_SUCCESS ? 1 : result == VK_TIMEOUT ? 0 : -1;
         });
     }
-#endif
     return valid;
 }
 
 // While a frame is held: when the GPU finishes the next one, for the display sync's slack.
 static void StampNextReady()
 {
-#if !defined(RELIBERTY_RECOMP_D3D12) && !defined(RELIBERTY_RECOMP_METAL)
     std::lock_guard lock(g_presentMutex);
     if (g_presentJobs.empty())
         return;
@@ -2010,7 +1913,6 @@ static void StampNextReady()
     auto* fence = static_cast<plume::VulkanCommandFence*>(g_presentFences[next.slot].get());
     if (vkGetFenceStatus(fence->device->vk, fence->vk) == VK_SUCCESS)
         next.ready = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
-#endif
 }
 
 static void PresentThread()
@@ -2085,11 +1987,9 @@ static void QueuePresent(uint32_t backBuffer, uint32_t slot, bool submitted)
 // the slot, which can be before the present thread has got to it.
 static void SignalPresentFence(RenderCommandFence* fence)
 {
-#if !defined(RELIBERTY_RECOMP_D3D12) && !defined(RELIBERTY_RECOMP_METAL)
     auto* queue = static_cast<plume::VulkanCommandQueue*>(g_queue.get())->queue;
     std::lock_guard lock(*queue->mutex);
     vkQueueSubmit(queue->vk, 0, nullptr, static_cast<plume::VulkanCommandFence*>(fence)->vk);
-#endif
 }
 
 // Until the present thread has presented job `serial` (and with it its slot's semaphore and fence).
@@ -2101,7 +2001,6 @@ static void WaitForPresents(uint64_t serial)
 
 static bool AcquireBackBuffer()
 {
-#if !defined(RELIBERTY_RECOMP_D3D12) && !defined(RELIBERTY_RECOMP_METAL)
     // Polled, so waiting for a free image never holds the swap chain lock the present thread needs
     // for the present that frees one.
     if (UsePresentThread())
@@ -2123,7 +2022,6 @@ static bool AcquireBackBuffer()
         }
         return false;
     }
-#endif
     std::lock_guard lock(g_swapChainMutex);
     return g_swapChain->acquireTexture(g_acquireSemaphores[g_frame].get(), &g_backBufferIndex);
 }
@@ -2243,6 +2141,8 @@ static void BeginCommandList()
 
 bool Video::CreateHostDevice(const char *sdlVideoDriver, bool graphicsApiRetry)
 {
+    (void)graphicsApiRetry;
+
     for (uint32_t i = 0; i < 16; i++)
         g_inputSlots[i].index = i;
 
@@ -2252,46 +2152,17 @@ bool Video::CreateHostDevice(const char *sdlVideoDriver, bool graphicsApiRetry)
 
     GameWindow::Init(sdlVideoDriver);
 
-#if defined(RELIBERTY_RECOMP_D3D12)
-    g_backend = (DetectWine() || Config::GraphicsAPI == EGraphicsAPI::Vulkan) ? Backend::VULKAN : Backend::D3D12;
-#elif defined(RELIBERTY_RECOMP_METAL)
-    g_backend = Config::GraphicsAPI == EGraphicsAPI::Vulkan ? Backend::VULKAN : Backend::METAL;
-#endif
 
     // Attempt to create the possible backends using a vector of function pointers. Whichever succeeds first will be the chosen API.
     using RenderInterfaceFunction = std::unique_ptr<RenderInterface>(void);
     std::vector<RenderInterfaceFunction *> interfaceFunctions;
 
-#ifdef RELIBERTY_RECOMP_D3D12
-    bool allowVulkanRedirection = true;
-
-    if (graphicsApiRetry)
-    {
-        // If we are attempting to create again after a reboot due to a crash, swap the order.
-        g_backend = (g_backend == Backend::VULKAN) ? Backend::D3D12 : Backend::VULKAN;
-
-        // Don't allow redirection to Vulkan if we are retrying after a crash, 
-        // so the user can at least boot the game with D3D12 if Vulkan fails to work.
-        allowVulkanRedirection = false;
-    }
-
-    interfaceFunctions.push_back((g_backend == Backend::VULKAN) ? CreateVulkanInterfaceWrapper : CreateD3D12Interface);
-    interfaceFunctions.push_back((g_backend == Backend::VULKAN) ? CreateD3D12Interface : CreateVulkanInterfaceWrapper);
-#elif defined(RELIBERTY_RECOMP_METAL)
-    interfaceFunctions.push_back((g_backend == Backend::VULKAN) ? CreateVulkanInterfaceWrapper : CreateMetalInterface);
-    interfaceFunctions.push_back((g_backend == Backend::VULKAN) ? CreateMetalInterface : CreateVulkanInterfaceWrapper);
-#else
     interfaceFunctions.push_back(CreateVulkanInterfaceWrapper);
-#endif
 
     for (size_t i = 0; i < interfaceFunctions.size(); i++)
     {
         RenderInterfaceFunction* interfaceFunction = interfaceFunctions[i];
 
-#ifdef RELIBERTY_RECOMP_D3D12
-        // Wrap the device creation in __try/__except to survive from driver crashes.
-        __try
-#endif
         {
             g_interface = interfaceFunction();
             if (g_interface == nullptr)
@@ -2304,52 +2175,6 @@ bool Video::CreateHostDevice(const char *sdlVideoDriver, bool graphicsApiRetry)
             {
                 const RenderDeviceDescription &deviceDescription = g_device->getDescription();
                 
-#if defined(RELIBERTY_RECOMP_D3D12)
-                if (interfaceFunction == CreateD3D12Interface)
-                {
-                    if (allowVulkanRedirection)
-                    {
-                        bool redirectToVulkan = false;
-
-                        if (deviceDescription.vendor == RenderDeviceVendor::AMD)
-                        {
-                            // AMD Drivers before this version have a known issue where MSAA resolve targets will fail to work correctly.
-                            // If no specific graphics API was selected, we silently destroy this one and move to the next option as it'll
-                            // just work incorrectly otherwise and result in visual glitches and 3D rendering not working in general.
-                            constexpr uint64_t MinimumAMDDriverVersion = 0x1F00005DC2005CULL; // 31.0.24002.92
-                            if ((Config::GraphicsAPI == EGraphicsAPI::Auto) && (deviceDescription.driverVersion < MinimumAMDDriverVersion))
-                                redirectToVulkan = true;
-                        }
-                        else if (deviceDescription.vendor == RenderDeviceVendor::INTEL)
-                        {
-                            // Intel drivers on D3D12 are extremely buggy, introducing various graphical glitches.
-                            // We will redirect users to Vulkan until a workaround can be found.
-                            if (Config::GraphicsAPI == EGraphicsAPI::Auto)
-                                redirectToVulkan = true;
-                        }
-
-                        if (redirectToVulkan)
-                        {
-                            g_device.reset();
-                            g_interface.reset();
-
-                            // In case Vulkan fails to initialize, we will try D3D12 again afterwards, 
-                            // just to get the game to boot. This only really happens in very old Intel GPU drivers.
-                            if (g_backend != Backend::VULKAN)
-                            {
-                                interfaceFunctions.push_back(CreateD3D12Interface);
-                                allowVulkanRedirection = false;
-                            }
-
-                            continue;
-                        }
-                    }
-                }
-
-                g_backend = (interfaceFunction == CreateVulkanInterfaceWrapper) ? Backend::VULKAN : Backend::D3D12;
-#elif defined(RELIBERTY_RECOMP_METAL)
-                g_backend = (interfaceFunction == CreateVulkanInterfaceWrapper) ? Backend::VULKAN : Backend::METAL;
-#endif
                 // Enable triangle strip workaround if we are on AMD, as there is a bug where
                 // restart indices cause triangles to be culled incorrectly. Converting them to degenerate triangles fixes it.
                 g_triangleStripWorkaround = (deviceDescription.vendor == RenderDeviceVendor::AMD);
@@ -2357,22 +2182,6 @@ bool Video::CreateHostDevice(const char *sdlVideoDriver, bool graphicsApiRetry)
                 break;
             }
         }
-#ifdef RELIBERTY_RECOMP_D3D12
-        __except (EXCEPTION_EXECUTE_HANDLER)
-        {
-            if (graphicsApiRetry)
-            {
-                // If we were retrying, and this also failed, then we'll show the user neither of the graphics APIs succeeded.
-                return false;
-            }
-            else
-            {
-                // If this is the first crash we ran into, reboot and try the other graphics API.
-                os::process::StartProcess(os::process::GetExecutablePath(), { "--graphics-api-retry" });
-                std::_Exit(0);
-            }
-        }
-#endif
     }
 
     if (g_device == nullptr)
@@ -2380,13 +2189,6 @@ bool Video::CreateHostDevice(const char *sdlVideoDriver, bool graphicsApiRetry)
         return false;
     }
 
-#ifdef RELIBERTY_RECOMP_D3D12
-    if (graphicsApiRetry)
-    {
-        // If we managed to create a device after retrying it in a reboot, remember the one we picked.
-        Config::GraphicsAPI = g_backend == Backend::VULKAN ? EGraphicsAPI::Vulkan : EGraphicsAPI::D3D12;
-    }
-#endif
 
     g_capabilities = g_device->getCapabilities();
 
@@ -2438,7 +2240,6 @@ bool Video::CreateHostDevice(const char *sdlVideoDriver, bool graphicsApiRetry)
     }
 
     g_swapChain = g_queue->createSwapChain(GameWindow::s_renderWindow, bufferCount, BACKBUFFER_FORMAT, Config::MaxFrameLatency);
-#if !defined(RELIBERTY_RECOMP_D3D12) && !defined(RELIBERTY_RECOMP_METAL)
     if (UsePresentThread())
     {
         // Up to MAX_QUEUED_PRESENTS frames wait on the present thread when the next image is
@@ -2453,7 +2254,6 @@ bool Video::CreateHostDevice(const char *sdlVideoDriver, bool graphicsApiRetry)
         swapChain->textureCount = std::max(swapChain->textureCount, count);
         LOGF_IMPL(Utility, "Video", "swap chain: {} images requested (surface minimum {}, maximum {})", swapChain->textureCount, caps.minImageCount, caps.maxImageCount);
     }
-#endif
     g_swapChain->setVsyncEnabled(Config::VSync);
     g_swapChainValid = !g_swapChain->needsResize();
 
@@ -4867,123 +4667,6 @@ static RenderShader* GetOrLinkShader(GuestShader* guestShader, uint32_t specCons
         shader = guestShader->linkedShaders[specConstants].get();
     }
 
-#ifdef RELIBERTY_RECOMP_D3D12
-    if (shader == nullptr)
-    {
-        static Mutex g_compiledSpecConstantLibraryBlobMutex;
-        static ankerl::unordered_dense::map<uint32_t, ComPtr<IDxcBlob>> g_compiledSpecConstantLibraryBlobs;
-
-        thread_local ComPtr<IDxcCompiler3> s_dxcCompiler;
-        thread_local ComPtr<IDxcLinker> s_dxcLinker;
-        thread_local ComPtr<IDxcUtils> s_dxcUtils;
-
-        wchar_t specConstantsLibName[0x100];
-        swprintf_s(specConstantsLibName, L"SpecConstants_%d", specConstants);
-
-        ComPtr<IDxcBlob> specConstantLibraryBlob;
-        {
-            std::lock_guard lock(g_compiledSpecConstantLibraryBlobMutex);
-            specConstantLibraryBlob = g_compiledSpecConstantLibraryBlobs[specConstants];
-        }
-
-        if (specConstantLibraryBlob == nullptr)
-        {
-            if (s_dxcCompiler == nullptr)
-            {
-                HRESULT hr = DxcCreateInstance(CLSID_DxcCompiler, IID_PPV_ARGS(s_dxcCompiler.GetAddressOf()));
-                assert(SUCCEEDED(hr) && s_dxcCompiler != nullptr);
-            }
-
-            char libraryHlsl[0x100];
-            sprintf_s(libraryHlsl, "export uint g_SpecConstants() { return %d; }", specConstants);
-
-            DxcBuffer buffer{};
-            buffer.Ptr = libraryHlsl;
-            buffer.Size = strlen(libraryHlsl);
-
-            const wchar_t* args[1];
-            args[0] = L"-T lib_6_3";
-
-            ComPtr<IDxcResult> result;
-            HRESULT hr = s_dxcCompiler->Compile(&buffer, args, std::size(args), nullptr, IID_PPV_ARGS(result.GetAddressOf()));
-            assert(SUCCEEDED(hr) && result != nullptr);
-
-            hr = result->GetResult(specConstantLibraryBlob.GetAddressOf());
-            assert(SUCCEEDED(hr) && specConstantLibraryBlob != nullptr);
-
-            std::lock_guard lock(g_compiledSpecConstantLibraryBlobMutex);
-            g_compiledSpecConstantLibraryBlobs.emplace(specConstants, specConstantLibraryBlob);
-        }
-
-        if (s_dxcLinker == nullptr)
-        {
-            HRESULT hr = DxcCreateInstance(CLSID_DxcLinker, IID_PPV_ARGS(s_dxcLinker.GetAddressOf()));
-            assert(SUCCEEDED(hr) && s_dxcLinker != nullptr);
-        }
-
-        s_dxcLinker->RegisterLibrary(specConstantsLibName, specConstantLibraryBlob.Get());
-
-        wchar_t shaderLibName[0x100];
-        swprintf_s(shaderLibName, L"Shader_%d", guestShader->shaderCacheEntry->dxilOffset);
-
-        ComPtr<IDxcBlobEncoding> shaderLibraryBlob;
-        {
-            std::lock_guard lock(guestShader->mutex);
-            shaderLibraryBlob = guestShader->libraryBlob;
-        }
-
-        if (shaderLibraryBlob == nullptr)
-        {
-            if (s_dxcUtils == nullptr)
-            {
-                HRESULT hr = DxcCreateInstance(CLSID_DxcUtils, IID_PPV_ARGS(s_dxcUtils.GetAddressOf()));
-                assert(SUCCEEDED(hr) && s_dxcUtils != nullptr);
-            }
-
-            HRESULT hr = s_dxcUtils->CreateBlobFromPinned(
-                g_shaderCache.get() + guestShader->shaderCacheEntry->dxilOffset,
-                guestShader->shaderCacheEntry->dxilSize,
-                DXC_CP_ACP,
-                shaderLibraryBlob.GetAddressOf());
-
-            assert(SUCCEEDED(hr) && shaderLibraryBlob != nullptr);
-
-            std::lock_guard lock(guestShader->mutex);
-            guestShader->libraryBlob = shaderLibraryBlob;
-        }
-
-        s_dxcLinker->RegisterLibrary(shaderLibName, shaderLibraryBlob.Get());
-
-        const wchar_t* libraryNames[] = { specConstantsLibName, shaderLibName };
-
-        ComPtr<IDxcOperationResult> result;
-        HRESULT hr = s_dxcLinker->Link(L"shaderMain", guestShader->type == ResourceType::VertexShader ? L"vs_6_0" : L"ps_6_0",
-            libraryNames, std::size(libraryNames), nullptr, 0, result.GetAddressOf());
-
-        assert(SUCCEEDED(hr) && result != nullptr);
-
-        ComPtr<IDxcBlob> blob;
-        hr = result->GetResult(blob.GetAddressOf());
-        assert(SUCCEEDED(hr) && blob != nullptr);
-
-        {
-            std::lock_guard lock(guestShader->mutex);
-
-            auto& linkedShader = guestShader->linkedShaders[specConstants];
-            if (linkedShader == nullptr)
-            {
-                linkedShader = g_device->createShader(blob->GetBufferPointer(), blob->GetBufferSize(), "shaderMain", RenderShaderFormat::DXIL);
-                guestShader->shaderBlobs.push_back(std::move(blob));
-            }
-
-            shader = linkedShader.get();
-
-#ifdef _DEBUG
-            shader->setName(fmt::format("{}:{:x}", guestShader->shaderCacheEntry->filename, guestShader->shaderCacheEntry->hash));
-#endif
-        }        
-    }
-#endif
 
     return shader;
 }

@@ -10,4 +10,31 @@ RUN apt-get update && apt-get install -y --no-install-recommends -o Dpkg::Option
         libdecor-0-dev libegl-dev libgles-dev libvulkan-dev \
         libasound2-dev libpulse-dev libpipewire-0.3-dev \
         libdbus-1-dev libudev-dev libdrm-dev libgbm-dev \
-        libssl-dev zlib1g-dev
+        libssl-dev zlib1g-dev \
+        g++-mingw-w64-x86-64
+
+# Windows x64 cross tools: clang-cl against an unpacked Windows SDK (xwin) and a static
+# libcrypto built with mingw (C ABI, linked into the MSVC-ABI exe). vcpkg's Windows
+# OpenSSL port needs nmake, which this image does not have.
+ARG XWIN_VERSION=0.10.0
+ARG XWIN_SHA=d870eb4b2f390878af6da1ccd3cf321d22fcb72720984853b4be732ae597fc88
+RUN curl -fL --retry 3 -o /tmp/xwin.tar.gz \
+        "https://github.com/Jake-Shadle/xwin/releases/download/${XWIN_VERSION}/xwin-${XWIN_VERSION}-x86_64-unknown-linux-musl.tar.gz" \
+    && echo "${XWIN_SHA}  /tmp/xwin.tar.gz" | sha256sum -c - \
+    && tar -xzf /tmp/xwin.tar.gz -C /tmp \
+    && install -m 755 "$(find /tmp -type f -name xwin -print -quit)" /usr/local/bin/xwin \
+    && rm -rf /tmp/xwin.tar.gz /tmp/xwin-${XWIN_VERSION}-x86_64-unknown-linux-musl \
+    && xwin --accept-license splat --output /opt/xwin \
+    && for t in clang-cl lld-link llvm-lib llvm-rc llvm-mt; do \
+         if [ -x /usr/bin/$t-18 ]; then ln -sfn /usr/bin/$t-18 /usr/local/bin/$t; fi; \
+       done
+
+COPY windows-openssl.sh /tmp/windows-openssl.sh
+RUN bash /tmp/windows-openssl.sh && rm /tmp/windows-openssl.sh
+
+# clang-cl is clang with the driver selected by argv[0]. Ubuntu's clang-18 package ships
+# lld-link and llvm-lib under the -18 suffix and does not install a clang-cl name.
+RUN ln -sfn /usr/bin/clang-18 /usr/local/bin/clang-cl \
+    && ln -sfn /usr/bin/lld-link-18 /usr/local/bin/lld-link \
+    && ln -sfn /usr/bin/llvm-lib-18 /usr/local/bin/llvm-lib \
+    && ln -sfn /usr/bin/llvm-rc-18 /usr/local/bin/llvm-rc

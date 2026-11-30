@@ -94,6 +94,33 @@ static_assert(sizeof(WIN32_FIND_DATAA) == 320);
 
 #endif
 
+// Status codes the guest kernel returns. Windows headers define some of these as macros and
+// not others; fill in the ones this tree uses either way.
+#ifndef STATUS_SUCCESS
+#define STATUS_SUCCESS 0x00000000
+#endif
+#ifndef STATUS_WAIT_0
+#define STATUS_WAIT_0 0x00000000
+#endif
+#ifndef STATUS_TIMEOUT
+#define STATUS_TIMEOUT 0x00000102
+#endif
+#ifndef STATUS_USER_APC
+#define STATUS_USER_APC 0x000000C0
+#endif
+#ifndef STATUS_NOT_IMPLEMENTED
+#define STATUS_NOT_IMPLEMENTED 0xC0000002
+#endif
+#ifndef STATUS_MUTANT_NOT_OWNED
+#define STATUS_MUTANT_NOT_OWNED 0xC0000046
+#endif
+#ifndef STATUS_SEMAPHORE_LIMIT_EXCEEDED
+#define STATUS_SEMAPHORE_LIMIT_EXCEEDED 0xC0000047
+#endif
+#ifndef STATUS_FAIL_CHECK
+#define STATUS_FAIL_CHECK 0xC0000229
+#endif
+
 // Wake-ups for waits that cannot block on a single object (several objects, or a timeout):
 // Event::Set and Semaphore::Release bump a generation counter (a futex) while such waiters exist.
 // The waiters register, poll their objects, then sleep on the counter (at most a couple of

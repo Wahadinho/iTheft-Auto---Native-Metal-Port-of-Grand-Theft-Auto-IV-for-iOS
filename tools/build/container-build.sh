@@ -2,7 +2,9 @@
 # Runs inside the build container (started by tools/build/build.sh).
 # The repository is mounted at /src, the player's game files (read-only) at /gamefiles.
 #
-#   container-build.sh <preset>   x64-dev | x64-release | arm64-dev | arm64-release
+#   container-build.sh <preset>
+#     linux-x64-dev | linux-x64-prod | linux-arm64-dev | linux-arm64-prod
+#     windows-x64-dev | windows-x64-prod
 #
 # Everything derived from the game goes to build/generated/ and is never committed:
 #   rpf.key        RPF archive key, read from default.xex
@@ -21,24 +23,34 @@ HOST_BIN="$BUILD/host-bin"
 JOBS="${JOBS:-8}"
 DXC_DIR="$SRC/tools/XenosRecomp/thirdparty/dxc-bin"
 
-ARCH="${PRESET%%-*}"
-VARIANT="${PRESET#*-}"
+OS="${PRESET%%-*}"
+REST="${PRESET#*-}"
+ARCH="${REST%%-*}"
+VARIANT="${REST#*-}"
 case "$VARIANT" in
-    dev)     BUILD_TYPE=RelWithDebInfo; LTO=OFF; DEBUG_TOOLS=ON ;;
-    release) BUILD_TYPE=Release;        LTO=ON;  DEBUG_TOOLS=OFF ;;
+    dev)  BUILD_TYPE=RelWithDebInfo; LTO=OFF; DEBUG_TOOLS=ON ;;
+    prod) BUILD_TYPE=Release;        LTO=ON;  DEBUG_TOOLS=OFF ;;
     *) echo "Unknown preset $PRESET" >&2; exit 1 ;;
 esac
-case "$ARCH" in
-    x64)
+case "$OS-$ARCH" in
+    linux-x64)
         TARGET_ARCH_FLAGS="" # CMakeLists.txt adds -march=sandybridge
         TARGET_TRIPLET=x64-linux
         VCPKG_ARCH=x64
+        TOOLCHAIN_FILE="$SRC/toolchains/linux-clang.cmake"
         TARGET_PKG_CONFIG=/usr/lib/x86_64-linux-gnu/pkgconfig:/usr/share/pkgconfig ;;
-    arm64)
+    linux-arm64)
         TARGET_ARCH_FLAGS="-march=armv8.2-a+crc+fp16+dotprod"
         TARGET_TRIPLET=arm64-linux-clang
         VCPKG_ARCH=arm64
+        TOOLCHAIN_FILE="$SRC/toolchains/linux-clang.cmake"
         TARGET_PKG_CONFIG="${PKG_CONFIG_LIBDIR:-}" ;;
+    windows-x64)
+        TARGET_ARCH_FLAGS=""
+        TARGET_TRIPLET=x64-windows-static
+        VCPKG_ARCH=x64
+        TOOLCHAIN_FILE="$SRC/toolchains/windows-clang-cl.cmake"
+        TARGET_PKG_CONFIG="" ;;
     *) echo "Unknown preset $PRESET" >&2; exit 1 ;;
 esac
 TARGET_BUILD="$BUILD/$PRESET"
@@ -123,7 +135,11 @@ fi
 # Stage 2: the game.
 # ---------------------------------------------------------------------------
 log "Stage 2: configuring $PRESET ($BUILD_TYPE, LTO $LTO, debug tools $DEBUG_TOOLS)"
-export PKG_CONFIG_LIBDIR="$TARGET_PKG_CONFIG"
+if [ -n "$TARGET_PKG_CONFIG" ]; then
+    export PKG_CONFIG_LIBDIR="$TARGET_PKG_CONFIG"
+else
+    unset PKG_CONFIG_LIBDIR || true
+fi
 export VCPKG_ROOT="$SRC/thirdparty/vcpkg"
 export VCPKG_DOWNLOADS=/tmp/vcpkg-downloads
 export VCPKG_DISABLE_METRICS=1
@@ -135,21 +151,39 @@ if [ ! -x "$VCPKG_ROOT/vcpkg" ]; then
     chmod +x /tmp/vcpkg-tool && mv /tmp/vcpkg-tool "$VCPKG_ROOT/vcpkg"
 fi
 
+CMAKE_EXTRA=()
+if [ -n "$TARGET_ARCH_FLAGS" ]; then
+    CMAKE_EXTRA+=(-DCMAKE_C_FLAGS="$TARGET_ARCH_FLAGS" -DCMAKE_CXX_FLAGS="$TARGET_ARCH_FLAGS")
+fi
+if [ "$OS" = windows ]; then
+    if [ ! -f /opt/xwin/sdk/lib/um/x86_64/kernel32.lib ] && [ ! -f /opt/xwin/sdk/lib/um/x86_64/kernel32.Lib ]; then
+        echo "ERROR: Windows SDK is not in this image (/opt/xwin). Rebuild localhost/reliberty-x64." >&2
+        exit 1
+    fi
+    CMAKE_EXTRA+=(
+        -DOPENSSL_ROOT_DIR=/opt/openssl-win
+        -DOPENSSL_INCLUDE_DIR=/opt/openssl-win/include
+        -DOPENSSL_CRYPTO_LIBRARY=/opt/openssl-win/lib/libcrypto.a
+        -DOPENSSL_SSL_LIBRARY=/opt/openssl-win/lib/libssl.a
+        -DOPENSSL_USE_STATIC_LIBS=ON
+        -DVCPKG_APPLOCAL_DEPS=OFF
+    )
+fi
+
 cmake -S "$SRC" -B "$TARGET_BUILD" -G Ninja \
     -DCMAKE_BUILD_TYPE="$BUILD_TYPE" \
     -DCMAKE_INTERPROCEDURAL_OPTIMIZATION="$LTO" \
     -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" \
-    -DVCPKG_CHAINLOAD_TOOLCHAIN_FILE="$SRC/toolchains/linux-clang.cmake" \
+    -DVCPKG_CHAINLOAD_TOOLCHAIN_FILE="$TOOLCHAIN_FILE" \
     -DVCPKG_OVERLAY_TRIPLETS="$SRC/tools/build/triplets" \
     -DVCPKG_TARGET_TRIPLET="$TARGET_TRIPLET" \
     -DVCPKG_HOST_TRIPLET=x64-linux \
     -DVCPKG_TARGET_ARCHITECTURE="$VCPKG_ARCH" \
-    -DCMAKE_C_FLAGS="$TARGET_ARCH_FLAGS" \
-    -DCMAKE_CXX_FLAGS="$TARGET_ARCH_FLAGS" \
     -DRELIBERTY_GENERATED_DIR="$GEN" \
     -DRELIBERTY_DEBUG_TOOLS="$DEBUG_TOOLS" \
     -DRELIBERTY_HOST_TOOLS_DIR="$HOST_BIN" \
-    "-DRELIBERTY_HOST_DXC_TOOL=LD_LIBRARY_PATH=$DXC_DIR/lib/x64;$DXC_DIR/bin/x64/dxc-linux"
+    "-DRELIBERTY_HOST_DXC_TOOL=LD_LIBRARY_PATH=$DXC_DIR/lib/x64;$DXC_DIR/bin/x64/dxc-linux" \
+    "${CMAKE_EXTRA[@]}"
 
 log "Stage 2: building reliberty ($PRESET)"
 cmake --build "$TARGET_BUILD" --target reliberty -j "$JOBS"
@@ -159,8 +193,15 @@ cmake --build "$TARGET_BUILD" --target reliberty -j "$JOBS"
 # ---------------------------------------------------------------------------
 DIST="$TARGET_BUILD/dist"
 rm -rf "$DIST" && mkdir -p "$DIST"
-cp "$TARGET_BUILD/src/reliberty" "$DIST/"
-llvm-strip --strip-debug "$DIST/reliberty"
-log "Done: build/$PRESET/dist/reliberty"
-file "$DIST/reliberty"
-echo "Highest glibc symbol version required: $(llvm-readelf --version-info "$DIST/reliberty" 2>/dev/null | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1)"
+if [ "$OS" = windows ]; then
+    cp "$TARGET_BUILD/src/reliberty.exe" "$DIST/"
+    llvm-strip --strip-debug "$DIST/reliberty.exe" || true
+    log "Done: build/$PRESET/dist/reliberty.exe"
+    file "$DIST/reliberty.exe"
+else
+    cp "$TARGET_BUILD/src/reliberty" "$DIST/"
+    llvm-strip --strip-debug "$DIST/reliberty"
+    log "Done: build/$PRESET/dist/reliberty"
+    file "$DIST/reliberty"
+    echo "Highest glibc symbol version required: $(llvm-readelf --version-info "$DIST/reliberty" 2>/dev/null | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1)"
+fi

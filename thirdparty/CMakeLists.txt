@@ -12,7 +12,9 @@ if (CMAKE_SYSTEM_NAME MATCHES "Linux")
 endif()
 
 if (WIN32)
-    set(D3D12_AGILITY_SDK_ENABLED ON CACHE BOOL "")
+    # Vulkan is the only renderer. plume's D3D12 sources need the agility SDK and are not built.
+    set(D3D12_AGILITY_SDK_ENABLED OFF CACHE BOOL "" FORCE)
+    set(PLUME_ENABLE_D3D12 OFF CACHE BOOL "" FORCE)
 endif()
 
 if (APPLE AND CMAKE_OSX_ARCHITECTURES)

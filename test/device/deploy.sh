@@ -1,9 +1,9 @@
 #!/bin/bash
-# Usage: test/device/deploy.sh [preset]   (default arm64-dev)
+# Usage: test/device/deploy.sh [preset]   (default linux-arm64-dev)
 # Copies build/<preset>/dist/reliberty to the device (the previous binary is kept as reliberty.prev).
 set -euo pipefail
 . "$(dirname "$0")/common.sh"
-PRESET="${1:-arm64-dev}"
+PRESET="${1:-linux-arm64-dev}"
 BIN="$ROOT/build/$PRESET/dist/reliberty"
 [ -f "$BIN" ] || { echo "No $BIN; build it with tools/build/build.sh $PRESET" >&2; exit 1; }
 require_idle

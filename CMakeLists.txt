@@ -19,10 +19,6 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
 project("reliberty-all")
 
-if (APPLE)
-    enable_language(OBJC OBJCXX)
-endif()
-
 if (CMAKE_OSX_ARCHITECTURES)
     set(RELIBERTY_ARCHITECTURE ${CMAKE_OSX_ARCHITECTURES})
 elseif(CMAKE_SYSTEM_PROCESSOR)
@@ -34,10 +30,12 @@ string(TOLOWER "${RELIBERTY_ARCHITECTURE}" RELIBERTY_ARCHITECTURE)
 message(STATUS "Detected architecture: ${RELIBERTY_ARCHITECTURE}")
 
 if (RELIBERTY_ARCHITECTURE STREQUAL "x86_64" OR RELIBERTY_ARCHITECTURE STREQUAL "amd64")
-    # Target Sandy Bridge for all projects
-    add_compile_options(
-        -march=sandybridge
-    )
+    # Sandy Bridge (AVX). clang-cl takes the flag through its clang driver.
+    if (CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+        add_compile_options(/clang:-march=sandybridge)
+    else()
+        add_compile_options(-march=sandybridge)
+    endif()
 endif()
 
 if (CMAKE_BUILD_TYPE STREQUAL "Debug")

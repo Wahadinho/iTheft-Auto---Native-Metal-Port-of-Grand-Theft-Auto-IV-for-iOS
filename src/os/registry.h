@@ -12,9 +12,7 @@ namespace os::registry
 }
 
 #if _WIN32
-#include <os/win32/registry_win32.inl>
+#include <os/windows/registry_windows.inl>
 #elif defined(__linux__)
 #include <os/linux/registry_linux.inl>
-#elif defined(__APPLE__)
-#include <os/macos/registry_macos.inl>
 #endif

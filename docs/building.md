@@ -10,13 +10,33 @@ tools/build/build.sh [preset] [--shell]
 
 | Preset | Build type | Debug tools | Output |
 |---|---|---|---|
-| `x64-dev` (default) | RelWithDebInfo | on | `build/x64-dev/dist/reliberty` |
-| `x64-release` | Release + LTO | off | `build/x64-release/dist/reliberty` |
-| `arm64-dev` | RelWithDebInfo | on | `build/arm64-dev/dist/reliberty` |
-| `arm64-release` | Release + LTO | off | `build/arm64-release/dist/reliberty` |
+| `linux-x64-dev` (default) | RelWithDebInfo | on | `build/linux-x64-dev/dist/reliberty` |
+| `linux-x64-prod` | Release + LTO | off | `build/linux-x64-prod/dist/reliberty` |
+| `linux-arm64-dev` | RelWithDebInfo | on | `build/linux-arm64-dev/dist/reliberty` |
+| `linux-arm64-prod` | Release + LTO | off | `build/linux-arm64-prod/dist/reliberty` |
+| `windows-x64-dev` | RelWithDebInfo | on | `build/windows-x64-dev/dist/reliberty.exe` |
+| `windows-x64-prod` | Release + LTO | off | `build/windows-x64-prod/dist/reliberty.exe` |
+
+`dev` keeps debug tools. `prod` is the build for playing: Release, LTO, debug tools compiled out.
+Linux is the primary target. Windows x64 is cross-compiled in the x64 image (clang-cl, Windows SDK via
+xwin, static libcrypto). There is no macOS preset and no Windows ARM preset.
 
 `JOBS=<n>` sets the parallel jobs (default: all CPUs minus one, so the machine stays usable). `--shell` opens a shell in the container.
 The arm64 binaries need glibc 2.39 (Fedora 40+, Ubuntu 24.04+).
+
+The Windows exe links with an 8 MB stack. On a real Windows install the three physical memory views
+use AWE (`AllocateUserPhysicalPages`), which needs the "Lock pages in memory" privilege. Under Wine
+the same views are mapped with the Linux `memfd` path, because Wine does not implement AWE. A log
+line at startup reports whether `A=C` and `A+4KiB=E`. Graphics are Vulkan. `wine reliberty.exe` on the Linux host uses the host GPU through
+winevulkan. Wine's syscall dispatch rejects a raw `syscall` from the exe, so the physical
+views under Wine are mapped by `tools/wine/alias.c`:
+
+```
+gcc -shared -fPIC -O2 -o libreliberty_alias.so tools/wine/alias.c
+LD_PRELOAD=./libreliberty_alias.so wine reliberty.exe
+```
+
+The RPF cipher on Windows is tiny-AES (AES-256-ECB, the same 16-pass transform); the Linux build keeps OpenSSL.
 
 `tools/patches/apply.sh` applies (or refreshes) the submodule patches and their pinned commits
 on its own, for build paths that do not go through `tools/build/build.sh`.

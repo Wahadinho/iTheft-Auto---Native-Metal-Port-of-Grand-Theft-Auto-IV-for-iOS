@@ -1,23 +1,43 @@
 project("reliberty")
 
-if (NOT CMAKE_SYSTEM_NAME MATCHES "Linux")
-    message(FATAL_ERROR "reliberty currently builds for Linux only (x86_64 and aarch64).")
+if (NOT CMAKE_SYSTEM_NAME MATCHES "Linux" AND NOT WIN32)
+    message(FATAL_ERROR "reliberty builds for Linux (x86_64 and aarch64) and Windows x64.")
 endif()
 
-add_compile_options(
-    -fno-strict-aliasing
-    -Wno-switch
-    -Wno-unused-function
-    -Wno-unused-variable
-    -Wno-unused-but-set-variable
-    -Wno-void-pointer-to-int-cast
-    -Wno-int-to-void-pointer-cast
-    -Wno-invalid-offsetof
-    -Wno-null-arithmetic
-    -Wno-null-conversion
-    -Wno-tautological-undefined-compare
-    -ffp-model=strict
-)
+# clang-cl (the Windows presets) accepts these as /clang: flags. The GNU-style flags are what
+# the Linux clang build and the recompiled code already use.
+if (CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+    add_compile_options(
+        /clang:-fno-strict-aliasing
+        /clang:-Wno-switch
+        /clang:-Wno-unused-function
+        /clang:-Wno-unused-variable
+        /clang:-Wno-unused-but-set-variable
+        /clang:-Wno-void-pointer-to-int-cast
+        /clang:-Wno-int-to-void-pointer-cast
+        /clang:-Wno-invalid-offsetof
+        /clang:-Wno-null-arithmetic
+        /clang:-Wno-null-conversion
+        /clang:-Wno-tautological-undefined-compare
+        /clang:-ffp-model=strict
+        /EHsc
+    )
+else()
+    add_compile_options(
+        -fno-strict-aliasing
+        -Wno-switch
+        -Wno-unused-function
+        -Wno-unused-variable
+        -Wno-unused-but-set-variable
+        -Wno-void-pointer-to-int-cast
+        -Wno-int-to-void-pointer-cast
+        -Wno-invalid-offsetof
+        -Wno-null-arithmetic
+        -Wno-null-conversion
+        -Wno-tautological-undefined-compare
+        -ffp-model=strict
+    )
+endif()
 
 add_compile_definitions(SDL_MAIN_HANDLED)
 
@@ -34,6 +54,8 @@ set(RELIBERTY_CXX_SOURCES
     "debugging/debug_options.cpp"
 
     "kernel/imports.cpp"
+    "$<$<PLATFORM_ID:Windows>:kernel/aes_ecb.cpp>"
+    "$<$<PLATFORM_ID:Windows>:cpu/fp16.cpp>"
     "kernel/thread_profile.cpp"
     "kernel/xdm.cpp"
     "kernel/heap.cpp"
@@ -45,11 +67,16 @@ set(RELIBERTY_CXX_SOURCES
     "locale/config_locale.cpp"
     "locale/locale.cpp"
 
-    "os/linux/logger_linux.cpp"
-    "os/linux/media_linux.cpp"
-    "os/linux/process_linux.cpp"
-    "os/linux/user_linux.cpp"
-    "os/linux/version_linux.cpp"
+    "$<$<PLATFORM_ID:Linux>:os/linux/logger_linux.cpp>"
+    "$<$<PLATFORM_ID:Linux>:os/linux/media_linux.cpp>"
+    "$<$<PLATFORM_ID:Linux>:os/linux/process_linux.cpp>"
+    "$<$<PLATFORM_ID:Linux>:os/linux/user_linux.cpp>"
+    "$<$<PLATFORM_ID:Linux>:os/linux/version_linux.cpp>"
+    "$<$<PLATFORM_ID:Windows>:os/windows/logger_windows.cpp>"
+    "$<$<PLATFORM_ID:Windows>:os/windows/media_windows.cpp>"
+    "$<$<PLATFORM_ID:Windows>:os/windows/process_windows.cpp>"
+    "$<$<PLATFORM_ID:Windows>:os/windows/user_windows.cpp>"
+    "$<$<PLATFORM_ID:Windows>:os/windows/version_windows.cpp>"
 
     "cpu/guest_thread.cpp"
 
@@ -144,12 +171,17 @@ if (RELIBERTY_DEBUG_TOOLS)
     target_compile_definitions(reliberty PRIVATE RELIBERTY_DEBUG_TOOLS=1)
 endif()
 
-# RPF archive decryption (kernel/imports.cpp) uses OpenSSL's libcrypto.
-find_package(OpenSSL REQUIRED)
-find_package(PkgConfig REQUIRED)
-find_package(X11 REQUIRED)
-pkg_search_module(GLIB REQUIRED glib-2.0)
-pkg_search_module(GIO REQUIRED gio-2.0)
+# RPF archive decryption uses OpenSSL on Linux. The Windows build uses tiny-AES
+# (src/kernel/aes_ecb.cpp); a mingw libcrypto does not link into this executable.
+if (NOT WIN32)
+    find_package(OpenSSL REQUIRED)
+endif()
+if (CMAKE_SYSTEM_NAME MATCHES "Linux")
+    find_package(PkgConfig REQUIRED)
+    find_package(X11 REQUIRED)
+    pkg_search_module(GLIB REQUIRED glib-2.0)
+    pkg_search_module(GIO REQUIRED gio-2.0)
+endif()
 
 target_link_libraries(reliberty PRIVATE
     fmt::fmt
@@ -162,9 +194,20 @@ target_link_libraries(reliberty PRIVATE
     xxHash::xxhash
     plume
     ffmpeg
-    OpenSSL::Crypto
     ${X11_LIBRARIES} ${GLIB_LIBRARIES} ${GIO_LIBRARIES}
 )
+if (NOT WIN32)
+    target_link_libraries(reliberty PRIVATE OpenSSL::Crypto)
+endif()
+
+if (WIN32)
+    # 8 MB host stacks. The recompiled code runs on the host stack; Linux threads already get
+    # that, and a Windows exe defaults to 1 MB. std::thread inherits the image's reserve.
+    target_link_options(reliberty PRIVATE "/STACK:8388608")
+    target_link_libraries(reliberty PRIVATE dwmapi shcore shell32 ole32 uuid winmm synchronization bcrypt ws2_32 crypt32 advapi32)
+    target_include_directories(reliberty PRIVATE "${RELIBERTY_TOOLS_ROOT}/XenonRecomp/thirdparty/tiny-AES-c")
+    target_compile_definitions(reliberty PRIVATE AES256=1)
+endif()
 
 target_include_directories(reliberty PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}
@@ -172,8 +215,10 @@ target_include_directories(reliberty PRIVATE
     "${CMAKE_CURRENT_BINARY_DIR}/gpu"  # gpu/shader/hlsl/*.spirv.h
     "${CMAKE_CURRENT_SOURCE_DIR}/api"
     ${RELIBERTY_THIRDPARTY_INCLUDES}
-    ${X11_INCLUDE_DIR} ${GLIB_INCLUDE_DIRS} ${GIO_INCLUDE_DIRS}
 )
+if (CMAKE_SYSTEM_NAME MATCHES "Linux")
+    target_include_directories(reliberty PRIVATE ${X11_INCLUDE_DIR} ${GLIB_INCLUDE_DIRS} ${GIO_INCLUDE_DIRS})
+endif()
 
 target_precompile_headers(reliberty PUBLIC "stdafx.h")
 

@@ -288,10 +288,33 @@ uint32_t LdrLoadModule(const std::filesystem::path &path)
     return image.entry_point;
 }
 
+#ifdef _WIN32
+static void InvalidParameter(const wchar_t*, const wchar_t*, const wchar_t*, unsigned int line, uintptr_t)
+{
+    char buffer[64];
+    const int length = snprintf(buffer, sizeof(buffer), "[crt] invalid parameter line %u\n", line);
+    DWORD written = 0;
+    if (length > 0)
+        WriteFile(GetStdHandle(STD_ERROR_HANDLE), buffer, (DWORD)length, &written, nullptr);
+}
+
+static void BootMark(const char* text)
+{
+    DWORD written = 0;
+    WriteFile(GetStdHandle(STD_ERROR_HANDLE), text, (DWORD)strlen(text), &written, nullptr);
+}
+#endif
+
 #ifdef __x86_64__
 __attribute__((constructor(101), target("no-avx,no-avx2"), noinline))
 void init()
 {
+#ifdef _WIN32
+    _set_invalid_parameter_handler(InvalidParameter);
+    setvbuf(stderr, nullptr, _IONBF, 0);
+    setvbuf(stdout, nullptr, _IONBF, 0);
+    BootMark("[boot] init\n");
+#endif
     uint32_t eax, ebx, ecx, edx;
 
     // Execute CPUID for processor info and feature bits.
@@ -382,6 +405,7 @@ static void InstallCrashHandler() {}
 
 int main(int argc, char *argv[])
 {
+    fprintf(stderr, "[boot] main\n");
 #ifdef _WIN32
     timeBeginPeriod(1);
 #endif
@@ -437,7 +461,11 @@ int main(int argc, char *argv[])
     // pass replays per tile; sysmem rendering cut GPU frame time from ~25 to ~21.5 ms outdoors on
     // an Adreno 740. Config::AdrenoGmemRendering (or an explicit TU_DEBUG) keeps the driver's choice.
     if (getenv("TU_DEBUG") == nullptr && !Config::AdrenoGmemRendering)
+#ifdef _WIN32
+        _putenv_s("TU_DEBUG", "sysmem");
+#else
         setenv("TU_DEBUG", "sysmem", 0);
+#endif
 
     if (Config::ShowConsole)
         os::process::ShowConsole();
