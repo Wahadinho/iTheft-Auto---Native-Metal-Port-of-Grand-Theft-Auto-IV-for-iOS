@@ -71,6 +71,39 @@ Settings worth knowing (`config.toml`):
 | `[Video] Fullscreen`, `VSync`, `FPS`, `Brightness` | | `FPS` 15-60 (the game runs at most at 60) |
 | `[Audio] MasterVolume`, `MusicVolume`, `EffectsVolume` | | |
 
+## Cheats menu
+
+An optional menu for testing and for fun, drawn over the game. **It is off by default.** To turn
+it on, add this to `config.toml` (the game writes the file on its first start; add the section
+at the end if it isn't there yet):
+
+```toml
+[Cheats]
+CheatsMenu = true
+```
+
+Then **F5** opens and closes the menu during play (`CheatsMenuKey = "F8"` in the same section
+picks another key, by its SDL name). While it is open the game gets no input: the menu takes the
+mouse, keyboard (arrows, Enter, Esc) and pad (D-pad or left stick, A to select, LB/RB for the tabs,
+B or Back to close). The game keeps running behind it.
+
+| Tab | |
+|---|---|
+| Teleport | save the current position as a bookmark (with the camera's view angle, on foot), go back to one, delete it |
+| Misc | god mode, time of day (stopped or running), weather |
+| Weapons | max ammo, infinite ammo, equip any weapon |
+| Vehicles | spawn any vehicle (and get in), indestructible cars |
+
+Toggles are off again at every start. Cheats can break missions (a teleport can fail one) and
+forced time or weather can end up in a save, so keep a save without them.
+
+Bookmarks are named after the date and time they were saved, such as `2026-12-01 14:05` (then
+`2026-12-01 14:05 #2` for a second one in the same minute), and kept in `bookmarks.txt` in the
+folder with the saves (`~/.local/share/reliberty/` on Linux, next to the binary in portable mode),
+one per line: the name, a tab,
+then x, y, z, heading and the view angle. To report a problem at a place, quote the bookmark's
+name or line.
+
 ## Testing
 
 [`test/`](test/README.md) has input recordings and scripts that run a build headless on the
