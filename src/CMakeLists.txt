@@ -109,8 +109,10 @@ set(RELIBERTY_CXX_SOURCES
     "patches/gta4_streaming_trace.cpp" # streaming request timing (issue #34)
     "patches/gta4_test_switches.cpp" # switches for reproducible tests (no traffic)
     "patches/gta4_script_commands.cpp" # the game's script commands from the host (#51)
+    "patches/gta4_cheats.cpp" # cheats menu actions (#53)
 
     "ui/game_window.cpp"
+    "ui/cheats_menu.cpp"
 
     "user/config.cpp"
     "user/game_menu_settings.cpp"
@@ -207,6 +209,15 @@ if (WIN32)
     target_link_libraries(reliberty PRIVATE dwmapi shcore shell32 ole32 uuid winmm synchronization bcrypt ws2_32 crypt32 advapi32)
     target_include_directories(reliberty PRIVATE "${RELIBERTY_TOOLS_ROOT}/XenonRecomp/thirdparty/tiny-AES-c")
     target_compile_definitions(reliberty PRIVATE AES256=1)
+endif()
+
+# The cheats menu's font (ui/cheats_menu.cpp): Roboto Medium from imgui's fonts, as a byte array.
+set(RELIBERTY_MENU_FONT "${RELIBERTY_THIRDPARTY_ROOT}/imgui/misc/fonts/Roboto-Medium.ttf")
+set(RELIBERTY_MENU_FONT_HEADER "${CMAKE_CURRENT_BINARY_DIR}/roboto_medium.h")
+if (NOT EXISTS "${RELIBERTY_MENU_FONT_HEADER}" OR "${RELIBERTY_MENU_FONT}" IS_NEWER_THAN "${RELIBERTY_MENU_FONT_HEADER}")
+    file(READ "${RELIBERTY_MENU_FONT}" font_hex HEX)
+    string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," font_bytes "${font_hex}")
+    file(WRITE "${RELIBERTY_MENU_FONT_HEADER}" "#pragma once\n#include <cstdint>\ninline constexpr uint8_t g_robotoMedium[] = { ${font_bytes} };\n")
 endif()
 
 target_include_directories(reliberty PRIVATE

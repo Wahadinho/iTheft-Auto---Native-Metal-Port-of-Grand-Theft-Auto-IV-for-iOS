@@ -1,4 +1,5 @@
 #include "game_window.h"
+#include "cheats_menu.h"
 #include <gpu/video.h>
 #include <gpu/display_sync.h>
 #include <os/logger.h>
@@ -82,6 +83,8 @@ bool Window_OnSDLEvent(void*, SDL_Event* event)
 
         case SDL_EVENT_KEY_DOWN:
         {
+            if (CheatsMenu::OnKeyDown(event->key.key, event->key.repeat))
+                break;
 
             // Dev builds with [Debug] TRACE_KEYBINDINGS = true: the capture key (default "=",
             // [Debug] CAPTURE_KEY = "<SDL key name>").

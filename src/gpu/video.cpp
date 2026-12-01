@@ -3,6 +3,7 @@
 #include "display_sync.h"
 
 #include "imgui/imgui_common.h"
+#include <ui/cheats_menu.h>
 
 #include <app.h>
 #include <cpu/guest_thread.h>
@@ -1741,6 +1742,7 @@ static void CreateImGuiBackend()
 
     // Debug overlays (FPS counter, F1 profiler) only: imgui's built-in font.
     io.Fonts->AddFontDefault();
+    CheatsMenu::AddFonts(io.Fonts);
 
     ImGui_ImplSDL3_InitForOther(GameWindow::s_pWindow);
 
@@ -3084,6 +3086,7 @@ static void DrawImGui()
         }
     }
 
+    CheatsMenu::BeginFrame();
     ImGui::NewFrame();
 
     ResetImGuiCallbacks();
@@ -3108,6 +3111,7 @@ static void DrawImGui()
 
     DrawFPS();
     DrawProfiler();
+    CheatsMenu::Draw();
     ImGui::Render();
 
     auto drawData = ImGui::GetDrawData();
@@ -3121,13 +3125,14 @@ static void DrawImGui()
 
 static void SetFramebuffer(GuestSurface *renderTarget, GuestSurface *depthStencil, bool settingForClear);
 
-static void ProcDrawImGui(const RenderCommand& cmd)
-{
-    // Make sure the backbuffer is the current target.
-    AddBarrier(g_backBuffer, RenderTextureLayout::COLOR_WRITE);
-    FlushBarriers();
-    SetFramebuffer(g_backBuffer, nullptr, false);
+// Set when the frame is presented from the Xenos bridge's surface (ProcExecuteCommandList copies
+// it straight to the swap chain, so the backbuffer is never shown): imgui is drawn over the swap
+// chain image after that copy instead.
+static bool g_imGuiOverSwapChain;
 
+// Records the imgui draw data into the bound framebuffer, its display at (offsetX, offsetY).
+static void RecordImGui(int32_t offsetX, int32_t offsetY)
+{
     auto& commandList = g_commandLists[g_frame];
     auto pipeline = g_imPipeline.get();
 
@@ -3137,7 +3142,7 @@ static void ProcDrawImGui(const RenderCommand& cmd)
     commandList->setGraphicsDescriptorSet(g_samplerDescriptorSet.get(), 1);
 
     auto& drawData = *ImGui::GetDrawData();
-    commandList->setViewports(RenderViewport(drawData.DisplayPos.x, drawData.DisplayPos.y, drawData.DisplaySize.x, drawData.DisplaySize.y));
+    commandList->setViewports(RenderViewport(drawData.DisplayPos.x + float(offsetX), drawData.DisplayPos.y + float(offsetY), drawData.DisplaySize.x, drawData.DisplaySize.y));
 
     ImGuiPushConstants pushConstants{};
     pushConstants.displaySize = drawData.DisplaySize;
@@ -3253,7 +3258,8 @@ static void ProcDrawImGui(const RenderCommand& cmd)
 
                 if (memcmp(&clipRect, &drawCmd.ClipRect, sizeof(clipRect)) != 0)
                 {
-                    commandList->setScissors(RenderRect(int32_t(drawCmd.ClipRect.x), int32_t(drawCmd.ClipRect.y), int32_t(drawCmd.ClipRect.z), int32_t(drawCmd.ClipRect.w)));
+                    commandList->setScissors(RenderRect(int32_t(drawCmd.ClipRect.x) + offsetX, int32_t(drawCmd.ClipRect.y) + offsetY,
+                        int32_t(drawCmd.ClipRect.z) + offsetX, int32_t(drawCmd.ClipRect.w) + offsetY));
                     clipRect = drawCmd.ClipRect;
                 }
 
@@ -3261,6 +3267,21 @@ static void ProcDrawImGui(const RenderCommand& cmd)
             }
         }
     }
+}
+
+static void ProcDrawImGui(const RenderCommand& cmd)
+{
+    if (XenosBridge::g_presentSurface != nullptr)
+    {
+        g_imGuiOverSwapChain = true;
+        return;
+    }
+
+    // Make sure the backbuffer is the current target.
+    AddBarrier(g_backBuffer, RenderTextureLayout::COLOR_WRITE);
+    FlushBarriers();
+    SetFramebuffer(g_backBuffer, nullptr, false);
+    RecordImGui(0, 0);
 }
 
 // We have to check for this to properly handle the following situation:
@@ -3488,6 +3509,7 @@ static void SetRootDescriptor(const UploadAllocation& allocation, size_t index)
 
 static void ProcExecuteCommandList(const RenderCommand& cmd)
 {    
+    struct ResetImGui { ~ResetImGui() { g_imGuiOverSwapChain = false; } } resetImGui;
     if (g_swapChainValid)
     {
         auto swapChainTexture = g_swapChain->getTexture(g_backBufferIndex);
@@ -3559,6 +3581,8 @@ static void ProcExecuteCommandList(const RenderCommand& cmd)
             commandList->setViewports(RenderViewport(0.0f, 0.0f, g_swapChain->getWidth(), g_swapChain->getHeight()));
             commandList->setScissors(RenderRect(0, 0, g_swapChain->getWidth(), g_swapChain->getHeight()));
             commandList->drawInstanced(6, 1, 0, 0);
+            if (g_imGuiOverSwapChain)
+                RecordImGui(constants.viewportOffsetX, constants.viewportOffsetY);
             commandList->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(swapChainTexture, RenderTextureLayout::PRESENT));
         }
         else

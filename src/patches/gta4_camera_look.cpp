@@ -35,7 +35,9 @@
 #include <bit>
 #include <chrono>
 #include <cmath>
+#include <mutex>
 #include <numbers>
+#include <optional>
 
 namespace
 {
@@ -76,6 +78,56 @@ namespace
     }
 }
 
+namespace
+{
+    // Cheats menu bookmarks (gta4_cheats.cpp): the follow camera's angles, read and set.
+    std::atomic<float> g_followHeading{ 0.0f }, g_followPitch{ 0.0f };
+    std::atomic<int64_t> g_lastFollowUpdateNs{ 0 };
+    std::mutex g_setMutex;
+    std::optional<std::pair<float, float>> g_setAngles;
+    std::chrono::steady_clock::time_point g_setUntil;
+
+    // A teleport puts the camera behind the ped over the next frames, so the angles are held for
+    // kSetFor; kFollowHold after that keeps the ped from pulling the heading back.
+    constexpr auto kSetFor = std::chrono::milliseconds(750);
+
+    bool ApplyFollowAngles(uint32_t camera, PPCRegister& f19, PPCRegister& f24, PPCRegister& f31)
+    {
+        std::lock_guard lock(g_setMutex);
+        if (!g_setAngles)
+            return false;
+        const auto now = std::chrono::steady_clock::now();
+        if (now > g_setUntil)
+        {
+            g_setAngles.reset();
+            return false;
+        }
+        const float pitch = std::clamp(g_setAngles->second, float(f24.f64), float(f19.f64));
+        StoreFloat(camera + 776, WrapAngle(g_setAngles->first));
+        StoreFloat(camera + 772, pitch);
+        f31.f64 = pitch;
+        g_followHeading = WrapAngle(g_setAngles->first);
+        g_followPitch = pitch;
+        g_lastFollowUpdateNs = NowNs();
+        g_lastLook = now;
+        return true;
+    }
+}
+
+bool GTA4_FollowCameraAngles(float& heading, float& pitch)
+{
+    heading = g_followHeading;
+    pitch = g_followPitch;
+    return NowNs() - g_lastFollowUpdateNs.load() < 200'000'000;
+}
+
+void GTA4_SetFollowCameraAngles(float heading, float pitch)
+{
+    std::lock_guard lock(g_setMutex);
+    g_setAngles = { heading, pitch };
+    g_setUntil = std::chrono::steady_clock::now() + kSetFor;
+}
+
 void GTA4_FollowPedLook(PPCRegister& r31, PPCRegister& f19, PPCRegister& f24, PPCRegister& f31)
 {
     g_lastCameraUpdateNs = NowNs();
@@ -90,12 +142,17 @@ void GTA4_FollowPedLook(PPCRegister& r31, PPCRegister& f19, PPCRegister& f24, PP
         LOGF_IMPL(Utility, "CameraLook", "pace d={:.6f} frame={:.3f}", took ? yaw : 0.0f, (nowNs - s_frameNs) * 1e-6);
         s_frameNs = nowNs;
     }
+    const uint32_t camera = r31.u32;
+    if (ApplyFollowAngles(camera, f19, f24, f31))
+        return;
+    g_followHeading = LoadFloat(camera + 776);
+    g_followPitch = LoadFloat(camera + 772);
+    g_lastFollowUpdateNs = NowNs();
     if (!took)
         return;
 
     g_lastLook = std::chrono::steady_clock::now();
 
-    const uint32_t camera = r31.u32;
     // Turning right lowers the heading (the stick's X is negated in sub_824F13E0).
     const float heading = WrapAngle(LoadFloat(camera + 776) - yaw);
     const float pitchAngle = std::clamp(LoadFloat(camera + 772) + pitch, float(f24.f64), float(f19.f64));

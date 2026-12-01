@@ -1680,6 +1680,57 @@ Mission scripts drive the game through named commands, and the host can call the
 Live files `script_cmd`, `teleport`, `time`, `weather`, `position`, `spawn_car`, `spawn_ped`,
 `setup` and switches `SETUP`, `LOCATIONS` in `docs/debugging.md`.
 
+## Cheats menu (2026-12-01, issue #53)
+
+The menu (`src/ui/cheats_menu.cpp`) is drawn with imgui; its actions (`src/patches/gta4_cheats.cpp`)
+are script commands run on the game thread as in #51, posted there with `ScriptCommands::Post`
+and run at the next `WAIT`. `WAIT` runs once per script per update, many times per frame, so the
+menu's per-update work (toggles, ground search, spawns) is throttled to 100-250 ms.
+
+- **imgui over the bridge's frames.** In gameplay the frame is presented from the Xenos
+  bridge's surface: `ProcExecuteCommandList` copies `XenosBridge::g_presentSurface` straight to
+  the swap chain image (gamma pass). imgui was drawn to `g_backBuffer`, which that path never
+  shows, so no overlay (F1 profiler included) appeared in gameplay. With a bridge surface,
+  `ProcDrawImGui` now leaves the draw data for `ProcExecuteCommandList`, which records it over
+  the swap chain image after the copy, offset by the letterbox. `shot.sh` reads the bridge
+  surface, so it doesn't show overlays; `test/desktop/screen.sh` (a compositor screenshot, with
+  `run-headless.sh SCREEN=1`) does.
+- **God mode**: `SET_PLAYER_INVINCIBLE`, `SET_CHAR_PROOFS` (bullet, fire, explosion, collision,
+  melee) and the health topped up to 200: `SET_CHAR_HEALTH @player 150` read 200 again 1 s
+  later, and the player stayed at 200 next to the explosion below.
+- **Ammo**: `GET_MAX_AMMO(ped, weapon, &n)` returns 600 for the assault rifle (14);
+  `GET_MAX_AMMO_IN_CLIP` 30. Keeping the clip with `SET_AMMO_IN_CLIP` every 100 ms took a clip
+  set to 3 back to 30 within 0.5 s. A weapon given in a car is only usable on foot
+  (`GET_CURRENT_CHAR_WEAPON` reads 0 in the car).
+- **Weapon types** (the scripts' enum; `data/weaponinfo.xml` names them): 1 bat, 2 pool cue,
+  3 knife, 4 grenade, 5 molotov, 7 pistol, 9 Desert Eagle, 10 pump shotgun, 11 combat shotgun,
+  12 Micro Uzi, 13 MP5, 14 AK-47, 15 M4, 16 sniper rifle, 17 M40A1, 18 rocket launcher.
+- **Indestructible cars**: `SET_CAR_CAN_BE_DAMAGED 0`, `SET_CAR_CAN_BE_VISIBLY_DAMAGED 0`,
+  `SET_CAN_BURST_CAR_TYRES 0`, `SET_CAR_PROOFS` and `FIX_CAR` below 1000 health: a grenade
+  explosion (`ADD_EXPLOSION`, type 0) at the spawned Infernus left it at 1000.
+- **Wanted level**: `STORE_WANTED_LEVEL(player, &n)` reads it; raising is `ALTER_WANTED_LEVEL` +
+  `APPLY_WANTED_LEVEL_CHANGE_NOW`, lowering needs `CLEAR_WANTED_LEVEL` first. The game's scripts
+  set `SET_MAX_WANTED_LEVEL` every update: `GET_MAX_WANTED_LEVEL` read 4 in the first mission,
+  and 6 set from the host was 4 again a second later, with the level cut to 4 (so the menu
+  offers levels up to that limit). Lock: the maximum set to the locked level and the level set
+  again every 100 ms; a lock at 1 kept 1 against `ALTER_WANTED_LEVEL 5`, a lock at 4 kept 4
+  through `CLEAR_WANTED_LEVEL`. Never wanted (maximum 0, cleared) kept 0 against
+  `ALTER_WANTED_LEVEL 4`; turned off, the game's 2 stuck.
+- **View angle.** The on-foot follow camera (CCamFollowPed, `gta4_camera_look.cpp`) keeps its
+  heading at +776 and pitch at +772 (radians, world heading). A bookmark saves them; restoring
+  writes them, and f31 (the pitch kept for the next frame), for 750 ms after the teleport (the
+  camera is placed behind the ped over the next frames), then the existing follow hold keeps
+  the ped from pulling the heading back: camera (1.2, -0.15) saved, moved to (-2.0, 0.1), read
+  (1.2, -0.15) again 0.5 and 3.5 s after loading. In a car no angle is saved.
+- **Missions.** In the test save (the first mission, "Get into Roman's car") a teleport 1.8 km
+  away failed the mission: the save's position and time came back a few seconds later. Short
+  teleports were kept.
+- **Input.** While open, `XamInputGetState` hands the pad (after replays and `AUTOSTICK`) to the
+  menu and returns it idle, `GTA4_InjectControls` skips the keyboard and mouse, and the mouse
+  leaves relative mode. With the stick held forward the player walked 9 m in 2 s with the menu
+  closed and stayed put for 3 s with it open. The closing key or button is still down when the
+  menu closes, so input stays blocked for 400 ms after.
+
 ## Temporal anti-aliasing on the composite (2026-11-28, issue #47)
 
 - **What the console had.** The G-buffer is drawn with 2x MSAA and `PS_AAMergeFragments` feeds the
