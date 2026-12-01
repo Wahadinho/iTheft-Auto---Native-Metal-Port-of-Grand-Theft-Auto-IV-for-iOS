@@ -79,7 +79,8 @@ XENOS_FRAME_SUMMARY = true
 | `XENOS_NO_TEXTURES`, `XENOS_NO_STENCIL`, `XENOS_NO_CULL`, `XENOS_NO_DEPTH_TEST`, `XENOS_NO_MRT`, `XENOS_NO_ALPHA_TEST`, ... | turn one emulated feature off (A/B tests) |
 | `XENOS_NO_TEXTURE_MIPS`, `XENOS_NO_RESOLVE_MIPS`, `XENOS_NO_EDRAM_ALIASING`, `XENOS_NO_DEPTH_AS_COLOR`, `XENOS_NO_INDEX_CACHE`, `XENOS_NO_BUFFER_CACHE` | turn one optimisation or emulation path off |
 | `HEAP_LOG` | the game's resource heap (the buddy allocator at `0x82AA18A8`, `src/patches/gta4_streaming_heap.cpp`): once a second `[Heap] buddy ... used / available / largest free`, allocations, frees and failures; the first failed allocations with size and caller; who reads its used / available sizes (issue #32) |
-| `STREAMING_BUDGET_MB=<n>` | physical streaming budget in MB instead of `stream.ini`'s (221 MB; 277 / 289 MB with `[Graphics] StreamingMemory = 1 / 2`); the log's `streaming physical budget` line shows what was stored |
+| `STREAMING_BUDGET_MB=<n>` | physical streaming budget in MB instead of the one used (`stream.ini`'s 221 MB + 68 MB = 289 MB, issue #63); the log's `streaming physical budget` line shows what was stored |
+| `STREAM_AHEAD=<metres>[,<seconds>]` | request models earlier (`src/patches/gta4_stream_ahead.cpp`, issue #63): the range test's margin of 20 m becomes 20 m + metres + focus speed x seconds (e.g. `30,3`). Off by default; the live file `stream_ahead` changes it in a running game. With `STREAM_TRACE` a `[StreamAhead]` line per second gives the speed and margin, and the trace's in-range count uses that margin |
 | `KEWAIT_TIMEOUT_SUCCESS` | `KeWaitForSingleObject` reports a timed-out wait as `STATUS_SUCCESS` (old behaviour, A/B for issue #32); the first 20 timeouts are logged either way |
 | `XMA_TRACE`, `XMA_DUMP`, `AUDIO_DUMP=<file>` | audio decoder tracing and dumps |
 | `FUNC_TRACE` | guest function call counters (slow) |
@@ -139,6 +140,7 @@ too.
 | `shadow_half_pixel` (`host`, `guest`, `mirror`) | half-pixel offset of the sun shadow map geometry: `guest` (default, the fix for issue #3), `host` (old), `mirror` (the guest correction in the opposite direction, for sign checks) |
 | `texture_log`, `stream_log` (exist) | the `XENOS_TEXTURE_LOG` / `STREAM_LOG` logs while the file exists (looked at every 32 frames / once a second), to switch them on in a game that is already running; both carry `t<ms>` (SDL ticks) to line them up |
 | `draw_dist_scale` (`<k>` or `<k> all`) | rewrite the draw distance of every loaded map object in the running game: procedural ground objects only, or all objects; `1` restores the originals. Read and removed within 30 frames; the log says how many models changed |
+| `stream_ahead` (`<metres>[,<seconds>]`) | the `STREAM_AHEAD` request margin in a running game, for A/B on the same drive; `0` restores the game's 20 m. Looked at twice a second, then removed |
 | `time_scale` (number, 0.001-1) | run the guest clock at that fraction of real time from the next frame (`0.05` = 20x slow motion, `1` = normal). Holds the sun and every other game clock nearly still for frame comparisons and A/B toggles; the camera and controls slow down too. Time stays continuous, nothing jumps |
 | `skip_shader` (patterns) | skip draws whose `vs\|ps` shader names contain one of the comma separated patterns |
 | `barrier_shader` (patterns, `*` = all) | global memory barrier before matching draws |

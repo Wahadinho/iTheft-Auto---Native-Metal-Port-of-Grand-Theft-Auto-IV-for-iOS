@@ -19,6 +19,7 @@
 #include <os/logger.h>
 #include <SDL3/SDL.h>
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <bit>
 #include <cmath>
@@ -196,10 +197,12 @@ PPC_FUNC(sub_82642F28)
 
 // The range test (issue #34). sub_824E1F48 (called through 0x820F8078) walks a list of placed
 // entities { entity, next } and requests the model of each whose position (entity +16, or the
-// matrix at entity +32, +48) is within entity +80 plus 20 m of the point at r3 +0/+4/+8. Logged once
-// a second: that focus point against the render camera, and entity +80 against the model's
-// distance (model infos 0x82AAD8D0[entity +46], +44): the effective request distance.
+// matrix at entity +32, +48) is within entity +80 plus 20 m (gta4_stream_ahead.cpp can raise that)
+// of the point at r3 +0/+4/+8. Logged once a second: that focus point against the render camera,
+// and entity +80 against the model's distance (model infos 0x82AAD8D0[entity +46], +44): the
+// effective request distance.
 extern float g_streamTraceCamera[3];
+extern std::atomic<float> g_streamAheadMargin; // gta4_stream_ahead.cpp
 
 void StreamTraceRangeTest(uint32_t focus, uint32_t head)
 {
@@ -220,6 +223,7 @@ void StreamTraceRangeTest(uint32_t focus, uint32_t head)
     ++s_calls;
     uint32_t node = GuestU32(head);
     const float fx = f32(focus), fy = f32(focus + 4), fz = f32(focus + 8);
+    const float margin = g_streamAheadMargin.load(std::memory_order_relaxed);
     for (uint32_t n = 0; node >= 0x10000 && n < 4096; n++)
     {
         const uint32_t entity = GuestU32(node);
@@ -248,7 +252,7 @@ void StreamTraceRangeTest(uint32_t focus, uint32_t head)
             else if (modelDistance >= 300.0f && s_firstSeenFar.size() < 100000)
                 s_firstSeenFar.push_back(std::sqrt(dx * dx + dy * dy + dz * dz) / modelDistance);
         }
-        if (dx * dx + dy * dy + dz * dz < (radius + 20.0f) * (radius + 20.0f))
+        if (dx * dx + dy * dy + dz * dz < (radius + margin) * (radius + margin))
         {
             ++s_inRange;
             if (s_inRangeModelDistance.size() < 100000)

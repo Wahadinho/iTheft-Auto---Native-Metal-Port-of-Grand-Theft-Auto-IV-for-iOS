@@ -38,12 +38,10 @@ namespace
         // not access.
         { "RL_GYRO",     "Gyro aim",          "PREF_EPISODIC_GAMEMODE_0",  77, "MENU_DISPLAY_ON_OFF", 2 },
         { "RL_GSENS",    "Gyro sensitivity",  "PREF_EPISODIC_GAMEMODE_1",  78, "MENU_DISPLAY_SLIDERBAR", 11 },
-        // Resource heap and streaming budget (patches/gta4_streaming_heap.cpp), set up at start.
-        { "RL_STREAM",   "Streaming memory (needs restart)", "PREF_EPISODIC_GAMEMODE_2", 79, "MENU_DISPLAY_EXTRA_6", 3 },
         // Anti-aliasing of the rendered scene (XenosBridge temporal AA, issue #47). Off / the
         // game's own edge blend / temporal / both, so the two can be compared live. Another
         // episodic slot the single player game does not access.
-        { "RL_ANTIALIAS", "Anti-aliasing", "PREF_EPISODIC_GAMEMODE_3", 80, "MENU_DISPLAY_EXTRA_7", 4 },
+        { "RL_ANTIALIAS", "Anti-aliasing", "PREF_EPISODIC_GAMEMODE_3", 80, "MENU_DISPLAY_EXTRA_6", 4 },
     };
 
     constexpr const char* kDisplayModes[] = { "RL_FULLSCR", "RL_WINDOWED" };
@@ -67,7 +65,6 @@ namespace
     constexpr const char* kFilters[] = { "MO_OFF", "RL_ANISO2", "RL_ANISO4", "RL_ANISO8", "RL_ANISO16" };
     // 4x and 8x are not offered: long 8x sessions fell through the map and hung (issue #21).
     constexpr const char* kDrawDistances[] = { "RL_DD1", "RL_DD2" };
-    constexpr const char* kStreamingMemory[] = { "RL_SMCON", "RL_SM40", "RL_SM52" };
     // Off (the game's own MO_OFF, so its translations are reused) / GTA IV's own edge blend (the
     // default) / temporal only / temporal on top of the edge blend: rows 1 and 2 are the pure pair
     // for a live comparison (issue #47). The texts are short on purpose: they are appended to
@@ -83,8 +80,7 @@ namespace
         { "MENU_DISPLAY_EXTRA_3", kFrameLimits, 2 },
         { "MENU_DISPLAY_EXTRA_4", kFilters, 5 },
         { "MENU_DISPLAY_EXTRA_5", kDrawDistances, 2 },
-        { "MENU_DISPLAY_EXTRA_6", kStreamingMemory, 3 },
-        { "MENU_DISPLAY_EXTRA_7", kAntiAliasing, 4 },
+        { "MENU_DISPLAY_EXTRA_6", kAntiAliasing, 4 },
     };
 
     constexpr GameMenuSettings::Text kTexts[] =
@@ -100,7 +96,6 @@ namespace
         { "RL_DD1", "1x" }, { "RL_DD2", "2x" },
         { "RL_MSENS", "Mouse sensitivity" }, { "RL_MINV", "Invert mouse" },
         { "RL_GYRO", "Gyro aim" }, { "RL_GSENS", "Gyro sensitivity" },
-        { "RL_STREAM", "Streaming memory (needs restart)" }, { "RL_SMCON", "Console" }, { "RL_SM40", "+40 MB" }, { "RL_SM52", "+52 MB" },
         { "RL_ANTIALIAS", "Anti-aliasing" }, { "RL_AA1", "Edges" }, { "RL_AA2", "TAA" }, { "RL_AA3", "TAA+edges" },
     };
 
@@ -203,8 +198,7 @@ namespace
         case 8: return Config::InvertMouse ? 1 : 0;
         case 9: return Config::GyroAim ? 1 : 0;
         case 10: return int32_t(std::lround(std::clamp(float(Config::GyroSensitivity), 0.0f, 10.0f)));
-        case 11: return std::clamp<int32_t>(Config::StreamingMemory, 0, 2);
-        case 12: return (Config::TemporalAA ? 2 : 0) + (Config::EdgeAntiAliasing ? 1 : 0);
+        case 11: return (Config::TemporalAA ? 2 : 0) + (Config::EdgeAntiAliasing ? 1 : 0);
         }
         return 0;
     }
@@ -273,11 +267,6 @@ namespace
             Config::GyroSensitivity = float(value);
             break;
         case 11:
-            // Read at the next start (gta4_streaming_heap.cpp): the heap is created once.
-            Config::StreamingMemory = value;
-            LOGF_UTILITY("Pause menu: streaming memory {} takes effect on the next start", value);
-            break;
-        case 12:
             // Applied at the next swap (XenosBridge reads the config like edge_aa and shadow_filter).
             Config::EdgeAntiAliasing = (value & 1) != 0;
             Config::TemporalAA = (value & 2) != 0;

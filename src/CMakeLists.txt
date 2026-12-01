@@ -107,6 +107,7 @@ set(RELIBERTY_CXX_SOURCES
     "patches/gta4_lod_nodes.cpp" # LOD node pool: drop repeated releases (issue #21)
     "patches/gta4_streaming_heap.cpp" # buddy heap diagnostics (issue #32)
     "patches/gta4_streaming_trace.cpp" # streaming request timing (issue #34)
+    "patches/gta4_stream_ahead.cpp" # earlier model requests (issue #63)
     "patches/gta4_test_switches.cpp" # switches for reproducible tests (no traffic)
     "patches/gta4_script_commands.cpp" # the game's script commands from the host (#51)
     "patches/gta4_cheats.cpp" # cheats menu actions (#53)

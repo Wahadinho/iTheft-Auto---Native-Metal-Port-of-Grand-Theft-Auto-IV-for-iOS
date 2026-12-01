@@ -1398,11 +1398,12 @@ missing for several frames after looking away and back, every time.
   `0x82A2EEB4` at +32 (virtual: 0, unlimited) and +44 (physical: 226832 KB = 221 MB). With it the
   heap levels off at 243 of 272 MB (221 MB streamed, ~22 MB other users) and never fails an
   allocation: the game evicts to stay under the budget, so out-of-view models go first.
-- `[Graphics] StreamingMemory = 1` (default) grows the heap by 40 MB at creation (the block, the
-  node array and the node count) and raises the budget by 56 MB (277 MB); physical use goes to
-  489 of 512 MB. `2` grows it by 52 MB (324 MB heap, 289 MB budget, 501 of 512 MB physical); the
-  balcony only needs ~270 MB, so 2 is for denser places. Pause > Game > PC settings has the row
-  ("Streaming memory (needs restart)": Console, +40 MB, +52 MB) on `PREF_EPISODIC_GAMEMODE_2` (79). On the balcony replay, swings after the first visit have ~75-105 draws one frame
+- `[Graphics] StreamingMemory = 1` (default) grew the heap by 40 MB at creation (the block, the
+  node array and the node count) and raised the budget by 56 MB (277 MB); physical use goes to
+  489 of 512 MB. `2` grew it by 52 MB (324 MB heap, 289 MB budget, 501 of 512 MB physical); the
+  balcony only needs ~270 MB, so 2 is for denser places. Since issue #63 the +52 MB sizes are
+  always used and the setting (Pause > Game > PC settings, "Streaming memory") is gone: the limit
+  is the guest's 512 MB of physical memory, not the host's, and nothing went wrong with it. On the balcony replay, swings after the first visit have ~75-105 draws one frame
   after the switch instead of ~600 over ~50 frames, no texture uploads (0 on 9 of 11 swings, was
   ~150), streaming 0.5 MB/s instead of 5.4; the heap peaks at 270 of 312 MB. A budget of 245 MB in
   the console's heap did nearly as well but left the heap's other users 5 MB.
@@ -1419,7 +1420,7 @@ missing for several frames after looking away and back, every time.
 
 User report: while driving, buildings show early but flat ("half shaded"), and turn into the detailed
 facade piece by piece ("the shape grows") only when close. Xenia fades them in smoothly far away.
-Neither `[Graphics] StreamingMemory` nor the draw distance setting helped; doubling the IDE distances
+Neither `[Graphics] StreamingMemory` (since removed, issue #63) nor the draw distance setting helped; doubling the IDE distances
 of the building files (`DRAW_DIST_SCALE=2,/maps/`) clearly did.
 
 Streaming was not the cause (each step measured on drives with the switches in `docs/debugging.md`):
@@ -2101,6 +2102,32 @@ while the GPU is 15.9 ms average and 22.9 ms max, ~3100 draws, the same count as
 window. The present thread is waiting on that GPU time and then the next release point, so a
 frame that misses 16.7 ms shows up around 40 fps. Draw count and the constant uploads are not
 what moved. A pass split of that view (scene, shadows, temporal AA) is the next measurement.
+
+## Close pop-in while driving: the request margin (2026-12-01, issue #63)
+
+User report after #56: while driving, some objects still appear very close, often (a guess) in
+parts of the map not visited yet in the session. In a mission a building was invisible, then a
+grey blob, and fully detailed only when almost passing it. Beach weeds appear only very close;
+street lights seem to switch on as you approach.
+
+- Streaming is idle while driving (the #34 drive traces): at most ~60 requests a second, each
+  usable about a frame after it is queued, none refused by the reader's ring, and the per-frame
+  processor uses ~0.1 ms of its 8 ms.
+- What decides when a model is asked for is the range test `sub_824E1F48`: an entity's model is
+  requested once the focus point is within entity +80 (the model's IDE distance) plus 20 m. The
+  20 m is f31, loaded from `0x82001480` at `0x824E1F80`; the constant has ~240 other loads. At
+  25 m/s that is under a second of lead, and the fade-in (time-based, ~2 s at 60 fps, #56)
+  starts only once the model is in, so in an area whose models are not resident it ends close.
+  A mid-function hook at `0x824E1F84` (`GTA4_StreamAheadMargin`) can replace f31 per call:
+  `STREAM_AHEAD=<metres>[,<seconds>]` and the live file `stream_ahead` (`docs/debugging.md`), a
+  fixed extra margin plus the focus speed times a lead time. Off by default until a drive A/B.
+- The draw distance setting (1x / 2x) scales `procobj.ide` and `/maps/props/` only; buildings
+  keep their distances, so it cannot help building pop-in. It costs draws and streaming memory.
+- Procedural ground objects: `procedural.dat` (common.rpf `data/materials/`) has, per tag, the
+  object, spacing and a minimum distance only (the parser `sub_822C4CE0` stores spacing² at +20
+  and the minimum distance² at +24); how far they show comes from their `procobj.ide` distances
+  (weeds `sm_weed*` 20 m, all 5-60 m). The grass system (`PLANT_DATA` in procedural.dat,
+  `plants.dat`) has its ranges compiled in; plants.dat's comments give 15-25 m for release builds.
 
 ## Boot intro and `--skip-intro` (2026-12-03, issue #65)
 
