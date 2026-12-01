@@ -90,7 +90,7 @@ B or Back to close). The game keeps running behind it.
 | Tab | |
 |---|---|
 | Teleport | save the current position as a bookmark (with the camera's view angle, on foot), go back to one, delete it |
-| Misc | god mode, time of day (stopped or running), weather |
+| Misc | god mode, wanted level (set it up or down, lock it, or never get any stars), time of day (stopped or running), weather |
 | Weapons | max ammo, infinite ammo, equip any weapon |
 | Vehicles | spawn any vehicle (and get in), indestructible cars |
 

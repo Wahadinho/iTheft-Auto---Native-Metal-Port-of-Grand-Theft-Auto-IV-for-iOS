@@ -9,7 +9,14 @@
 //   indestructible cars    the player's car and the last spawned one: SET_CAR_CAN_BE_DAMAGED 0,
 //                          SET_CAR_CAN_BE_VISIBLY_DAMAGED 0, SET_CAN_BURST_CAR_TYRES 0,
 //                          SET_CAR_PROOFS, FIX_CAR when its health drops
-// Turning one off undoes it. None is saved: every start begins with all off.
+//   lock wanted level      SET_MAX_WANTED_LEVEL to the locked level, so no stars are added,
+//                          and the level set again when it changes (stars fading, lost cops)
+//   never wanted           SET_MAX_WANTED_LEVEL 0, CLEAR_WANTED_LEVEL
+// Turning one off undoes it (the maximum goes back to the game's). None is saved: every start begins
+// with all off. Setting a level: CLEAR_WANTED_LEVEL first when lowering, ALTER_WANTED_LEVEL,
+// APPLY_WANTED_LEVEL_CHANGE_NOW. The game's scripts set their own limit every update
+// (GET_MAX_WANTED_LEVEL: 4 in the first missions), and the level is cut to it, so levels above
+// it can't be set.
 //
 // Bookmarks: <user dir>/bookmarks.txt (switch BOOKMARKS=<file> in dev builds), one per line,
 // `<name>\t<x> <y> <z> <heading>[ <camera heading> <camera pitch>]`. The name is the local date
@@ -19,6 +26,7 @@
 //
 // Dev live file `cheat`, one action per line, as the menu does them: open [tab], close, god on|off,
 // ammo max, ammo infinite on|off, weapon <name or id>, car <model> [drive], indestructible on|off,
+// wanted <0-6>, wanted lock on|off, wanted never on|off,
 // time <hh> <mm> [freeze] | release, weather <name> | release, bookmark save [view],
 // bookmark load <name>, bookmark delete <name>, camera <heading> <pitch> (the follow camera's
 // angles in radians, as a bookmark's view angle is restored).
@@ -244,6 +252,66 @@ namespace
         }
     }
 
+    // Wanted level
+
+    std::atomic<int> g_wanted{ -1 };      // as last read
+    std::atomic<int> g_lockedWanted{ -1 }; // LockWanted: -1 until read when turned on
+    std::atomic<int> g_gameMaxWanted{ 6 }; // the game's own limit (its scripts set it every update)
+    constexpr int kMaxWanted = 6;
+
+    int ReadWanted(uint32_t id)
+    {
+        Result result, max;
+        // The limit is the game's only while no wanted toggle sets it.
+        if (!Cheats::IsOn(Cheats::Toggle::LockWanted) && !Cheats::IsOn(Cheats::Toggle::NeverWanted)
+            && Run("GET_MAX_WANTED_LEVEL", { Out() }, max))
+            g_gameMaxWanted = int(max.outs[0]);
+        if (!Run("STORE_WANTED_LEVEL", { Int(id), Out() }, result))
+            return -1;
+        g_wanted = int(result.outs[1]);
+        return g_wanted;
+    }
+
+    void WriteWanted(uint32_t id, int stars)
+    {
+        const int current = ReadWanted(id);
+        if (current == stars)
+            return;
+        if (current > stars || stars == 0)
+            Run("CLEAR_WANTED_LEVEL", { Int(id) });
+        if (stars > 0)
+        {
+            Run("ALTER_WANTED_LEVEL", { Int(id), Int(stars) });
+            Run("APPLY_WANTED_LEVEL_CHANGE_NOW", { Int(id) });
+        }
+        ReadWanted(id);
+    }
+
+    void ApplyWanted(uint32_t id, bool lock, bool never)
+    {
+        if (never)
+        {
+            Run("SET_MAX_WANTED_LEVEL", { Int(0) });
+            WriteWanted(id, 0);
+            return;
+        }
+        if (!lock)
+        {
+            // Off again: the game's limit as it was before.
+            Run("SET_MAX_WANTED_LEVEL", { Int(g_gameMaxWanted.load()) });
+            return;
+        }
+        int locked = g_lockedWanted;
+        if (locked < 0)
+        {
+            locked = std::max(ReadWanted(id), 0);
+            g_lockedWanted = locked;
+        }
+        // The maximum first: ALTER_WANTED_LEVEL doesn't go above it.
+        Run("SET_MAX_WANTED_LEVEL", { Int(locked) });
+        WriteWanted(id, locked);
+    }
+
     // The toggles as last applied, to undo one that was turned off.
     std::array<bool, size_t(Cheats::Toggle::Count)> g_applied{};
 
@@ -252,9 +320,18 @@ namespace
         const bool god = Cheats::IsOn(Cheats::Toggle::GodMode);
         const bool ammo = Cheats::IsOn(Cheats::Toggle::InfiniteAmmo);
         const bool cars = Cheats::IsOn(Cheats::Toggle::IndestructibleCars);
-        const bool any = god || ammo || cars || g_applied[0] || g_applied[1] || g_applied[2];
+        const bool lock = Cheats::IsOn(Cheats::Toggle::LockWanted);
+        const bool never = Cheats::IsOn(Cheats::Toggle::NeverWanted);
+        const std::array<bool, size_t(Cheats::Toggle::Count)> on = { god, ammo, cars, lock, never };
+        const bool any = std::find(on.begin(), on.end(), true) != on.end()
+            || std::find(g_applied.begin(), g_applied.end(), true) != g_applied.end();
         if (!any)
+        {
+            if (CheatsMenu::IsOpen())
+                if (uint32_t id; PlayerId(id))
+                    ReadWanted(id);
             return;
+        }
         uint32_t id, ped;
         if (!PlayerId(id) || !PlayerPed(ped))
             return;
@@ -273,7 +350,12 @@ namespace
                     SetCarProtected(car, false);
             g_protectedCars.clear();
         }
-        g_applied = { god, ammo, cars };
+        const bool wantedWas = g_applied[size_t(Cheats::Toggle::LockWanted)] || g_applied[size_t(Cheats::Toggle::NeverWanted)];
+        if (lock || never || wantedWas)
+            ApplyWanted(id, lock, never);
+        else if (CheatsMenu::IsOpen())
+            ReadWanted(id);
+        g_applied = on;
     }
 
     // Dev live file `cheat`.
@@ -300,6 +382,12 @@ namespace
             Cheats::Set(Cheats::Toggle::InfiniteAmmo, on());
         else if (what == "indestructible")
             Cheats::Set(Cheats::Toggle::IndestructibleCars, on());
+        else if (what == "wanted" && arg.rfind("lock", 0) == 0)
+            Cheats::Set(Cheats::Toggle::LockWanted, on());
+        else if (what == "wanted" && arg.rfind("never", 0) == 0)
+            Cheats::Set(Cheats::Toggle::NeverWanted, on());
+        else if (what == "wanted")
+            Cheats::SetWantedLevel(atoi(arg.c_str()));
         else if (what == "weapon")
         {
             for (const Cheats::Weapon& weapon : kWeapons)
@@ -411,9 +499,47 @@ bool Cheats::IsOn(Toggle toggle)
 
 void Cheats::Set(Toggle toggle, bool on)
 {
+    if (on && toggle == Toggle::LockWanted)
+    {
+        g_lockedWanted = -1; // the current level, read on the game thread
+        g_toggles[size_t(Toggle::NeverWanted)] = false;
+    }
+    if (on && toggle == Toggle::NeverWanted)
+        g_toggles[size_t(Toggle::LockWanted)] = false;
     g_toggles[size_t(toggle)] = on;
-    constexpr const char* names[] = { "God mode", "Infinite ammo", "Indestructible cars" };
+    constexpr const char* names[] = { "God mode", "Infinite ammo", "Indestructible cars", "Lock wanted level", "Never wanted" };
+    static_assert(std::size(names) == size_t(Toggle::Count));
     SetStatus(fmt::format("{} {}", names[size_t(toggle)], on ? "on" : "off"));
+}
+
+void Cheats::SetWantedLevel(int stars)
+{
+    stars = std::clamp(stars, 0, WantedLimit());
+    if (IsOn(Toggle::LockWanted))
+        g_lockedWanted = stars;
+    else if (stars > 0)
+        g_toggles[size_t(Toggle::NeverWanted)] = false;
+    Post([=]
+    {
+        uint32_t id;
+        if (!PlayerId(id))
+            return;
+        if (IsOn(Toggle::LockWanted))
+            Run("SET_MAX_WANTED_LEVEL", { Int(stars) });
+        WriteWanted(id, stars);
+    });
+    SetStatus(stars == 0 ? std::string("Wanted level cleared") : fmt::format("Wanted level {} star{}{}", stars, stars == 1 ? "" : "s",
+        IsOn(Toggle::LockWanted) ? " (locked)" : ""));
+}
+
+int Cheats::WantedLevel()
+{
+    return g_wanted;
+}
+
+int Cheats::WantedLimit()
+{
+    return std::clamp(g_gameMaxWanted.load(), 0, kMaxWanted);
 }
 
 void Cheats::SetTime(int hour, int minute, bool freeze)
@@ -578,6 +704,9 @@ bool Cheats::Supported(Toggle toggle)
         return Find("SET_AMMO_IN_CLIP") != 0 && Find("GET_MAX_AMMO_IN_CLIP") != 0;
     case Toggle::IndestructibleCars:
         return Find("SET_CAR_CAN_BE_DAMAGED") != 0 && Find("FIX_CAR") != 0;
+    case Toggle::LockWanted:
+    case Toggle::NeverWanted:
+        return Find("SET_MAX_WANTED_LEVEL") != 0 && Find("STORE_WANTED_LEVEL") != 0 && Find("ALTER_WANTED_LEVEL") != 0;
     default:
         return false;
     }

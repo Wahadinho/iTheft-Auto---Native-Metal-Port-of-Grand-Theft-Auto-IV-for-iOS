@@ -20,9 +20,18 @@ namespace Cheats
     bool LoadBookmark(const std::string& name);
 
     // Toggles, kept applied while on; off at every start.
-    enum class Toggle { GodMode, InfiniteAmmo, IndestructibleCars, Count };
+    // LockWanted keeps the wanted level where it was when turned on (or as last set), NeverWanted
+    // keeps it at 0; turning one on turns the other off.
+    enum class Toggle { GodMode, InfiniteAmmo, IndestructibleCars, LockWanted, NeverWanted, Count };
     bool IsOn(Toggle toggle);
     void Set(Toggle toggle, bool on);
+
+    // 0-6 stars, up or down (also the level LockWanted keeps). WantedLevel: as last read, -1
+    // before the first read (read while the menu is open).
+    void SetWantedLevel(int stars);
+    int WantedLevel();
+    // The game's own limit (its scripts keep it, e.g. 4 while islands are locked).
+    int WantedLimit();
 
     void SetTime(int hour, int minute, bool freeze);
     void ReleaseTime();

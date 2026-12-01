@@ -1708,6 +1708,14 @@ menu's per-update work (toggles, ground search, spawns) is throttled to 100-250 
 - **Indestructible cars**: `SET_CAR_CAN_BE_DAMAGED 0`, `SET_CAR_CAN_BE_VISIBLY_DAMAGED 0`,
   `SET_CAN_BURST_CAR_TYRES 0`, `SET_CAR_PROOFS` and `FIX_CAR` below 1000 health: a grenade
   explosion (`ADD_EXPLOSION`, type 0) at the spawned Infernus left it at 1000.
+- **Wanted level**: `STORE_WANTED_LEVEL(player, &n)` reads it; raising is `ALTER_WANTED_LEVEL` +
+  `APPLY_WANTED_LEVEL_CHANGE_NOW`, lowering needs `CLEAR_WANTED_LEVEL` first. The game's scripts
+  set `SET_MAX_WANTED_LEVEL` every update: `GET_MAX_WANTED_LEVEL` read 4 in the first mission,
+  and 6 set from the host was 4 again a second later, with the level cut to 4 (so the menu
+  offers levels up to that limit). Lock: the maximum set to the locked level and the level set
+  again every 100 ms; a lock at 1 kept 1 against `ALTER_WANTED_LEVEL 5`, a lock at 4 kept 4
+  through `CLEAR_WANTED_LEVEL`. Never wanted (maximum 0, cleared) kept 0 against
+  `ALTER_WANTED_LEVEL 4`; turned off, the game's 2 stuck.
 - **View angle.** The on-foot follow camera (CCamFollowPed, `gta4_camera_look.cpp`) keeps its
   heading at +776 and pitch at +772 (radians, world heading). A bookmark saves them; restoring
   writes them, and f31 (the pitch kept for the next frame), for 750 ms after the teleport (the

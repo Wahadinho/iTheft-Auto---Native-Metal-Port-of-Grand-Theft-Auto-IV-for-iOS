@@ -174,6 +174,26 @@ namespace
         Heading("Player");
         ToggleBox("God mode", Cheats::Toggle::GodMode, "(no damage, health kept full)");
 
+        Heading("Wanted level");
+        const int wanted = Cheats::WantedLevel();
+        if (wanted >= 0)
+            ImGui::Text("Now: %d star%s", wanted, wanted == 1 ? "" : "s");
+        else
+            ImGui::TextDisabled("Now: -");
+        const int limit = Cheats::WantedLimit();
+        if (limit < 6)
+        {
+            ImGui::SameLine();
+            ImGui::TextDisabled("(the game allows up to %d now)", limit);
+        }
+        static constexpr const char* stars[] = { "Clear", "1", "2", "3", "4", "5", "6" };
+        const int level = ButtonGrid("wanted", std::size(stars), ImGui::CalcTextSize("Clear").x * 1.6f,
+            [&](size_t i) { return stars[i]; }, [&](size_t i) { return int(i) <= limit; });
+        if (level >= 0)
+            Cheats::SetWantedLevel(level);
+        ToggleBox("Lock wanted level", Cheats::Toggle::LockWanted, "(stars neither rise nor fade)");
+        ToggleBox("Never wanted", Cheats::Toggle::NeverWanted);
+
         Heading("Time of day");
         const float slider = ImGui::GetContentRegionAvail().x * 0.35f;
         ImGui::SetNextItemWidth(slider);
