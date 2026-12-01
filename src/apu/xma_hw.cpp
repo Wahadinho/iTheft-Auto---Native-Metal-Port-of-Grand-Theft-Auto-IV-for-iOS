@@ -191,7 +191,7 @@ namespace
                         const unsigned long ctx = strtoul(p, &end, 10);
                         if (end == p) break;
                         if (ctx < kContextCount)
-                            files[ctx] = fopen((Debug::LiveDirectory() / fmt::format("xma-{}.s16", ctx)).c_str(), "wb");
+                            files[ctx] = OpenHostFile(Debug::LiveDirectory() / fmt::format("xma-{}.s16", ctx), "wb");
                         p = *end ? end + 1 : end;
                     }
                 }
@@ -202,7 +202,7 @@ namespace
                 fflush(dump);
                 if (pb->frameTrace == nullptr)
                 {
-                    pb->frameTrace = fopen((Debug::LiveDirectory() / fmt::format("xma-{}.frames", index)).c_str(), "a");
+                    pb->frameTrace = OpenHostFile(Debug::LiveDirectory() / fmt::format("xma-{}.frames", index), "a");
                     if (pb->frameTrace)
                         setvbuf(pb->frameTrace, nullptr, _IOLBF, 0);
                 }

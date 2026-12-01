@@ -2867,9 +2867,9 @@ namespace XenosBridge
         // Below the sparse window the whole stream is hashed. It joins the map only when that hash
         // repeats on a later frame, so a streaming window used once never becomes an entry.
         constexpr size_t kSampleSize = 64, kSamples = 64;
-        const bool small = size < kSampleSize * kSamples;
+        const bool fitsInSample = size < kSampleSize * kSamples;
         CachedVertexBuffer* admitted = nullptr;
-        if (small)
+        if (fitsInSample)
         {
             auto it = g_vertexBufferCache.find(key);
             if (it == g_vertexBufferCache.end())
@@ -2991,9 +2991,9 @@ namespace XenosBridge
         const uint64_t key = XXH3_64bits(keyWords, sizeof(keyWords));
         const uint8_t* source = g_memory.base + GpuCP::GpuToGuest(address);
         constexpr size_t kSampleSize = 64, kSamples = 32;
-        const bool small = size < kSampleSize * kSamples;
+        const bool fitsInSample = size < kSampleSize * kSamples;
         CachedVertexBuffer* admitted = nullptr;
-        if (small)
+        if (fitsInSample)
         {
             auto it = g_vertexBufferCache.find(key);
             if (it == g_vertexBufferCache.end())
@@ -3640,7 +3640,7 @@ namespace XenosBridge
         const uint8_t* data = reinterpret_cast<const uint8_t*>(g_readbackBuffer->map());
         // Written under a temporary name and renamed when complete: readers (test scripts) wait for
         // screenshot.ppm and must not see a partial file (a 4K frame takes a while to write).
-        FILE* file = fopen(Debug::Live("screenshot.ppm.tmp").c_str(), "wb");
+        FILE* file = OpenHostFile(Debug::Live("screenshot.ppm.tmp"), "wb");
         if (file != nullptr && data != nullptr)
         {
             fprintf(file, "P6\n%u %u\n255\n", g_readbackWidth, g_readbackHeight);
@@ -3699,7 +3699,7 @@ namespace XenosBridge
                 channelMin[0], channelMin[1], channelMin[2], channelMax[0], channelMax[1], channelMax[2]);
             if (writeAlpha)
             {
-                if (FILE* alphaFile = fopen(Debug::Live("screenshot-alpha.pgm").c_str(), "wb"))
+                if (FILE* alphaFile = OpenHostFile(Debug::Live("screenshot-alpha.pgm"), "wb"))
                 {
                     fprintf(alphaFile, "P5\n%u %u\n255\n", g_readbackWidth, g_readbackHeight);
                     fwrite(alpha.data(), 1, alpha.size(), alphaFile);
@@ -3716,7 +3716,7 @@ namespace XenosBridge
         // Single-channel float resolves (luminance chain): also the raw values.
         if (data != nullptr && g_readbackFormat == RenderFormat::R32_FLOAT)
         {
-            if (FILE* raw = fopen(Debug::Live("screenshot.f32").c_str(), "wb"))
+            if (FILE* raw = OpenHostFile(Debug::Live("screenshot.f32"), "wb"))
             {
                 const uint32_t size[2] = { g_readbackWidth, g_readbackHeight };
                 fwrite(size, 4, 2, raw);
@@ -3728,7 +3728,7 @@ namespace XenosBridge
         // float32, unclamped (the .ppm clips at 1). Header: width, height (uint32).
         if (data != nullptr && g_readbackFormat == RenderFormat::R16G16B16A16_FLOAT)
         {
-            if (FILE* raw = fopen(Debug::Live("screenshot-rgba.f32").c_str(), "wb"))
+            if (FILE* raw = OpenHostFile(Debug::Live("screenshot-rgba.f32"), "wb"))
             {
                 const uint32_t size[2] = { g_readbackWidth, g_readbackHeight };
                 fwrite(size, 4, 2, raw);
@@ -3876,7 +3876,7 @@ namespace XenosBridge
             requestedScreenshot = true;
             requested = g_presentSurface;
             // Which final (tone mapping) pass made this frame: screenshot.txt next to the image.
-            if (FILE* info = fopen(Debug::Live("screenshot.txt").c_str(), "w"))
+            if (FILE* info = OpenHostFile(Debug::Live("screenshot.txt"), "w"))
             {
                 fprintf(info, "frame %u final %s\n", g_frameIndex, g_lastFinalPass);
                 fclose(info);
@@ -3953,12 +3953,12 @@ namespace XenosBridge
                 const uint32_t bpp = RenderFormatSize(item.format);
                 if (data != nullptr)
                 {
-                    if (FILE* raw = fopen((dir / (item.label + ".raw")).string().c_str(), "wb"))
+                    if (FILE* raw = OpenHostFile((dir / (item.label + ".raw")), "wb"))
                     {
                         fwrite(data, 1, size_t(item.width) * item.height * bpp, raw);
                         fclose(raw);
                     }
-                    if (FILE* info = fopen((dir / (item.label + ".txt")).string().c_str(), "w"))
+                    if (FILE* info = OpenHostFile((dir / (item.label + ".txt")), "w"))
                     {
                         fprintf(info, "%u %u %s %u frame %u\n", item.width, item.height, FrameDumpFormatName(item.format), bpp, g_frameDumpFrame);
                         fclose(info);
@@ -4045,7 +4045,7 @@ namespace XenosBridge
             }
             in.close();
             std::filesystem::remove(Debug::Live("framedump.request"), ec);
-            if (FILE* busy = fopen(Debug::Live("framedump.busy").c_str(), "w"))
+            if (FILE* busy = OpenHostFile(Debug::Live("framedump.busy"), "w"))
                 fclose(busy);
             LOGF_IMPL(Utility, "Xenos", "framedump: {} requests armed for the next frame", g_frameDumpRequests.size());
         }
@@ -5130,7 +5130,7 @@ namespace XenosBridge
         if (s_env == nullptr && (g_frameIndex % 32) == 0)
         {
             std::string text;
-            if (FILE* f = fopen(Debug::Live("draw_watch").c_str(), "r"))
+            if (FILE* f = OpenHostFile(Debug::Live("draw_watch"), "r"))
             {
                 char buffer[512];
                 const size_t n = fread(buffer, 1, sizeof(buffer) - 1, f);
@@ -5981,7 +5981,7 @@ namespace XenosBridge
             {
                 s_lastRead = g_frameIndex / 30;
                 s_overrides.clear();
-                if (FILE* f = fopen(Debug::Live("ps_const").c_str(), "r"))
+                if (FILE* f = OpenHostFile(Debug::Live("ps_const"), "r"))
                 {
                     char name[128], comp;
                     unsigned reg;
@@ -6967,7 +6967,7 @@ namespace XenosBridge
             if (std::filesystem::exists(Debug::Live("resolution_scale"), ec))
             {
                 float value = 0.0f;
-                if (FILE* f = fopen(Debug::Live("resolution_scale").c_str(), "r"))
+                if (FILE* f = OpenHostFile(Debug::Live("resolution_scale"), "r"))
                 {
                     if (fscanf(f, "%f", &value) != 1)
                         value = 0.0f;
@@ -6982,7 +6982,7 @@ namespace XenosBridge
             if (std::filesystem::exists(Debug::Live("shadow_half_pixel"), ec))
             {
                 char value[16] = {};
-                if (FILE* f = fopen(Debug::Live("shadow_half_pixel").c_str(), "r"))
+                if (FILE* f = OpenHostFile(Debug::Live("shadow_half_pixel"), "r"))
                 {
                     if (fscanf(f, "%15s", value) != 1)
                         value[0] = 0;
@@ -7001,7 +7001,7 @@ namespace XenosBridge
             if (std::filesystem::exists(Debug::Live("time_scale"), ec))
             {
                 double value = 0.0;
-                if (FILE* f = fopen(Debug::Live("time_scale").c_str(), "r"))
+                if (FILE* f = OpenHostFile(Debug::Live("time_scale"), "r"))
                 {
                     if (fscanf(f, "%lf", &value) != 1)
                         value = 0.0;
@@ -7246,7 +7246,7 @@ void Video::XenosSwap()
             float scale = Config::ExposureScale > 0.0f ? float(Config::ExposureScale) : 1.0f;
             if (const char* v = Debug::Get("XENOS_EXPOSURE_SCALE"); v != nullptr && atof(v) > 0.0)
                 scale = float(atof(v));
-            if (FILE* f = fopen(Debug::Live("exposure_scale").c_str(), "r"))
+            if (FILE* f = OpenHostFile(Debug::Live("exposure_scale"), "r"))
             {
                 float v = 0.0f;
                 if (fscanf(f, "%f", &v) == 1 && v > 0.0f)
@@ -7263,7 +7263,7 @@ void Video::XenosSwap()
         if ((++s_check % 30) == 1)
         {
             bool enabled = Config::EdgeAntiAliasing;
-            if (FILE* f = fopen(Debug::Live("edge_aa").c_str(), "r"))
+            if (FILE* f = OpenHostFile(Debug::Live("edge_aa"), "r"))
             {
                 int v = 0;
                 if (fscanf(f, "%d", &v) == 1)
@@ -7275,7 +7275,7 @@ void Video::XenosSwap()
             XenosBridge::g_edgeAntiAliasing = enabled;
 
             bool temporal = Config::TemporalAA;
-            if (FILE* f = fopen(Debug::Live("taa").c_str(), "r"))
+            if (FILE* f = OpenHostFile(Debug::Live("taa"), "r"))
             {
                 int v = 0;
                 if (fscanf(f, "%d", &v) == 1)
@@ -7286,7 +7286,7 @@ void Video::XenosSwap()
                 fclose(f);
             }
             int32_t phase = -1;
-            if (FILE* f = fopen(Debug::Live("taa_phase").c_str(), "r"))
+            if (FILE* f = OpenHostFile(Debug::Live("taa_phase"), "r"))
             {
                 if (fscanf(f, "%d", &phase) != 1 || phase < 0 || phase > 7)
                     phase = -1;
@@ -7295,7 +7295,7 @@ void Video::XenosSwap()
             XenosBridge::g_taaFixedPhase = phase;
             XenosBridge::g_taaClipGamma = 1.25f;
             XenosBridge::g_taaHistoryBlend = 0.97f;
-            if (FILE* f = fopen(Debug::Live("taa_tune").c_str(), "r"))
+            if (FILE* f = OpenHostFile(Debug::Live("taa_tune"), "r"))
             {
                 float gamma = 0.0f, blend = 0.0f;
                 if (fscanf(f, "%f %f", &gamma, &blend) == 2 && gamma > 0.0f && blend >= 0.0f && blend < 1.0f)
@@ -7307,14 +7307,14 @@ void Video::XenosSwap()
             }
             XenosBridge::g_taaUnionFrames = 3;
             XenosBridge::g_taaDynamicBlend = 0.5f;
-            if (FILE* f = fopen(Debug::Live("taa_dynamic").c_str(), "r"))
+            if (FILE* f = OpenHostFile(Debug::Live("taa_dynamic"), "r"))
             {
                 float blend = 0.5f;
                 if (fscanf(f, "%f", &blend) == 1)
                     XenosBridge::g_taaDynamicBlend = std::min(blend, 0.97f);
                 fclose(f);
             }
-            if (FILE* f = fopen(Debug::Live("taa_union").c_str(), "r"))
+            if (FILE* f = OpenHostFile(Debug::Live("taa_union"), "r"))
             {
                 uint32_t frames = 3;
                 if (fscanf(f, "%u", &frames) == 1)
@@ -7324,7 +7324,7 @@ void Video::XenosSwap()
             XenosBridge::g_overlayBiasOverride = -1;
             { std::error_code ec; XenosBridge::g_taaDitherOpaqueA2M = std::filesystem::exists(Debug::Live("taa_a2m_dither"), ec); }
             XenosBridge::g_taaJitterScale = 1.0f;
-            if (FILE* f = fopen(Debug::Live("taa_jitter_scale").c_str(), "r"))
+            if (FILE* f = OpenHostFile(Debug::Live("taa_jitter_scale"), "r"))
             {
                 float scale = 1.0f;
                 if (fscanf(f, "%f", &scale) == 1)
@@ -7332,7 +7332,7 @@ void Video::XenosSwap()
                 fclose(f);
             }
             XenosBridge::g_taaNoJitter.clear();
-            if (FILE* f = fopen(Debug::Live("taa_nojitter").c_str(), "r"))
+            if (FILE* f = OpenHostFile(Debug::Live("taa_nojitter"), "r"))
             {
                 char line[512] = {};
                 if (fgets(line, sizeof(line), f) != nullptr)
@@ -7340,7 +7340,7 @@ void Video::XenosSwap()
                         XenosBridge::g_taaNoJitter.emplace_back(token);
                 fclose(f);
             }
-            if (FILE* f = fopen(Debug::Live("overlay_bias").c_str(), "r"))
+            if (FILE* f = OpenHostFile(Debug::Live("overlay_bias"), "r"))
             {
                 int constant = 0;
                 float slope = 0.0f;
@@ -7356,7 +7356,7 @@ void Video::XenosSwap()
             XenosBridge::g_temporalAA = temporal;
 
             bool filtering = Config::ShadowFiltering;
-            if (FILE* f = fopen(Debug::Live("shadow_filter").c_str(), "r"))
+            if (FILE* f = OpenHostFile(Debug::Live("shadow_filter"), "r"))
             {
                 int v = 0;
                 if (fscanf(f, "%d", &v) == 1)
@@ -7370,7 +7370,7 @@ void Video::XenosSwap()
 
             float bias = 0.0f;
             bool biasFromFile = false;
-            if (FILE* f = fopen(Debug::Live("shadow_bias").c_str(), "r"))
+            if (FILE* f = OpenHostFile(Debug::Live("shadow_bias"), "r"))
             {
                 if (fscanf(f, "%f", &bias) == 1)
                     biasFromFile = true;
@@ -7404,7 +7404,7 @@ void Video::XenosSwap()
         static uint32_t s_check = 0;
         if ((++s_check % 15) == 0)
         {
-            if (FILE* f = fopen(Debug::Live("dump_mem").c_str(), "r"))
+            if (FILE* f = OpenHostFile(Debug::Live("dump_mem"), "r"))
             {
                 unsigned address = 0, size = 0;
                 while (fscanf(f, " %x %x", &address, &size) == 2)
@@ -7412,7 +7412,7 @@ void Video::XenosSwap()
                     if (size == 0 || size > 0x1000000)
                         continue;
                     const std::string name = (Debug::LiveDirectory() / fmt::format("mem_{:08X}.bin", address)).string();
-                    if (FILE* out = fopen(name.c_str(), "wb"))
+                    if (FILE* out = OpenHostFile(name, "wb"))
                     {
                         fwrite(g_memory.base + GpuCP::GpuToGuest(address), 1, size, out);
                         fclose(out);
@@ -7420,7 +7420,8 @@ void Video::XenosSwap()
                     LOGF_IMPL(Utility, "Xenos", "dumped {:08X} size {:X} to {}", address, size, name);
                 }
                 fclose(f);
-                remove(Debug::Live("dump_mem").c_str());
+                std::error_code removeEc;
+                std::filesystem::remove(Debug::Live("dump_mem"), removeEc);
             }
         }
     }
@@ -7430,7 +7431,7 @@ void Video::XenosSwap()
         if ((++s_check % 15) == 0)
         {
             std::vector<std::string> patterns;
-            if (FILE* f = fopen(Debug::Live("skip_shader").c_str(), "r"))
+            if (FILE* f = OpenHostFile(Debug::Live("skip_shader"), "r"))
             {
                 char line[512] = {};
                 if (fgets(line, sizeof(line), f))
@@ -7475,7 +7476,7 @@ void Video::XenosSwap()
         if ((++s_check % 15) == 0)
         {
             uint32_t mask = 0;
-            if (FILE* f = fopen(Debug::Live("pass_barrier").c_str(), "r"))
+            if (FILE* f = OpenHostFile(Debug::Live("pass_barrier"), "r"))
             {
                 if (fscanf(f, "%u", &mask) != 1)
                     mask = 0;
@@ -7499,7 +7500,7 @@ void Video::XenosSwap()
         if ((++s_check % 15) == 0)
         {
             std::vector<std::string> patterns;
-            if (FILE* f = fopen(Debug::Live("barrier_shader").c_str(), "r"))
+            if (FILE* f = OpenHostFile(Debug::Live("barrier_shader"), "r"))
             {
                 char line[512] = {};
                 if (fgets(line, sizeof(line), f))
@@ -7534,7 +7535,7 @@ void Video::XenosSwap()
         if ((++s_check % 15) == 0)
         {
             XenosBridge::CasterSkip skip;
-            if (FILE* f = fopen(Debug::Live("skip_casters").c_str(), "r"))
+            if (FILE* f = OpenHostFile(Debug::Live("skip_casters"), "r"))
             {
                 char kind = 0;
                 unsigned first = 0, last = 0;

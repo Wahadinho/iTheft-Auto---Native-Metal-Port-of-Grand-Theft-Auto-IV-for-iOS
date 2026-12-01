@@ -12,7 +12,7 @@ static FILE* LogFile()
     if constexpr (!Debug::kEnabled)
         return nullptr;
     static FILE* s_file = [] {
-        FILE* f = fopen(Debug::Live("reliberty.log").c_str(), "w");
+        FILE* f = OpenHostFile(Debug::Live("reliberty.log"), "w");
         if (f != nullptr)
             setvbuf(f, nullptr, _IOLBF, 0);
         return f;

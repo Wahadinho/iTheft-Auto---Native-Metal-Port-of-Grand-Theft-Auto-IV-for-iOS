@@ -374,7 +374,7 @@ void XamRegisterSaveContent()
             continue;
 
         XCONTENT_DATA data = XamMakeContent(XCONTENTTYPE_SAVEDATA, (const char*)entry.path().filename().u8string().c_str());
-        if (FILE* f = fopen((entry.path() / ".xcontent").c_str(), "rb"))
+        if (FILE* f = OpenHostFile(entry.path() / ".xcontent", "rb"))
         {
             XCONTENT_DATA stored{};
             if (fread(&stored, sizeof(stored), 1, f) == 1 && strncmp(stored.szFileName, data.szFileName, sizeof(data.szFileName)) == 0)
@@ -437,7 +437,7 @@ uint32_t XamContentCreateEx(uint32_t dwUserIndex, const char* szRootName, const 
                 memcmp(found->second.szDisplayName, pContentData->szDisplayName, sizeof(pContentData->szDisplayName)) != 0)
             {
                 static_cast<XCONTENT_DATA&>(found->second) = *pContentData;
-                if (FILE* f = fopen((std::filesystem::path((const char8_t*)found->second.szRoot.c_str()) / ".xcontent").c_str(), "wb"))
+                if (FILE* f = OpenHostFile(std::filesystem::path((const char8_t*)found->second.szRoot.c_str()) / ".xcontent", "wb"))
                 {
                     fwrite(pContentData, sizeof(*pContentData), 1, f);
                     fclose(f);
@@ -467,7 +467,7 @@ uint32_t XamContentCreateEx(uint32_t dwUserIndex, const char* szRootName, const 
 
         if (pContentData->dwContentType == XCONTENTTYPE_SAVEDATA)
         {
-            if (FILE* f = fopen((rootPath / ".xcontent").c_str(), "wb"))
+            if (FILE* f = OpenHostFile(rootPath / ".xcontent", "wb"))
             {
                 fwrite(pContentData, sizeof(*pContentData), 1, f);
                 fclose(f);
@@ -572,7 +572,7 @@ static void TraceButtonWindows(uint16_t buttons)
     static Clock::time_point s_baselineTime = Clock::now(), s_previousTime = s_baselineTime, s_pressTime, s_releaseTime;
     static bool s_windowOpen = false, s_held = false;
     static int s_windows = 0;
-    static FILE* s_file = fopen(Debug::Live("ytrace.txt").c_str(), "w");
+    static FILE* s_file = OpenHostFile(Debug::Live("ytrace.txt"), "w");
 
     std::lock_guard lock(s_lock);
     const auto now = Clock::now();
@@ -776,7 +776,7 @@ uint32_t XamInputGetState(uint32_t userIndex, uint32_t flags, XAMINPUT_STATE* st
                     };
                     fs::remove(Debug::Live("screenshot.ppm"), ec);
                     fs::remove(Debug::Live("screenshot.f32"), ec);
-                    if (FILE* f = fopen(Debug::Live("screenshot.tmp").c_str(), "w")) { fputs(text, f); fclose(f); }
+                    if (FILE* f = OpenHostFile(Debug::Live("screenshot.tmp"), "w")) { fputs(text, f); fclose(f); }
                     fs::rename(Debug::Live("screenshot.tmp"), Debug::Live("screenshot"), ec);
                     const std::string name = fmt::format("frame{}", suffix);
                     if (!waitFor([&] { return !fs::exists(Debug::Live("screenshot"), ec); }))
@@ -797,7 +797,7 @@ uint32_t XamInputGetState(uint32_t userIndex, uint32_t flags, XAMINPUT_STATE* st
                         fs::rename(Debug::Live("screenshot.f32"), base + ".f32", ec);
                     LOGF_UTILITY("capture {}: {}.ppm", n, name);
                 };
-                if (FILE* f = fopen(Debug::Live("trace").c_str(), "w")) fclose(f);
+                if (FILE* f = OpenHostFile(Debug::Live("trace"), "w")) fclose(f);
                 request("", "");
                 request("1A733000", "-shadow");
                 request("1A733001", "-stencil"); // R = stencil after the sector passes (only the last sector should be 0x7F)

@@ -3,23 +3,39 @@
 #define NOMINMAX
 
 #if defined(_WIN32)
+#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0A00
+#endif
 #include <windows.h>
 #include <ShlObj_core.h>
-#include <wrl/client.h>
-
-using Microsoft::WRL::ComPtr;
+// Ancient Win32 macros that collide with ordinary names in this tree.
+#undef far
+#undef near
+#undef small
 #elif defined(__linux__)
 #include <unistd.h>
 #include <pwd.h>
 #endif
 
-#ifdef RELIBERTY_RECOMP_D3D12
-#include <dxcapi.h>
-#endif
 
+#include <cstdio>
 #include <algorithm>
 #include <mutex>
 #include <filesystem>
+
+// std::filesystem::path::c_str() is wchar_t* on Windows. fopen wants a narrow path.
+inline FILE* OpenHostFile(const std::filesystem::path& path, const char* mode)
+{
+#ifdef _WIN32
+    wchar_t wideMode[8]{};
+    for (size_t i = 0; mode[i] != '\0' && i < 7; ++i)
+        wideMode[i] = static_cast<wchar_t>(mode[i]);
+    return _wfopen(path.c_str(), wideMode);
+#else
+    return std::fopen(path.c_str(), mode);
+#endif
+}
+
 #include <fstream>
 #include <vector>
 #include <string>

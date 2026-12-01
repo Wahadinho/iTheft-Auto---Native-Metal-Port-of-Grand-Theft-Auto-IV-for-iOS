@@ -2,11 +2,6 @@
 
 #include <kernel/xdm.h>
 
-// Use pthreads directly on macOS to be able to increase default stack size.
-#ifdef __APPLE__
-#define USE_PTHREAD 1
-#endif
-
 #ifdef USE_PTHREAD
 #include <pthread.h>
 #endif

@@ -251,7 +251,7 @@ struct GuestSurface : GuestBaseTexture
     bool wasCached = false;
 };
 
-enum GuestDeclType
+enum GuestDeclType : uint32_t
 {
     D3DDECLTYPE_FLOAT1 = 0x2C83A4,
     D3DDECLTYPE_FLOAT2 = 0x2C23A5,
@@ -335,10 +335,6 @@ struct GuestShader : GuestResource
     std::unique_ptr<RenderShader> shader;
     struct ShaderCacheEntry* shaderCacheEntry = nullptr;
     ankerl::unordered_dense::map<uint32_t, std::unique_ptr<RenderShader>> linkedShaders;
-#ifdef RELIBERTY_RECOMP_D3D12
-    std::vector<ComPtr<IDxcBlob>> shaderBlobs;
-    ComPtr<IDxcBlobEncoding> libraryBlob;
-#endif
 #ifdef ASYNC_PSO_DEBUG
     const char* name = "<unknown>";
 #endif

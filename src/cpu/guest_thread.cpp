@@ -240,33 +240,19 @@ void GuestThread::SetLastError(uint32_t error)
 }
 
 #ifdef _WIN32
-void GuestThread::SetThreadName(uint32_t threadId, const char* name)
+void GuestThread::SetThreadName(uint32_t, const char* name)
 {
-#pragma pack(push,8)
-    const DWORD MS_VC_EXCEPTION = 0x406D1388;
-
-    typedef struct tagTHREADNAME_INFO
-    {
-        DWORD dwType; // Must be 0x1000.
-        LPCSTR szName; // Pointer to name (in user addr space).
-        DWORD dwThreadID; // Thread ID (-1=caller thread).
-        DWORD dwFlags; // Reserved for future use, must be zero.
-    } THREADNAME_INFO;
-#pragma pack(pop)
-
-    THREADNAME_INFO info;
-    info.dwType = 0x1000;
-    info.szName = name;
-    info.dwThreadID = threadId;
-    info.dwFlags = 0;
-
-    __try
-    {
-        RaiseException(MS_VC_EXCEPTION, 0, sizeof(info) / sizeof(ULONG_PTR), (ULONG_PTR*)&info);
-    }
-    __except (EXCEPTION_EXECUTE_HANDLER)
-    {
-    }
+    // The MSVC thread-name exception is not caught reliably by clang-cl, and Wine turns it into
+    // a fast-fail. SetThreadDescription names the calling thread without raising.
+    using SetThreadDescriptionFn = HRESULT(WINAPI*)(HANDLE, PCWSTR);
+    const auto setDescription = reinterpret_cast<SetThreadDescriptionFn>(
+        GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "SetThreadDescription"));
+    if (setDescription == nullptr || name == nullptr)
+        return;
+    wchar_t wide[128]{};
+    for (size_t i = 0; name[i] != '\0' && i < 127; ++i)
+        wide[i] = static_cast<wchar_t>(static_cast<unsigned char>(name[i]));
+    setDescription(GetCurrentThread(), wide);
 }
 #endif
 

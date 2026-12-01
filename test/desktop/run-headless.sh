@@ -3,7 +3,7 @@
 # the desktop, no sound), takes a screenshot after <seconds> and stops.
 #
 # Usage: test/desktop/run-headless.sh <seconds> <screenshot.ppm> [ENV=VALUE ...]
-#   BIN=<binary>       default: build/x64-dev/dist/reliberty
+#   BIN=<binary>       default: build/linux-x64-dev/dist/reliberty
 #   REPLAY=<name|file> input recording from test/replays (e.g. walk-out2)
 #   SETUP=<name|file>  setup from test/setups run at gameplay start, before the replay
 #                      (e.g. dukes-night-rain)
@@ -18,7 +18,7 @@
 set -u
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 SECS=$1; SHOT="$(realpath -m "$2")"; shift 2
-BIN="${BIN:-$ROOT/build/x64-dev/dist/reliberty}"
+BIN="${BIN:-$ROOT/build/linux-x64-dev/dist/reliberty}"
 RUN="$ROOT/build/run-x64"
 LOG="$RUN/reliberty.log"
 

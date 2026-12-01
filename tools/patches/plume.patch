@@ -1,8 +1,16 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 2443de3..27fc2ee 100644
+index 2443de3..283852c 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
-@@ -23,13 +23,13 @@ endif()
+@@ -15,6 +15,7 @@ cmake_dependent_option(SDL_VULKAN_ENABLED "Enable SDL Vulkan integration" OFF IS
+ cmake_dependent_option(D3D12_AGILITY_SDK_ENABLED "Enable D3D12 Agility SDK" OFF WIN32 OFF)
+ cmake_dependent_option(APPLE_RETINA_ENABLED "Enable Apple Retina display support" ON APPLE ON)
+ option(PLUME_BUILD_EXAMPLES "Build example applications" OFF)
++option(PLUME_ENABLE_D3D12 "Build the D3D12 backend" ON)
+ 
+ # Windows-specific definitions
+ if(WIN32)
+@@ -23,13 +24,13 @@ endif()
  
  # Enable SDL Vulkan support
  if(SDL_VULKAN_ENABLED)
@@ -20,7 +28,34 @@ index 2443de3..27fc2ee 100644
  endif()
  
  # Enable D3D12 Agility SDK support
-@@ -85,7 +85,7 @@ endif()
+@@ -39,7 +40,7 @@ if(D3D12_AGILITY_SDK_ENABLED)
+ endif()
+ 
+ # Print status messages
+-message(STATUS "Plume - Building with backends: Vulkan=1 Metal=${APPLE} D3D12=${WIN32}")
++message(STATUS "Plume - Building with backends: Vulkan=1 Metal=${APPLE} D3D12=${PLUME_ENABLE_D3D12}")
+ message(STATUS "Plume - SDL Vulkan integration: ${SDL_VULKAN_ENABLED}")
+ message(STATUS "Plume - D3D12 Agility SDK: ${D3D12_AGILITY_SDK_ENABLED}")
+ message(STATUS "Plume - Building examples: ${PLUME_BUILD_EXAMPLES}")
+@@ -58,7 +59,7 @@ if(APPLE)
+         plume_apple.mm
+         plume_apple.h
+     )
+-elseif(WIN32)
++elseif(WIN32 AND PLUME_ENABLE_D3D12)
+     list(APPEND PLUME_SOURCES
+         plume_d3d12.cpp
+         plume_d3d12.h
+@@ -77,7 +78,7 @@ target_include_directories(plume PUBLIC
+     ${CMAKE_CURRENT_SOURCE_DIR}/contrib/VulkanMemoryAllocator/include
+ )
+ 
+-if(WIN32)
++if(WIN32 AND PLUME_ENABLE_D3D12)
+     target_include_directories(plume PUBLIC
+         ${CMAKE_CURRENT_SOURCE_DIR}/contrib/D3D12MemoryAllocator/include
+     )
+@@ -85,7 +86,7 @@ endif()
  
  if(SDL_VULKAN_ENABLED)
      target_compile_definitions(plume PUBLIC SDL_VULKAN_ENABLED)

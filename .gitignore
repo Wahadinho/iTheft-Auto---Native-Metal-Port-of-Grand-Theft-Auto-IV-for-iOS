@@ -14,6 +14,9 @@
 ppc_recomp.*.cpp
 shader_cache.cpp
 
+# Built by `gcc -shared` from tools/wine/alias.c. Not part of the Windows exe.
+/tools/wine/*.so
+
 # Editors
 .vscode/
 .idea/

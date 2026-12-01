@@ -2,9 +2,10 @@
 # Builds reliberty inside a podman container. Nothing is installed on the host.
 #
 # Usage: tools/build/build.sh [preset] [--shell]
-#   preset   x64-dev (default) | x64-release | arm64-dev | arm64-release
-#            dev:     RelWithDebInfo, debug tools compiled in (tracing, captures, live toggles)
-#            release: Release + LTO, debug tools compiled out
+#   preset   linux-x64-dev (default) | linux-x64-prod | linux-arm64-dev | linux-arm64-prod
+#            | windows-x64-dev | windows-x64-prod
+#            dev:  RelWithDebInfo, debug tools compiled in (tracing, captures, live toggles)
+#            prod: Release + LTO, debug tools compiled out
 #   --shell  open a shell in the build container instead of building
 #
 # The build reads default.xex and common.rpf from your game copy (see gamefiles/README.md),
@@ -14,16 +15,16 @@
 #   ${XDG_DATA_HOME:-~/.local/share}/reliberty/gamefiles
 #
 # Environment: JOBS (parallel jobs, default: number of CPUs).
-# Output: build/<preset>/dist/reliberty (plus everything generated from the game in build/generated).
+# Output: build/<preset>/dist/reliberty (reliberty.exe for the Windows presets).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-PRESET=x64-dev
+PRESET=linux-x64-dev
 SHELL_MODE=0
 for arg in "$@"; do
     case "$arg" in
         --shell) SHELL_MODE=1 ;;
-        x64-dev|x64-release|arm64-dev|arm64-release) PRESET="$arg" ;;
+        linux-x64-dev|linux-x64-prod|linux-arm64-dev|linux-arm64-prod|windows-x64-dev|windows-x64-prod) PRESET="$arg" ;;
         -h|--help) sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "Unknown argument: $arg (try --help)" >&2; exit 1 ;;
     esac
@@ -51,10 +52,12 @@ CROSS_IMAGE=localhost/reliberty-cross:latest
 X64_IMAGE=localhost/reliberty-x64:latest
 podman image exists "$CROSS_IMAGE" || podman build -t "$CROSS_IMAGE" -f "$ROOT/tools/build/Containerfile" "$ROOT/tools/build"
 IMAGE="$CROSS_IMAGE"
-if [ "${PRESET%%-*}" = x64 ]; then
-    podman image exists "$X64_IMAGE" || podman build -t "$X64_IMAGE" -f "$ROOT/tools/build/Containerfile.x64" "$ROOT/tools/build"
-    IMAGE="$X64_IMAGE"
-fi
+case "$PRESET" in
+    linux-arm64-*) ;;
+    *)
+        podman image exists "$X64_IMAGE" || podman build -t "$X64_IMAGE" -f "$ROOT/tools/build/Containerfile.x64" "$ROOT/tools/build"
+        IMAGE="$X64_IMAGE" ;;
+esac
 
 # The host's AppArmor "curl" profile (if any) only lets curl write to places like /tmp, so the
 # vcpkg download cache is mounted at /tmp/vcpkg-downloads inside the container.

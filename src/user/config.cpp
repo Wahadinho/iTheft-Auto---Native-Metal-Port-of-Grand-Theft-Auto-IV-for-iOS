@@ -268,12 +268,6 @@ CONFIG_DEFINE_ENUM_TEMPLATE(EChannelConfiguration)
 CONFIG_DEFINE_ENUM_TEMPLATE(EGraphicsAPI)
 {
     { "Auto", EGraphicsAPI::Auto },
-#ifdef RELIBERTY_RECOMP_D3D12
-    { "D3D12",  EGraphicsAPI::D3D12 },
-#endif
-#ifdef RELIBERTY_RECOMP_METAL
-    { "Metal",  EGraphicsAPI::Metal },
-#endif
     { "Vulkan", EGraphicsAPI::Vulkan }
 };
 

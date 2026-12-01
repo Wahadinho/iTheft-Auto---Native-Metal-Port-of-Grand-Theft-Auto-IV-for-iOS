@@ -51,10 +51,7 @@ bool AudioPatches::CanAttenuate()
     m_isAttenuationSupported = version.Major >= 10 && version.Build >= 17763;
 
     return m_isAttenuationSupported;
-#elif __linux__
-    return true;
-#elif __APPLE__
-    // macOS supports audio attenuation
+#elif defined(__linux__)
     return true;
 #else
     return false;

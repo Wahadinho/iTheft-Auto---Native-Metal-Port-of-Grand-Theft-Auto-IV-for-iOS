@@ -261,10 +261,10 @@ void StreamTraceRangeTest(uint32_t focus, uint32_t head)
     auto pct = [](std::vector<float>& v, float p) { if (v.empty()) return 0.0f; std::sort(v.begin(), v.end()); return v[size_t(p * (v.size() - 1))]; };
     const float cx = g_streamTraceCamera[0], cy = g_streamTraceCamera[1], cz = g_streamTraceCamera[2];
     const float offset = std::sqrt((cx - fx) * (cx - fx) + (cy - fy) * (cy - fy) + (cz - fz) * (cz - fz));
-    const size_t detailed = s_firstSeen.size(), far = s_firstSeenFar.size();
+    const size_t detailed = s_firstSeen.size(), distant = s_firstSeenFar.size();
     LOGF_IMPL(Utility, "StreamTrace", "range t{} calls {} entities {} in range {}: radius / model distance p10 {:.2f} p50 {:.2f} p90 {:.2f}, model distance of in-range p50 {:.0f}; focus {:.1f} {:.1f} {:.1f} (r3 0x{:08X}) camera {:.1f} {:.1f} {:.1f}, {:.1f} m apart; new entities {}: distance / model distance, models < 300 m ({}) p10 {:.2f} p50 {:.2f} p90 {:.2f}, others ({}) p50 {:.2f}",
         second * 1000, s_calls, s_entities, s_inRange, pct(s_ratios, 0.1f), pct(s_ratios, 0.5f), pct(s_ratios, 0.9f), pct(s_inRangeModelDistance, 0.5f),
-        fx, fy, fz, focus, cx, cy, cz, offset, s_new, detailed, pct(s_firstSeen, 0.1f), pct(s_firstSeen, 0.5f), pct(s_firstSeen, 0.9f), far, pct(s_firstSeenFar, 0.5f));
+        fx, fy, fz, focus, cx, cy, cz, offset, s_new, detailed, pct(s_firstSeen, 0.1f), pct(s_firstSeen, 0.5f), pct(s_firstSeen, 0.9f), distant, pct(s_firstSeenFar, 0.5f));
     s_new = 0;
     s_firstSeen.clear();
     s_firstSeenFar.clear();

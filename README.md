@@ -2,8 +2,8 @@
 
 A native Linux port of **Grand Theft Auto IV** (Xbox 360) by static recompilation: the game's
 PowerPC code is translated to C++ and its Xenos GPU shaders to SPIR-V, and the console's kernel,
-GPU and audio hardware are emulated around them. Runs on x86_64 desktops and aarch64 handhelds
-(developed on a Retroid Pocket 6, Adreno 740 / Turnip).
+GPU and audio hardware are emulated around them. Runs on x86_64 and aarch64 Linux (developed on a Retroid Pocket 6, Adreno 740 / Turnip).
+A Windows x64 build is cross-compiled from the same tree and uses the same Vulkan renderer.
 
 reliberty grew out of [LibertyRecomp](https://github.com/OZORDI/LibertyRecomp) (itself built on the
 UnleashedRecomp/MarathonRecomp work) and is now an independent project: a GPU command processor
@@ -27,20 +27,21 @@ Needs only `podman` (everything else runs in a container):
 ```
 git clone --recursive <this repository> reliberty && cd reliberty
 # copy your game into gamefiles/ first
-tools/build/build.sh x64-release        # or x64-dev, arm64-release, arm64-dev
+tools/build/build.sh linux-x64-prod   # or linux-x64-dev, linux-arm64-prod, linux-arm64-dev,
+                                 # windows-x64-prod, windows-x64-dev
 ```
 
-The binary is `build/<preset>/dist/reliberty`. See [docs/building.md](docs/building.md).
+The binary is `build/<preset>/dist/reliberty` (`reliberty.exe` for the Windows presets). See [docs/building.md](docs/building.md).
 
 | Preset | For |
 |---|---|
-| `x64-release`, `arm64-release` | playing: optimised, debug tools compiled out |
-| `x64-dev`, `arm64-dev` | development: debug info, traces, screenshots, live A/B switches ([docs/debugging.md](docs/debugging.md)) |
+| `linux-x64-prod`, `linux-arm64-prod`, `windows-x64-prod` | playing: optimised, debug tools compiled out |
+| `linux-x64-dev`, `linux-arm64-dev`, `windows-x64-dev` | development: debug info, traces, screenshots, live A/B switches ([docs/debugging.md](docs/debugging.md)) |
 
 ## Running
 
 ```
-build/x64-release/dist/reliberty
+build/linux-x64-prod/dist/reliberty
 ```
 
 The game files are looked up in `--gamefiles <folder>`, `$RELIBERTY_GAMEFILES`, `gamefiles/` next

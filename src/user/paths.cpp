@@ -10,6 +10,31 @@ bool CheckPortable()
     return std::filesystem::exists(g_executableRoot / "portable.txt");
 }
 
+#ifdef _WIN32
+// FOLDERID_RoamingAppData / FOLDERID_LocalAppData. Inlined so this file does not include shlobj.h.
+static const GUID kRoamingAppData = { 0x3EB685DB, 0x65F9, 0x4CF6, { 0xA0, 0x3A, 0xE3, 0xEF, 0x65, 0x72, 0x9F, 0x3D } };
+static const GUID kLocalAppData = { 0xF1B32785, 0x6FBA, 0x4FCF, { 0x9D, 0x55, 0x7B, 0x8E, 0x7F, 0x15, 0x70, 0x91 } };
+
+static std::filesystem::path KnownFolder(REFKNOWNFOLDERID id)
+{
+    PWSTR raw = nullptr;
+    std::filesystem::path path;
+    if (SUCCEEDED(SHGetKnownFolderPath(id, 0, nullptr, &raw)) && raw != nullptr)
+        path = raw;
+    CoTaskMemFree(raw);
+    return path;
+}
+
+static std::filesystem::path ConfigDirectory()
+{
+    return KnownFolder(kRoamingAppData) / USER_DIRECTORY;
+}
+
+static std::filesystem::path DataDirectory()
+{
+    return KnownFolder(kLocalAppData) / USER_DIRECTORY;
+}
+#else
 static std::filesystem::path XdgDirectory(const char* variable, const char* fallback)
 {
     if (const char* value = getenv(variable); value != nullptr && value[0] == '/')
@@ -21,15 +46,26 @@ static std::filesystem::path XdgDirectory(const char* variable, const char* fall
     return std::filesystem::path(home) / fallback;
 }
 
+static std::filesystem::path ConfigDirectory()
+{
+    return XdgDirectory("XDG_CONFIG_HOME", ".config") / USER_DIRECTORY;
+}
+
+static std::filesystem::path DataDirectory()
+{
+    return XdgDirectory("XDG_DATA_HOME", ".local/share") / USER_DIRECTORY;
+}
+#endif
+
 const std::filesystem::path& GetConfigPath()
 {
-    static const std::filesystem::path path = CheckPortable() ? g_executableRoot : XdgDirectory("XDG_CONFIG_HOME", ".config") / USER_DIRECTORY;
+    static const std::filesystem::path path = CheckPortable() ? g_executableRoot : ConfigDirectory();
     return path;
 }
 
 const std::filesystem::path& GetUserPath()
 {
-    static const std::filesystem::path path = CheckPortable() ? g_executableRoot : XdgDirectory("XDG_DATA_HOME", ".local/share") / USER_DIRECTORY;
+    static const std::filesystem::path path = CheckPortable() ? g_executableRoot : DataDirectory();
     return path;
 }
 
@@ -46,7 +82,7 @@ std::vector<std::filesystem::path> GetGameFilesSearchPaths()
     if (const char* value = getenv("RELIBERTY_GAMEFILES"); value != nullptr && value[0] != '\0')
         paths.push_back(value);
     paths.push_back(g_executableRoot / "gamefiles");
-    paths.push_back(XdgDirectory("XDG_DATA_HOME", ".local/share") / USER_DIRECTORY / "gamefiles");
+    paths.push_back(DataDirectory() / "gamefiles");
     return paths;
 }
 

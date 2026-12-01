@@ -41,24 +41,22 @@ extern uint32_t g_executableImageBase, g_executableImageSize;
 #include <chrono>
 #include <climits>
 #include <cstdlib>
+#ifndef _WIN32
 #include <linux/futex.h>
 #include <sys/syscall.h>
 #include <unistd.h>
+#endif
 #include <fstream>
 #include <map>
 #include <algorithm>
 #include <vector>
 #include <deque>
-
-#if defined(__APPLE__)
-#include <CommonCrypto/CommonCryptor.h>
-#elif defined(__linux__)
+#ifndef _WIN32
 #include <openssl/evp.h>
+#else
+#include <kernel/aes_ecb.h>
 #endif
 
-#ifdef _WIN32
-#include <ntstatus.h>
-#endif
 
 // =============================================================================
 // SDL Event Pumping Helper
@@ -141,6 +139,11 @@ std::unordered_map<uint32_t, uint32_t> g_handleDuplicates{};
 
 namespace
 {
+#ifdef _WIN32
+#undef STATUS_INVALID_HANDLE
+#undef STATUS_INVALID_PARAMETER
+#undef STATUS_ACCESS_DENIED
+#endif
     constexpr uint32_t STATUS_INVALID_HANDLE = 0xC0000008;
     constexpr uint32_t STATUS_INVALID_PARAMETER = 0xC000000D;
     constexpr uint32_t STATUS_INFO_LENGTH_MISMATCH = 0xC0000004;
@@ -860,34 +863,10 @@ namespace
             return;
         }
 
-#if defined(__APPLE__)
-        std::vector<uint8_t> tmp(alignedLen);
-
-        // Repeat AES-ECB-256 decrypt 16 times (matches SparkIV behavior)
-        for (int iter = 0; iter < 16; ++iter)
-        {
-            size_t outLen = 0;
-            CCCryptorStatus status = CCCrypt(kCCDecrypt,
-                                             kCCAlgorithmAES,
-                                             kCCOptionECBMode,
-                                             g_aesKey.data(), kCCKeySizeAES256,
-                                             nullptr,
-                                             alignedStart, alignedLen,
-                                             tmp.data(), alignedLen,
-                                             &outLen);
-
-            if (status != kCCSuccess || outLen != alignedLen)
-            {
-                LOGF_IMPL(Utility, "DecryptRpfBufferInPlace", "AES decrypt failed (status={} iter={})", status, iter);
-                return;
-            }
-
-            // Copy back for next iteration or result
-            memcpy(alignedStart, tmp.data(), alignedLen);
-        }
-        
+#ifdef _WIN32
+        AesEcb256(g_aesKey.data(), alignedStart, alignedLen, false);
         LOGF_IMPL(Utility, "DecryptRpfBufferInPlace", "Decrypted {} bytes (skipped {} leading bytes)", alignedLen, skipBytes);
-#elif defined(__linux__)
+#else
         // Repeat AES-ECB-256 decrypt 16 times (matches SparkIV behavior), using OpenSSL.
         EVP_CIPHER_CTX* ctx = EVP_CIPHER_CTX_new();
         if (!ctx)
@@ -921,9 +900,6 @@ namespace
 
         if (ok)
             LOGF_IMPL(Utility, "DecryptRpfBufferInPlace", "Decrypted {} bytes (skipped {} leading bytes)", alignedLen, skipBytes);
-#else
-        // No AES implementation available on this platform.
-        LOG_IMPL(Utility, "DecryptRpfBufferInPlace", "AES decrypt not implemented on this platform");
 #endif
     }
 
@@ -1265,8 +1241,12 @@ void KernelSignalNotify()
 {
     if (g_kernelSignalWaiters.load() != 0)
     {
-        g_kernelSignalGeneration.fetch_add(1);
+        g_kernelSignalGeneration.fetch_add(1, std::memory_order_seq_cst);
+#ifdef _WIN32
+        WakeByAddressAll(reinterpret_cast<void*>(&g_kernelSignalGeneration));
+#else
         syscall(SYS_futex, reinterpret_cast<uint32_t*>(&g_kernelSignalGeneration), FUTEX_WAKE_PRIVATE, INT_MAX, nullptr, nullptr, 0);
+#endif
     }
 }
 
@@ -1300,8 +1280,14 @@ bool KernelSignalWait(Poll&& poll, uint32_t timeoutMs)
                 break;
             sleepNs = std::min(sleepNs, remaining);
         }
+#ifdef _WIN32
+        const DWORD waitMs = DWORD(std::max<int64_t>(1, (sleepNs + 999999) / 1000000));
+        uint32_t observed = generation;
+        WaitOnAddress(reinterpret_cast<void*>(&g_kernelSignalGeneration), &observed, sizeof(observed), waitMs);
+#else
         timespec ts{ time_t(sleepNs / 1000000000), long(sleepNs % 1000000000) };
         syscall(SYS_futex, reinterpret_cast<uint32_t*>(&g_kernelSignalGeneration), FUTEX_WAIT_PRIVATE, generation, &ts, nullptr, 0);
+#endif
     }
     g_kernelSignalWaiters.fetch_sub(1);
     return satisfied;
