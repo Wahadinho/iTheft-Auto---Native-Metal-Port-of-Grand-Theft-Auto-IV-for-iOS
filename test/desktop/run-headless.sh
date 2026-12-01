@@ -10,6 +10,10 @@
 #   PRESHOT="cmd"      run before the final screenshot (e.g. test/desktop/shot.sh extra shots)
 #   PROFILE=<dir>      profile to copy (save/ and profile_settings.bin), default test/profile;
 #                      e.g. PROFILE=~/.local/share/reliberty to start from your own latest save
+#   SIZE=<w>x<h>       screen size, default 1280x720
+#   SCREEN=1           run in a private D-Bus session, so test/desktop/screen.sh can take
+#                      screenshots of the screen as shown (imgui overlays such as the cheats menu
+#                      included; shot.sh takes the game's frame only)
 #
 # The game runs in build/run-x64/ (portable mode) with a copy of the profile, so your own
 # configuration and saves are never touched. The log goes to build/run-x64/reliberty.log, debug
@@ -17,6 +21,9 @@
 # `teleport` come from test/locations.txt (RELIBERTY_LOCATIONS).
 set -u
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+if [ "${SCREEN:-0}" = 1 ] && [ -z "${RELIBERTY_TEST_BUS:-}" ]; then
+    exec env RELIBERTY_TEST_BUS=1 dbus-run-session -- "${BASH_SOURCE[0]}" "$@" 2> >(grep -v "^dbus-daemon\|portal" >&2)
+fi
 SECS=$1; SHOT="$(realpath -m "$2")"; shift 2
 BIN="${BIN:-$ROOT/build/linux-x64-dev/dist/reliberty}"
 RUN="$ROOT/build/run-x64"
@@ -26,7 +33,7 @@ if pgrep -x reliberty >/dev/null && [ "${FORCE:-0}" != 1 ]; then
     echo "reliberty is already running (yours?); not touching it. FORCE=1 stops it." >&2
     exit 1
 fi
-pkill -9 -x reliberty 2>/dev/null; pkill -f 'kwin_wayland --virtual.*reliberty-test' 2>/dev/null; sleep 0.5
+pkill -9 -x reliberty 2>/dev/null; pkill -f 'kwin_wayland.*--virtual.*reliberty-test' 2>/dev/null; sleep 0.5
 mkdir -p "$RUN"
 cp "$BIN" "$RUN/reliberty"
 touch "$RUN/portable.txt"
@@ -46,7 +53,9 @@ if [ -n "${SETUP:-}" ]; then
 fi
 
 cd "$RUN"
-kwin_wayland --virtual --width 1280 --height 720 --socket reliberty-test > "$RUN/kwin.log" 2>&1 &
+SIZE="${SIZE:-1280x720}"
+# No lock screen: it follows the desktop's session, and would cover the screen in SCREEN=1 shots.
+kwin_wayland --no-lockscreen --virtual --width "${SIZE%x*}" --height "${SIZE#*x}" --socket reliberty-test > "$RUN/kwin.log" 2>&1 &
 KWIN=$!
 sleep 1.5
 env -u DISPLAY WAYLAND_DISPLAY=reliberty-test SDL_VIDEODRIVER=wayland SDL_AUDIODRIVER=dummy \

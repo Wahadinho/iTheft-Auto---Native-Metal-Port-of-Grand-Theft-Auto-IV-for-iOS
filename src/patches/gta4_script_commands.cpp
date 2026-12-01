@@ -25,17 +25,22 @@
 // write to guest address 0. Extra argument slots read as 0. Lines starting with # are comments.
 //
 // Shortcuts, live files with one line (the log says what was done):
-//   teleport   "<x> <y> [z] [heading]" or a location name (lines `<name> <x> <y> <z> [heading]` in
+//   teleport   "<x> <y> [z] [heading]", a cheats menu bookmark name (gta4_cheats.cpp) or a location
+//              name (lines `<name> <x> <y> <z> [heading]` in
 //              the file of switch LOCATIONS, else locations.txt in the debug directory). Moves
 //              the player, or the car the player is in, then loads the scene there (LOAD_SCENE);
 //              without z the player is held up until the ground there is found (up to 15 s)
 //   time       "<hh> <mm>" (the clock runs on), "<hh> <mm> freeze", "release"
 //   weather    extrasunny, sunny, sunny_windy, cloudy, rain, drizzle, foggy, lightning, 0-7, or
 //              "release"; held until released
-//   position   (touch) writes position.txt: "<x> <y> <z> <heading>" and the time and weather
+//   position   (touch) writes position.txt: "<x> <y> <z> <heading>" and the time and weather (and
+//              on foot the follow camera's heading and pitch)
 //   spawn_car  "<model> [drive]", one per line: a car 6 m in front of the player (in it: drive)
 //   spawn_ped  "<model> [ped type]", one per line: a ped 2 m in front, facing the player
 //              (spawns queued together go side by side, 3.5 m / 1.5 m apart)
+//
+// ScriptCommands::Post and the functions of gta4_script_commands.h serve the cheats menu, in
+// release builds too.
 //
 // Setup (see Sequence): SETUP=<file> runs the file at every gameplay start, and input replays and
 // CAPTURE_AT start when it is done (the pad reads idle meanwhile); the live file `setup` runs its
@@ -45,6 +50,7 @@
 
 #include <stdafx.h>
 #include "gta4_script_commands.h"
+#include "gta4_cheats.h"
 #include <cpu/guest_stack_var.h>
 #include <kernel/function.h>
 #include <kernel/memory.h>
@@ -61,6 +67,7 @@
 
 extern std::atomic<int64_t> g_gameplayStartNs; // kernel/xam.cpp
 extern std::atomic<bool> g_gameplayHeld; // kernel/xam.cpp
+bool GTA4_FollowCameraAngles(float& heading, float& pitch); // gta4_camera_look.cpp
 
 namespace
 {
@@ -69,28 +76,25 @@ namespace
     std::mutex g_mutex;
     std::unordered_map<uint32_t, uint32_t> g_handlers; // name hash -> guest handler
 
+    using ScriptCommands::Arg;
+    using ScriptCommands::AsFloat;
+    using ScriptCommands::Float;
+    using ScriptCommands::FloatBits;
+    using ScriptCommands::Int;
+    using ScriptCommands::kMaxArgs;
+    using ScriptCommands::kWeathers;
+    using ScriptCommands::Out;
+    using ScriptCommands::Ref;
+    using ScriptCommands::Result;
+
     // Guest block for one call, on the guest stack: return value, call context, arguments, out
     // parameter slots and strings.
-    constexpr uint32_t kMaxArgs = 32;
     constexpr uint32_t kReturn = 0x000;
     constexpr uint32_t kContext = 0x010;
     constexpr uint32_t kArgs = 0x040;
     constexpr uint32_t kOuts = kArgs + kMaxArgs * 4;
     constexpr uint32_t kStrings = kOuts + kMaxArgs * 4;
     constexpr uint32_t kBlockSize = 0x400;
-
-    struct Arg
-    {
-        enum class Kind { Value, OutInt, OutFloat, String, Ref } kind = Kind::Value; // Ref: pointer to a slot holding value
-        uint32_t value = 0;
-        std::string text; // String: the text; Out*: the name to keep the value as (optional)
-    };
-
-    struct Result
-    {
-        uint32_t value = 0;
-        std::array<uint32_t, kMaxArgs> outs{};
-    };
 
     void Write32(uint8_t* host, uint32_t value)
     {
@@ -100,20 +104,6 @@ namespace
     uint32_t Read32(const uint8_t* host)
     {
         return *reinterpret_cast<const be<uint32_t>*>(host);
-    }
-
-    float AsFloat(uint32_t bits)
-    {
-        float value;
-        memcpy(&value, &bits, sizeof(value));
-        return value;
-    }
-
-    uint32_t FloatBits(float value)
-    {
-        uint32_t bits;
-        memcpy(&bits, &value, sizeof(bits));
-        return bits;
     }
 
     // Calls a handler with the arguments; game thread, inside a recompiled function.
@@ -333,28 +323,7 @@ namespace
 
     // Shortcuts: live files teleport, time, weather and position, a few commands each.
 
-    // FORCE_WEATHER_NOW / GET_CURRENT_WEATHER values.
-    constexpr std::array<const char*, 8> kWeathers = { "extrasunny", "sunny", "sunny_windy", "cloudy", "rain", "drizzle", "foggy", "lightning" };
-
-    Arg Int(uint32_t value) { return { Arg::Kind::Value, value }; }
-    Arg Float(float value) { return { Arg::Kind::Value, FloatBits(value) }; }
-    Arg Out() { return { Arg::Kind::OutInt }; }
-
-    // Runs a command, logging why it couldn't.
-    bool Run(std::string_view name, const std::vector<Arg>& args, Result& result)
-    {
-        std::string error;
-        if (CallByName(name, args, result, error))
-            return true;
-        LOGF_IMPL(Utility, "Script", "{}: {}", name, error);
-        return false;
-    }
-
-    bool Run(std::string_view name, const std::vector<Arg>& args)
-    {
-        Result result;
-        return Run(name, args, result);
-    }
+    using ScriptCommands::Run;
 
     bool PlayerPed(uint32_t& ped)
     {
@@ -457,10 +426,42 @@ namespace
         }
     }
 
-    // "<x> <y> [z] [heading]" or "<location>". The player (or the car the player is in) is moved
-    // first and the scene (collision and models) loaded there after, as the game's scripts do.
+    // The player (or the car the player is in) is moved first and the scene (collision and
+    // models) loaded there after, as the game's scripts do.
+    void TeleportTo(float x, float y, std::optional<float> zIn, std::optional<float> heading)
+    {
+        const float z = zIn.value_or(kSearchHeight);
+        uint32_t ped;
+        if (!PlayerPed(ped))
+            return;
+        const uint32_t car = PlayerCar(ped);
+        if (g_search.active)
+            Hold(g_search, false);
+        g_search.active = false;
+        if (!Place(ped, car, x, y, z))
+            return;
+        if (heading)
+        {
+            if (car != 0)
+                Run("SET_CAR_HEADING", { Int(car), Float(*heading) });
+            else
+                Run("SET_CHAR_HEADING", { Int(ped), Float(*heading) });
+        }
+        if (!zIn)
+        {
+            g_search = { true, x, y, ped, car, std::chrono::steady_clock::now() + std::chrono::seconds(15) };
+            Hold(g_search, true);
+        }
+        Run("LOAD_SCENE", { Float(x), Float(y), Float(z) });
+        LOGF_IMPL(Utility, "Script", "teleport{}: {:.2f} {:.2f} {}{}", car != 0 ? " (car)" : "", x, y,
+            zIn ? fmt::format("{:.2f}", z) : "(ground)", heading ? fmt::format(" heading {:g}", *heading) : "");
+    }
+
+    // "<x> <y> [z] [heading]", "<location>" or a bookmark name (gta4_cheats.cpp).
     void Teleport(const std::string& text)
     {
+        if (Cheats::LoadBookmark(text))
+            return;
         std::string coordinates = text;
         std::istringstream first(text);
         std::string name;
@@ -469,7 +470,7 @@ namespace
         {
             if (!FindLocation(name, coordinates))
             {
-                LOGF_IMPL(Utility, "Script", "teleport: no location {}", name);
+                LOGF_IMPL(Utility, "Script", "teleport: no location or bookmark {}", text);
                 return;
             }
         }
@@ -480,35 +481,10 @@ namespace
             count++;
         if (count < 2)
         {
-            LOGF_IMPL(Utility, "Script", "teleport: \"{}\": <x> <y> [z] [heading] or a location", text);
+            LOGF_IMPL(Utility, "Script", "teleport: \"{}\": <x> <y> [z] [heading], a location or a bookmark", text);
             return;
         }
-        const float x = v[0], y = v[1], z = count >= 3 ? v[2] : kSearchHeight;
-
-        uint32_t ped;
-        if (!PlayerPed(ped))
-            return;
-        const uint32_t car = PlayerCar(ped);
-        if (g_search.active)
-            Hold(g_search, false);
-        g_search.active = false;
-        if (!Place(ped, car, x, y, z))
-            return;
-        if (count >= 4)
-        {
-            if (car != 0)
-                Run("SET_CAR_HEADING", { Int(car), Float(v[3]) });
-            else
-                Run("SET_CHAR_HEADING", { Int(ped), Float(v[3]) });
-        }
-        if (count < 3)
-        {
-            g_search = { true, x, y, ped, car, std::chrono::steady_clock::now() + std::chrono::seconds(15) };
-            Hold(g_search, true);
-        }
-        Run("LOAD_SCENE", { Float(x), Float(y), Float(z) });
-        LOGF_IMPL(Utility, "Script", "teleport{}: {:.2f} {:.2f} {}{}", car != 0 ? " (car)" : "", x, y,
-            count >= 3 ? fmt::format("{:.2f}", z) : "(ground)", count >= 4 ? fmt::format(" heading {:g}", v[3]) : "");
+        TeleportTo(v[0], v[1], count >= 3 ? std::optional(v[2]) : std::nullopt, count >= 4 ? std::optional(v[3]) : std::nullopt);
     }
 
     // "<hh> <mm> [freeze]" or "release": the clock runs on from that time, or stays there.
@@ -588,9 +564,12 @@ namespace
         if (!ok || !Run("GET_TIME_OF_DAY", { Out(), Out() }, time) || !Run("GET_CURRENT_WEATHER", { Out() }, weather))
             return;
         const uint32_t w = weather.outs[0];
-        const std::string text = fmt::format("{:.2f} {:.2f} {:.2f} {:.1f}\n# {}, {:02}:{:02}, weather {}\n",
+        float cameraHeading, cameraPitch;
+        const bool camera = car == 0 && GTA4_FollowCameraAngles(cameraHeading, cameraPitch);
+        const std::string text = fmt::format("{:.2f} {:.2f} {:.2f} {:.1f}\n# {}, {:02}:{:02}, weather {}{}\n",
             AsFloat(where.outs[1]), AsFloat(where.outs[2]), AsFloat(where.outs[3]), AsFloat(heading.outs[1]),
-            car != 0 ? "in a car" : "on foot", time.outs[0], time.outs[1], w < kWeathers.size() ? kWeathers[w] : std::to_string(w));
+            car != 0 ? "in a car" : "on foot", time.outs[0], time.outs[1], w < kWeathers.size() ? kWeathers[w] : std::to_string(w),
+            camera ? fmt::format(", camera heading {:.4f} pitch {:.4f}", cameraHeading, cameraPitch) : "");
         std::ofstream(Debug::Live("position.txt"), std::ios::trunc) << text;
         LOGF_IMPL(Utility, "Script", "position: {}", text.substr(0, text.find('\n')));
     }
@@ -634,8 +613,7 @@ namespace
     std::deque<Spawn> g_spawns;
     uint32_t g_spawnSlot = 0;
     std::chrono::steady_clock::time_point g_lastSpawn;
-
-    Arg Ref(uint32_t value) { return { Arg::Kind::Ref, value }; }
+    uint32_t g_lastCar = 0;
 
     // "<model> [drive]" (car) or "<model> [ped type]" (ped); the model by name or as a 0x hash.
     void QueueSpawn(bool car, const std::string& text)
@@ -694,6 +672,8 @@ namespace
             Run("MARK_CHAR_AS_NO_LONGER_NEEDED", { Ref(handle) });
         }
         g_vars[spawn.car ? "car" : "ped"] = handle;
+        if (spawn.car)
+            g_lastCar = handle;
         g_lastSpawn = std::chrono::steady_clock::now();
         LOGF_IMPL(Utility, "Script", "spawn_{}: {} at {:.2f} {:.2f} {:.2f}, handle 0x{:X} (${}){}", spawn.car ? "car" : "ped",
             spawn.name, x, y, z, handle, spawn.car ? "car" : "ped", spawn.drive ? ", player driving" : "");
@@ -880,6 +860,96 @@ namespace
         StepSpawns();
         StepSequence(g_vars);
     }
+
+    // ScriptCommands::Post: work for the game thread.
+    std::mutex g_postMutex;
+    std::vector<std::function<void()>> g_posted;
+    std::atomic<bool> g_hasPosted{ false };
+
+    void RunPosted()
+    {
+        if (!g_hasPosted.load(std::memory_order_acquire))
+            return;
+        std::vector<std::function<void()>> posted;
+        {
+            std::lock_guard lock(g_postMutex);
+            posted.swap(g_posted);
+            g_hasPosted = false;
+        }
+        for (auto& f : posted)
+            f();
+    }
+}
+
+void ScriptCommands::Post(std::function<void()> f)
+{
+    std::lock_guard lock(g_postMutex);
+    g_posted.push_back(std::move(f));
+    g_hasPosted = true;
+}
+
+bool ScriptCommands::Run(std::string_view name, const std::vector<Arg>& args, Result& result)
+{
+    std::string error;
+    if (CallByName(name, args, result, error))
+        return true;
+    LOGF_IMPL(Utility, "Script", "{}: {}", name, error);
+    return false;
+}
+
+bool ScriptCommands::Run(std::string_view name, const std::vector<Arg>& args)
+{
+    Result result;
+    return Run(name, args, result);
+}
+
+bool ScriptCommands::PlayerId(uint32_t& id)
+{
+    std::string error;
+    if (PlayerValue(false, id, error))
+        return true;
+    LOGF_IMPL(Utility, "Script", "player: {}", error);
+    return false;
+}
+
+bool ScriptCommands::PlayerPed(uint32_t& ped)
+{
+    return ::PlayerPed(ped);
+}
+
+uint32_t ScriptCommands::PlayerCar(uint32_t ped)
+{
+    return ::PlayerCar(ped);
+}
+
+void ScriptCommands::TeleportTo(float x, float y, std::optional<float> z, std::optional<float> heading)
+{
+    ::TeleportTo(x, y, z, heading);
+}
+
+bool ScriptCommands::Busy()
+{
+    return g_search.active || !g_spawns.empty();
+}
+
+void ScriptCommands::Time(const std::string& text)
+{
+    ::Time(text);
+}
+
+void ScriptCommands::Weather(const std::string& text)
+{
+    ::Weather(text);
+}
+
+void ScriptCommands::QueueSpawn(bool car, const std::string& text)
+{
+    ::QueueSpawn(car, text);
+}
+
+uint32_t ScriptCommands::LastSpawnedCar()
+{
+    return g_lastCar;
 }
 
 uint32_t ScriptCommands::Hash(std::string_view name)
@@ -932,13 +1002,29 @@ PPC_FUNC(sub_827D7F48)
 extern "C" PPC_FUNC(__imp__sub_827D4F00);
 PPC_FUNC(sub_827D4F00)
 {
-    if (Debug::kEnabled)
+    // The guest stack blocks are taken from the current context, which must be this one.
+    if (GetPPCContext() == &ctx)
     {
-        // The guest stack blocks are taken from the current context, which must be this one.
-        static const bool s_logged = [] { LOGF_IMPL(Utility, "Script", "{} script commands registered", g_handlers.size()); return true; }();
-        (void)s_logged;
-        if (GetPPCContext() == &ctx)
+        if (Debug::kEnabled)
+        {
+            static const bool s_logged = [] { LOGF_IMPL(Utility, "Script", "{} script commands registered", g_handlers.size()); return true; }();
+            (void)s_logged;
             PollLive();
+        }
+        RunPosted();
+        Cheats::Step();
+        if (!Debug::kEnabled)
+        {
+            // The cheats menu's teleports and spawns (PollLive steps them in dev builds), as often
+            // as PollLive: WAIT runs many times per frame, once for every script.
+            static auto s_next = std::chrono::steady_clock::time_point{};
+            if (const auto now = std::chrono::steady_clock::now(); now >= s_next)
+            {
+                s_next = now + std::chrono::milliseconds(250);
+                SearchGround();
+                StepSpawns();
+            }
+        }
     }
     __imp__sub_827D4F00(ctx, base);
 }

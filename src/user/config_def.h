@@ -96,5 +96,10 @@ CONFIG_DEFINE("Graphics", int32_t, DrawDistance, 1, true);
 // shows it; a change takes effect on the next start.
 CONFIG_DEFINE("Graphics", int32_t, StreamingMemory, 1, true);
 
+// Cheats menu (ui/cheats_menu.cpp, issue #53): off unless CheatsMenu = true; CheatsMenuKey (an SDL
+// key name, "F5" by default) opens and closes it.
+CONFIG_DEFINE("Cheats", bool, CheatsMenu, false, false);
+CONFIG_DEFINE("Cheats", std::string, CheatsMenuKey, "F5", false);
+
 CONFIG_DEFINE_HIDDEN("Codes", bool, DisableDWMRoundedCorners, false, true);
 

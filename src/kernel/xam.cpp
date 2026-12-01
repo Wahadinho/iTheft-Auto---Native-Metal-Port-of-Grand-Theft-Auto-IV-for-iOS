@@ -5,6 +5,7 @@
 #include "xam.h"
 #include "xdm.h"
 #include <hid/hid.h>
+#include <ui/cheats_menu.h>
 #include <ui/game_window.h>
 #include <kernel/io/rpf_overlay.h>
 #include <user/game_menu_settings.h>
@@ -980,6 +981,12 @@ uint32_t XamInputGetState(uint32_t userIndex, uint32_t flags, XAMINPUT_STATE* st
             }
         }
     }
+
+    // The cheats menu takes the pad while open (replays and AUTOSTICK included, so tests can drive
+    // it); the game sees an idle pad.
+    CheatsMenu::SetPad(state->Gamepad.wButtons, state->Gamepad.sThumbLX, state->Gamepad.sThumbLY);
+    if (CheatsMenu::BlocksInput())
+        state->Gamepad = {};
 
     state->Gamepad.wButtons &= ~hid::g_prohibitedButtons;
 

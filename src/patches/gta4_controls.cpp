@@ -20,6 +20,7 @@
 #include <kernel/memory.h>
 #include <hid/hid.h>
 #include <os/logger.h>
+#include <ui/cheats_menu.h>
 #include <ui/game_window.h>
 #include <user/config.h>
 #include <debugging/debug_options.h>
@@ -281,6 +282,12 @@ void GTA4_InjectControls(PPCRegister& r31)
 
     if (!GameWindow::s_isFocused && !Config::AllowBackgroundInput && autoKeySeconds < 0.0f)
         return;
+    // The cheats menu has the keyboard and mouse (its scrolling isn't kept for later either).
+    if (CheatsMenu::BlocksInput())
+    {
+        s_pendingUp = s_pendingDown = 0;
+        return;
+    }
 
     int keyCount = 0;
     InputState input{ SDL_GetKeyboardState(&keyCount), 0, SDL_GetMouseState(nullptr, nullptr), false, false };

@@ -3,6 +3,7 @@
 #include <user/config.h>
 #include <hid/hid.h>
 #include <os/logger.h>
+#include <ui/cheats_menu.h>
 #include <ui/game_window.h>
 #include <kernel/xdm.h>
 #include <app.h>
@@ -487,7 +488,8 @@ void hid::UpdateMouseCapture()
         return;
 
     const bool capture = Config::MouseLook && GameWindow::s_isFocused &&
-        g_gameplayStartNs.load(std::memory_order_relaxed) != 0 && !GTA4Controls::IsPauseMenuActive();
+        g_gameplayStartNs.load(std::memory_order_relaxed) != 0 && !GTA4Controls::IsPauseMenuActive() &&
+        !CheatsMenu::IsOpen();
     if (SDL_GetWindowRelativeMouseMode(GameWindow::s_pWindow) != capture)
         SDL_SetWindowRelativeMouseMode(GameWindow::s_pWindow, capture);
 }
