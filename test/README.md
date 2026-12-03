@@ -22,11 +22,12 @@ timed from the start of gameplay and begin in Niko's apartment with the save in 
 ## Desktop (`desktop/`)
 
 ```
-REPLAY=walk-out2 test/desktop/run-headless.sh 33 build/corridor.ppm
+REPLAY=walk-out2 test/desktop/run-headless.sh 22 build/corridor.ppm
 ```
 
 Runs the build in a virtual KWin Wayland session (no window, no sound) in `build/run-x64/`, in
 portable mode with a copy of `profile/`, and takes a screenshot after the given seconds.
+The build runs with `--skip-intro` (no legal screen and logos); `INTRO=1` keeps them.
 `PRESHOT="..."` runs commands first (e.g. `test/desktop/shot.sh` for more screenshots, or writing
 live files to `build/run-x64/live/`).
 Named places for the live file `teleport` are in `locations.txt` (`docs/debugging.md`); e.g.
@@ -49,10 +50,10 @@ the setup.
 | `road-corner` | On foot at the street corner where far roads stipple (14:50, extrasunny, frozen) |
 
 ```
-SETUP=dukes-night-rain REPLAY=walk-out2 test/desktop/run-headless.sh 55 build/dukes.ppm
+SETUP=dukes-night-rain REPLAY=walk-out2 test/desktop/run-headless.sh 30 build/dukes.ppm
 ```
 
-Gameplay starts about 30-35 s into a headless run and a setup takes a few seconds (5 s for the
+Gameplay starts about 9-10 s into a headless run (25-35 s with `INTRO=1`) and a setup takes a few seconds (5 s for the
 one above), so leave room for both before the screenshot.
 
 ## Device (`device/`)

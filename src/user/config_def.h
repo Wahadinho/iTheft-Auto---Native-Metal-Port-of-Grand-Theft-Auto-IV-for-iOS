@@ -3,6 +3,9 @@
 
 CONFIG_DEFINE_ENUM_LOCALISED("System", ELanguage, Language, ELanguage::English, true);
 CONFIG_DEFINE("System", bool, ShowConsole, false, false);
+// SkipIntro: the same as --skip-intro (no legal screen and logos at boot, kernel/io/rpf_overlay.cpp),
+// for launchers where passing arguments is awkward.
+CONFIG_DEFINE("System", bool, SkipIntro, false, true);
 
 CONFIG_DEFINE_LOCALISED("Input", bool, AllowBackgroundInput, false, false);
 

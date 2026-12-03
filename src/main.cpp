@@ -429,7 +429,7 @@ int main(int argc, char *argv[])
     {
         useDefaultWorkingDirectory = useDefaultWorkingDirectory || (strcmp(argv[i], "--use-cwd") == 0);
         graphicsApiRetry = graphicsApiRetry || (strcmp(argv[i], "--graphics-api-retry") == 0);
-        App::s_isSkipLogos = App::s_isSkipLogos || (strcmp(argv[i], "--skip-logos") == 0);
+        App::s_isSkipIntro = App::s_isSkipIntro || (strcmp(argv[i], "--skip-intro") == 0);
 
         if (strcmp(argv[i], "--sdl-video-driver") == 0)
         {
@@ -455,6 +455,7 @@ int main(int argc, char *argv[])
     }
 
     Config::Load();
+    App::s_isSkipIntro = App::s_isSkipIntro || Config::SkipIntro;
 
     // Turnip (Adreno): render directly to memory instead of binning into GMEM. The translated
     // frames have thousands of small draws (shadow casters) per render pass, which the binning

@@ -7,7 +7,7 @@ class App
 {
 public:
     static inline bool s_isInit;
-    static inline bool s_isSkipLogos;
+    static inline bool s_isSkipIntro; // --skip-intro: no legal screen and logos at boot (kernel/io/rpf_overlay.cpp)
     static inline bool s_isMissingDLC;
     static inline bool s_isLoading;
     static inline bool s_isSaving;

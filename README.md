@@ -49,6 +49,9 @@ to the binary, then `~/.local/share/reliberty/gamefiles`. Settings are in
 `~/.config/reliberty/config.toml`, saves in `~/.local/share/reliberty/` (a `portable.txt` next to
 the binary keeps both beside it instead).
 
+`--skip-intro` (or `SkipIntro = true` under `[System]` in `config.toml`) skips the legal screen
+and the logos at boot (about 16 s): the game goes straight to loading the save.
+
 To quit, use **Pause > Game > Exit to Linux** (reliberty adds it to the game's menu), close the window
 or send SIGTERM. Each exits cleanly: a save being written is allowed to finish first.
 

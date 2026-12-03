@@ -11,6 +11,7 @@
 #   PROFILE=<dir>      profile to copy (save/ and profile_settings.bin), default test/profile;
 #                      e.g. PROFILE=~/.local/share/reliberty to start from your own latest save
 #   SIZE=<w>x<h>       screen size, default 1280x720
+#   INTRO=1            keep the legal screen and logos (the build runs with --skip-intro otherwise)
 #   SCREEN=1           run in a private D-Bus session, so test/desktop/screen.sh can take
 #                      screenshots of the screen as shown (imgui overlays such as the cheats menu
 #                      included; shot.sh takes the game's frame only)
@@ -61,7 +62,7 @@ sleep 1.5
 env -u DISPLAY WAYLAND_DISPLAY=reliberty-test SDL_VIDEODRIVER=wayland SDL_AUDIODRIVER=dummy \
     RELIBERTY_GAMEFILES="${RELIBERTY_GAMEFILES:-$ROOT/gamefiles}" \
     RELIBERTY_LOCATIONS="${RELIBERTY_LOCATIONS:-$ROOT/test/locations.txt}" \
-    "${REPLAY_ENV[@]}" "$@" ./reliberty > "$LOG" 2>&1 &
+    "${REPLAY_ENV[@]}" "$@" ./reliberty $([ "${INTRO:-0}" = 1 ] || echo --skip-intro) > "$LOG" 2>&1 &
 GAME=$!
 sleep "$SECS"
 eval "${PRESHOT:-true}"
