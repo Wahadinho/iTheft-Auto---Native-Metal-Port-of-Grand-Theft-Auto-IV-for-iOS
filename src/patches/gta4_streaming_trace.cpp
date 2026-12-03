@@ -18,7 +18,9 @@
 #include <kernel/memory.h>
 #include <os/logger.h>
 #include <SDL3/SDL.h>
+#include <patches/gta4_draw_distance.h>
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <bit>
@@ -217,6 +219,14 @@ void StreamTraceRangeTest(uint32_t focus, uint32_t head)
     // their distance to the camera then, against their model's distance. Below 1 means the entity
     // appeared already inside the distance at which its model should be loaded.
     static std::unordered_map<uint32_t, int16_t> s_seen;
+    static const std::array<float, 3> s_watch = []
+    {
+        std::array<float, 3> w{ 0, 0, 0 };
+        if (const char* v = Debug::Get("STREAM_WATCH"); v != nullptr)
+            sscanf(v, "%f,%f,%f", &w[0], &w[1], &w[2]);
+        return w;
+    }();
+    static std::map<uint32_t, std::string> s_watched;
     static std::vector<float> s_firstSeen, s_firstSeenFar;
     static uint32_t s_new = 0;
     std::lock_guard lock(s_lock);
@@ -258,6 +268,29 @@ void StreamTraceRangeTest(uint32_t focus, uint32_t head)
             if (s_inRangeModelDistance.size() < 100000)
                 s_inRangeModelDistance.push_back(modelDistance);
         }
+        // RELIBERTY_STREAM_WATCH=<x>,<y>,<radius>: the entities placed near that point, with their
+        // LOD parent (entity +76), once a second (issue #63).
+        if (s_watch[2] > 0.0f)
+        {
+            const float wx = f32(position) - s_watch[0], wy = f32(position + 4) - s_watch[1];
+            if (wx * wx + wy * wy < s_watch[2] * s_watch[2] && s_watched.size() < 400 && !s_watched.contains(entity))
+            {
+                const uint32_t parent = GuestU32(entity + 76);
+                int16_t parentModel = -2;
+                float parentRadius = 0.0f;
+                std::string parentSource = "-";
+                if (parent >= 0x10000)
+                {
+                    parentModel = int16_t(ByteSwap(*reinterpret_cast<const uint16_t*>(g_memory.base + parent + 46)));
+                    parentRadius = f32(parent + 80);
+                    if (parentModel >= 0)
+                        parentSource = DrawDistance::ModelSource(GuestU32(0x82AAD8D0 + uint32_t(parentModel) * 4));
+                }
+                s_watched[entity] = fmt::format("e 0x{:08X} {} r80 {:g} at {:.1f} {:.1f} {:.1f} focus {:.0f} m | parent 0x{:08X} {} r80 {:g}",
+                    entity, DrawDistance::ModelSource(info), radius, f32(position), f32(position + 4), f32(position + 8),
+                    std::sqrt(dx * dx + dy * dy + dz * dz), parent, parentSource, parentRadius);
+            }
+        }
     }
     const uint64_t second = SDL_GetTicks() / 1000;
     if (second == s_second)
@@ -269,6 +302,9 @@ void StreamTraceRangeTest(uint32_t focus, uint32_t head)
     LOGF_IMPL(Utility, "StreamTrace", "range t{} calls {} entities {} in range {}: radius / model distance p10 {:.2f} p50 {:.2f} p90 {:.2f}, model distance of in-range p50 {:.0f}; focus {:.1f} {:.1f} {:.1f} (r3 0x{:08X}) camera {:.1f} {:.1f} {:.1f}, {:.1f} m apart; new entities {}: distance / model distance, models < 300 m ({}) p10 {:.2f} p50 {:.2f} p90 {:.2f}, others ({}) p50 {:.2f}",
         second * 1000, s_calls, s_entities, s_inRange, pct(s_ratios, 0.1f), pct(s_ratios, 0.5f), pct(s_ratios, 0.9f), pct(s_inRangeModelDistance, 0.5f),
         fx, fy, fz, focus, cx, cy, cz, offset, s_new, detailed, pct(s_firstSeen, 0.1f), pct(s_firstSeen, 0.5f), pct(s_firstSeen, 0.9f), distant, pct(s_firstSeenFar, 0.5f));
+    for (const auto& [entity, text] : s_watched)
+        LOGF_IMPL(Utility, "StreamTrace", "watch t{} {}", second * 1000, text);
+    s_watched.clear();
     s_new = 0;
     s_firstSeen.clear();
     s_firstSeenFar.clear();

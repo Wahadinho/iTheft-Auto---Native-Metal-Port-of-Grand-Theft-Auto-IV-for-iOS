@@ -41,10 +41,14 @@ namespace
         uint32_t address;  // guest model info
         float distance;    // as loaded from the IDE
         bool procedural;   // from procobj.ide
+        uint16_t file;     // index into g_files
+        uint16_t ordinal;  // position in that file
     };
 
     std::mutex g_mutex;
     std::vector<Model> g_models;
+    std::vector<std::string> g_files; // IDE paths, in load order
+    std::unordered_map<uint32_t, size_t> g_modelIndex; // model info -> g_models
     float g_scale = 1.0f;
     bool g_all = false;
     std::string g_filter; // load time: IDE paths containing this (lower case) are scaled
@@ -150,6 +154,7 @@ PPC_FUNC(sub_825BF1C0)
     {
         std::lock_guard lock(g_mutex);
         first = g_models.size();
+        g_files.push_back(path);
     }
     __imp__sub_825BF1C0(ctx, base);
     t_inLoader = false;
@@ -185,11 +190,29 @@ PPC_FUNC(sub_825B97D8)
     {
         std::lock_guard lock(g_mutex);
         be<float>* distance = DistanceOf(ctx.r3.u32);
-        const Model model{ ctx.r3.u32, float(*distance), t_procedural };
+        const uint16_t file = uint16_t(g_files.size() - 1);
+        uint16_t ordinal = 0;
+        if (!g_models.empty() && g_models.back().file == file)
+            ordinal = g_models.back().ordinal + 1;
+        const Model model{ ctx.r3.u32, float(*distance), t_procedural, file, ordinal };
+        g_modelIndex[model.address] = g_models.size();
         g_models.push_back(model);
         *distance = model.distance * (t_filtered ? g_scale : ScaleFor(model));
     }
     __imp__sub_825B97D8(ctx, base);
+}
+
+std::string DrawDistance::ModelSource(uint32_t modelInfo)
+{
+    std::lock_guard lock(g_mutex);
+    const auto it = g_modelIndex.find(modelInfo);
+    if (it == g_modelIndex.end())
+        return "?";
+    const Model& model = g_models[it->second];
+    std::string file = g_files[model.file];
+    if (const size_t slash = file.rfind('/'); slash != std::string::npos)
+        file = file.substr(slash + 1);
+    return fmt::format("{}#{} (IDE {:g})", file, model.ordinal, model.distance);
 }
 
 void DrawDistance::PollLive()

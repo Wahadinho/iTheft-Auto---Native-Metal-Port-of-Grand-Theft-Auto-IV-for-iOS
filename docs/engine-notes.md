@@ -2128,6 +2128,22 @@ street lights seem to switch on as you approach.
   and the minimum distance² at +24); how far they show comes from their `procobj.ide` distances
   (weeds `sm_weed*` 20 m, all 5-60 m). The grass system (`PLANT_DATA` in procedural.dat,
   `plants.dat`) has its ranges compiled in; plants.dat's comments give 15-25 m for release builds.
+- **The request margin was not it.** With `STREAM_AHEAD=30,3` the user saw no difference. The
+  case they recorded (Alderney, running west from the bookmark -1419 835 towards the junction at
+  about -1640 810) only happens with the 2x draw distance: a building at the end of the street is
+  not drawn at all, not even as a low-detail model, so the sky and the overpass behind it show,
+  then it appears complete in one frame at roughly 60-100 m.
+- Headless, from the user's save with a scripted driver (`SETUP` with
+  `CREATE_RANDOM_CHAR_AS_DRIVER`, `TASK_CAR_DRIVE_WANDER`, `NO_TRAFFIC`): the gap shows in every
+  run with `DRAW_DIST_SCALE=2,/maps/props/` and never at 1x. Bisected by IDE file:
+  `/maps/props/industrial/` alone, then `industrial/skips.ide` alone (skips and containers,
+  29 models, 60-100 m). Nothing fails meanwhile: no heap failures, no list guards, few requests.
+- Cause: LOD groups. Entity +76 is the LOD parent. With `STREAM_WATCH` the building is
+  `SW12_Land_02` and `SW12_Land_02ALLEY` (nj_02.ide, 100 m) under `LODSW12_Land_02` (550 m), and
+  the same parent has a third child, a skip (`BM_BoxSkip_02`, skips.ide, 100 m) at -1633 829.
+  The low-detail model is hidden once a child is within its distance; at 2x the skip is in range
+  from 200 m while the building draws only from 100 m, so for 100 m nothing stands there. Any
+  scaled prop that is the LOD child of a building can do this.
 
 ## Boot intro and `--skip-intro` (2026-12-03, issue #65)
 
