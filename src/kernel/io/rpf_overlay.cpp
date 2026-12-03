@@ -13,6 +13,7 @@
 #include <kernel/aes_ecb.h>
 #endif
 #include <stb_image.h>
+#include <app.h>
 #include <kernel/memory.h>
 #include <kernel/xex_aes_key.h>
 #include <os/logger.h>
@@ -172,6 +173,32 @@ namespace
         xml.insert(xml.rfind('\n', xml.find("</sMenuDisplayValue>")) + 1, listLines);
         g_menuScreens->settings = settings;
         return true;
+    }
+
+    // --skip-intro: the boot sequence (legal screen 6 s, R* Games 4 s, R* North 3.2 s, GTA IV logo
+    // 3.2 s, a blank 0.9 s) is the first screens of loadingscreens_360.dat, before the loading
+    // artwork (Flag INITIAL_MAIN), in each aspect section ([16:9], [4:3]). The game has read what it
+    // needs ~1 s after start and only waits on these timers; it loads the save when they end.
+    // Their durations become 1 ms; the screens and their flags (LEGAL, START_INTRO, END_INTRO) stay.
+    bool PatchLoadingScreens(std::string& dat)
+    {
+        bool intro = false, changed = false;
+        for (size_t at = 0; at < dat.size(); at = dat.find('\n', at) + 1)
+        {
+            if (dat.compare(at, 2, "[1") == 0 || dat.compare(at, 2, "[4") == 0) // [16:9], [4:3]
+                intro = true;
+            else if (dat.compare(at, 19, "Flag : INITIAL_MAIN") == 0)
+                intro = false;
+            else if (intro && dat.compare(at, 11, "Duration : ") == 0)
+            {
+                const size_t value = at + 11, end = dat.find_first_not_of("0123456789", value);
+                dat.replace(value, end - value, "1");
+                changed = true;
+            }
+            if (dat.find('\n', at) == std::string::npos)
+                break;
+        }
+        return changed;
     }
 
     // GXT (version 4, 8-bit text): adds keys (RL_EXIT, the display settings) to the MAIN table. Layout: header, "TABL" +
@@ -340,6 +367,20 @@ namespace
                     replace(it->second, std::vector<uint8_t>(xml.begin(), xml.end()));
                     changed++;
                 }
+            }
+        }
+        if (auto it = files.find("data/loadingscreens_360.dat"); App::s_isSkipIntro && it != files.end())
+        {
+            if (auto data = readEntry(it->second))
+            {
+                std::string dat(data->begin(), data->end());
+                if (PatchLoadingScreens(dat))
+                {
+                    replace(it->second, std::vector<uint8_t>(dat.begin(), dat.end()));
+                    changed++;
+                }
+                else
+                    LOGN_WARNING("RpfOverlay: no intro screens found in data/loadingscreens_360.dat, --skip-intro has no effect");
             }
         }
         const std::string label = std::string("Exit to ") + RpfOverlay::PlatformName();

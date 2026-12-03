@@ -2101,3 +2101,17 @@ while the GPU is 15.9 ms average and 22.9 ms max, ~3100 draws, the same count as
 window. The present thread is waiting on that GPU time and then the next release point, so a
 frame that misses 16.7 ms shows up around 40 fps. Draw count and the constant uploads are not
 what moved. A pass split of that view (scene, shadows, temporal AA) is the next measurement.
+
+## Boot intro and `--skip-intro` (2026-12-03, issue #65)
+
+A headless boot with the test save: the game's startup reads are done ~1 s after start, then
+the legal screen (1-8 s), R* Games and R* North (10-15 s) and the GTA IV logo (16-18 s) play
+with no disc reads at all; the save loads on its own at 18 s (no START press) and gameplay starts
+at ~25.6 s. The sequence and its timing are data, `data/loadingscreens_360.dat` in `common.rpf`:
+per aspect section (`[16:9]`, `[4:3]`) the screens LEGAL 6000 ms, START_INTRO (R* Games) 4000,
+R* North 3200, END_INTRO (GTA IV logo) 3200 and a blank 900, 17.3 s together, then the loading
+artwork from INITIAL_MAIN on (8000 each). `loadingscreens_ingame_360.dat` has only the artwork.
+
+`--skip-intro` sets the durations of the screens before INITIAL_MAIN to 1 ms in the common.rpf
+overlay (`kernel/io/rpf_overlay.cpp`); the screens and their flags stay, so the state machine runs
+as before, only without waiting.
