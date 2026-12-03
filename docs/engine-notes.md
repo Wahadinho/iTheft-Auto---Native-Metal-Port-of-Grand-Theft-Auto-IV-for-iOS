@@ -2144,6 +2144,18 @@ street lights seem to switch on as you approach.
   The low-detail model is hidden once a child is within its distance; at 2x the skip is in range
   from 200 m while the building draws only from 100 m, so for 100 m nothing stands there. Any
   scaled prop that is the LOD child of a building can do this.
+- The visibility worker `sub_82221530` measures a LOD child from its parent's position (entity
+  +76 position) against the child's own entity +80, and that is what hides the parent. Entity +80
+  is copied from the model info when the entity is placed; the placement also decides which
+  world sectors list the entity, so scaling +80 only after placement left most props at their 1x
+  reach (draws per frame barely rose).
+- Fix: props are still scaled in their model infos at load; a placed prop with a LOD parent gets
+  entity +80 set back to the authored distance, both in the range test's walk and over the
+  worker's candidates before each worker run (the walk alone missed entities whose model was
+  already loaded). On the repro drive the building is there in every run (3 of 3; the old 2x
+  missed it 5 of 5), draws per frame stay at the 2x level (~4450-4500 against ~4000 at 1x and
+  ~4530 with every prop scaled), and over 2000 children were kept at their distance in a
+  minute of driving. `DRAWDIST_SCALE_LOD_CHILDREN` brings the old scaling back for A/B.
 
 ## Boot intro and `--skip-intro` (2026-12-03, issue #65)
 

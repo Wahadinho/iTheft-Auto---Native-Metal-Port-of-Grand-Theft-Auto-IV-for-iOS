@@ -399,5 +399,6 @@ PPC_FUNC(sub_82221530)
             s_scenes.clear();
         }
     }
+    DrawDistance::RestoreLodChildren(ctx.r3.u32, ctx.r4.u32);
     __imp__sub_82221530(ctx, base);
 }

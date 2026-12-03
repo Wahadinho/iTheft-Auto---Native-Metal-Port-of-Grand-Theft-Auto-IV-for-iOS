@@ -14,6 +14,8 @@
 // loading-screen hang (issue #21); RELIBERTY_DRAW_DIST_SCALE still reaches them for tests.
 // Buildings stay at their own distances: scaling those (8,all and 8,/maps/) makes Niko fall
 // through the map.
+// A placed prop that is the LOD child of a building keeps its authored distance: a scaled one hid
+// the building's low-detail model early (issue #63, RestoreLodChild below).
 //
 // Experiments (dev builds), overriding the menu:
 //   RELIBERTY_DRAW_DIST_SCALE=<k>[,all|,<text>]   scale at load: procobj.ide, every IDE file
@@ -33,6 +35,7 @@
 #include <fstream>
 #include <mutex>
 #include <unordered_map>
+#include <vector>
 
 namespace
 {
@@ -43,6 +46,7 @@ namespace
         bool procedural;   // from procobj.ide
         uint16_t file;     // index into g_files
         uint16_t ordinal;  // position in that file
+        bool perEntity;    // a scaled prop: its placed LOD children get the authored distance back
     };
 
     std::mutex g_mutex;
@@ -194,10 +198,14 @@ PPC_FUNC(sub_825B97D8)
         uint16_t ordinal = 0;
         if (!g_models.empty() && g_models.back().file == file)
             ordinal = g_models.back().ordinal + 1;
-        const Model model{ ctx.r3.u32, float(*distance), t_procedural, file, ordinal };
+        static const bool s_keepChildren = Debug::Get("DRAWDIST_SCALE_LOD_CHILDREN") == nullptr;
+        const bool scaled = g_scale != 1.0f && (t_procedural || t_filtered || g_all);
+        const bool perEntity = scaled && !t_procedural && s_keepChildren;
+        const Model model{ ctx.r3.u32, float(*distance), t_procedural, file, ordinal, perEntity };
         g_modelIndex[model.address] = g_models.size();
         g_models.push_back(model);
-        *distance = model.distance * (t_filtered ? g_scale : ScaleFor(model));
+        if (scaled)
+            *distance = model.distance * g_scale;
     }
     __imp__sub_825B97D8(ctx, base);
 }
@@ -275,6 +283,79 @@ bool GTA4_SkipRemovedEntity(PPCRegister& r31)
     return true;
 }
 
+// LOD children keep their authored distance (issue #63). GTA IV groups a building and the props
+// around it under one low-detail model, the LOD parent (entity +76); that model is hidden as soon
+// as one of its children is within the child's own distance. A skip doubled to 200 m in the group
+// of a 100 m building hid the building's LOD model 100 m before the building was drawn: for those
+// 100 m nothing stood there. Scaled props are still scaled in their model infos at load, which is
+// what places them in the world for the longer distance; a placed prop with a LOD parent gets
+// entity +80 (its distance, copied from the model info when it is placed) set back to the
+// authored one: in the walk below, which reaches the entities the game requests models for, and in
+// the visibility worker's candidates (DrawDistance::RestoreLodChildren), which is where the LOD
+// model is hidden; an entity whose model is loaded is not always in the walk.
+// RELIBERTY_DRAWDIST_SCALE_LOD_CHILDREN scales them too, as before (A/B).
+namespace
+{
+    // Per model index: the authored distance of a scaled prop, else 0.
+    std::vector<float> g_childDistance;
+    size_t g_childDistanceModels = 0;
+    std::atomic<uint32_t> g_childrenRestored{ 0 };
+
+    bool PrepareLodChildren()
+    {
+        std::lock_guard lock(g_mutex);
+        if (g_childDistanceModels == g_models.size())
+            return !g_childDistance.empty();
+        g_childDistanceModels = g_models.size();
+        g_childDistance.clear();
+        bool any = false;
+        for (const Model& model : g_models)
+            any |= model.perEntity;
+        if (!any)
+            return false;
+        constexpr uint32_t kModelTable = 0x82AAD8D0, kMaxModels = 32768;
+        g_childDistance.assign(kMaxModels, 0.0f);
+        for (uint32_t index = 0; index < kMaxModels; index++)
+        {
+            const uint32_t info = GuestU32(kModelTable + index * 4);
+            if (info < 0x10000)
+                continue;
+            if (const auto it = g_modelIndex.find(info); it != g_modelIndex.end() && g_models[it->second].perEntity)
+                g_childDistance[index] = g_models[it->second].distance;
+        }
+        return true;
+    }
+
+    void RestoreLodChild(uint32_t entity)
+    {
+        const int16_t model = int16_t(GuestU16(entity + 46));
+        if (model < 0 || size_t(model) >= g_childDistance.size())
+            return;
+        const float authored = g_childDistance[size_t(model)];
+        if (authored == 0.0f || GuestU32(entity + 76) == 0)
+            return;
+        be<float>* distance = reinterpret_cast<be<float>*>(g_memory.base + entity + 80);
+        if (float(*distance) != authored * g_scale)
+            return;
+        *distance = authored;
+        const uint32_t restored = ++g_childrenRestored;
+        if ((restored & (restored - 1)) == 0)
+            LOGF_IMPL(Utility, "DrawDistance", "LOD child 0x{:08X} keeps its own {:g} m ({} so far)", entity, authored, restored);
+    }
+}
+
+void DrawDistance::RestoreLodChildren(uint32_t first, uint32_t last)
+{
+    if (!PrepareLodChildren() || first >= last || !GuestReadable(first, last - first))
+        return;
+    for (uint32_t entry = first; entry < last; entry += 8)
+    {
+        const uint32_t entity = GuestU32(entry);
+        if (GuestReadable(entity, 84))
+            RestoreLodChild(entity);
+    }
+}
+
 // sub_824E1F48 walks a singly linked list { entity, next } whose head is at *(r4). Its midasm
 // skip path (GTA4_SkipRemovedEntity) leaves the removed node in the list; unlink it here so a
 // long raised-distance session does not keep paying for (and growing) the stale entries.
@@ -285,7 +366,8 @@ PPC_FUNC(sub_824E1F48)
 {
     StreamTraceRangeTest(ctx.r3.u32, ctx.r4.u32);
     static const bool s_unlink = Debug::Get("DRAWDIST_NO_UNLINK") == nullptr;
-    if (s_unlink)
+    const bool lodChildren = PrepareLodChildren();
+    if (s_unlink || lodChildren)
     {
         const uint32_t head = ctx.r4.u32;
         if (GuestReadable(head, 4))
@@ -303,13 +385,15 @@ PPC_FUNC(sub_824E1F48)
                 }
                 const uint32_t entity = GuestU32(node);
                 const uint32_t next = GuestU32(node + 4);
-                if (GuestReadable(entity, 48) && int16_t(GuestU16(entity + 46)) == -1)
+                if (s_unlink && GuestReadable(entity, 48) && int16_t(GuestU16(entity + 46)) == -1)
                 {
                     *reinterpret_cast<be<uint32_t>*>(g_memory.base + location) = next;
                     ++unlinked;
                     node = next;
                     continue;
                 }
+                if (lodChildren && GuestReadable(entity, 84))
+                    RestoreLodChild(entity);
                 location = node + 4;
                 node = next;
             }
