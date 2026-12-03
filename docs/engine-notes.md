@@ -700,18 +700,18 @@ Captures from the laptop (all glitches reproduce there; Turnip set aside).
     `setGraphicsPushConstants` on about half of the switches).
 - **Anisotropic filtering** applies when a sampler state is set; a change replays the last
   sampler state of every slot at the next command list.
-- **Draw distance (2026-11-22).** Another row, "Draw distance (needs restart)", on
-  `PREF_NETWORK_GAME_PARAM_5` (41). `sub_82250378` ignores that id (switch case 37 falls through).
-  Values 1x and 2x (4x and 8x until 2026-11-25, removed for issue #21), saved as
-  `[Graphics] DrawDistance` (default 1; an old 4 or 8 is rounded to 2). Applied when IDE files
-  load, to `procobj.ide` and `/maps/props/` only. The game copies the distance inside
-  `sub_825B97D8`, so changing model info + 44 on a running game does nothing visible; the row
-  says a restart is required. `RELIBERTY_DRAW_DIST_SCALE` still overrides the menu.
-  Buildings are left alone: `8,all` and `8,/maps/` make Niko fall through the map.
-  Raised prop distances leave deleted buildings (model index -1) in lists walked by
-  `sub_824E1F48` and `sub_82221530`. The mid-function hooks take those loops' existing skip
-  path. Unlinking the building at the moment it is deleted would be the cleaner fix and is a
-  separate search through the entity lists; the skip is the same result.
+- **Draw distance (2026-11-22; removed with issue #63, "Close pop-in while driving").** Another
+  row, "Draw distance (needs restart)", on `PREF_NETWORK_GAME_PARAM_5` (41). `sub_82250378` ignores
+  that id (switch case 37 falls through). Values 1x and 2x (4x and 8x until 2026-11-25, removed for
+  issue #21), saved as `[Graphics] DrawDistance` (default 1; an old 4 or 8 is rounded to 2).
+  Applied when IDE files load, to `procobj.ide` and `/maps/props/` only. The game copies the
+  distance inside `sub_825B97D8`, so changing model info + 44 on a running game does nothing
+  visible; the row says a restart is required. `RELIBERTY_DRAW_DIST_SCALE` still overrides the
+  menu. Buildings are left alone: `8,all` and `8,/maps/` make Niko fall through the map. Raised
+  prop distances leave deleted buildings (model index -1) in lists walked by `sub_824E1F48` and
+  `sub_82221530`. The mid-function hooks take those loops' existing skip path. Unlinking the
+  building at the moment it is deleted would be the cleaner fix and is a separate search through
+  the entity lists; the skip is the same result.
 
 ## Phone screen mosaic while the camera turns (2026-11-20)
 
@@ -2118,9 +2118,8 @@ street lights seem to switch on as you approach.
   20 m is f31, loaded from `0x82001480` at `0x824E1F80`; the constant has ~240 other loads. At
   25 m/s that is under a second of lead, and the fade-in (time-based, ~2 s at 60 fps, #56)
   starts only once the model is in, so in an area whose models are not resident it ends close.
-  A mid-function hook at `0x824E1F84` (`GTA4_StreamAheadMargin`) can replace f31 per call:
-  `STREAM_AHEAD=<metres>[,<seconds>]` and the live file `stream_ahead` (`docs/debugging.md`), a
-  fixed extra margin plus the focus speed times a lead time. Off by default until a drive A/B.
+  A mid-function hook at `0x824E1F84` after that load replaced f31 per call (an extra margin
+  plus the focus speed times a lead time; switch `STREAM_AHEAD`, removed again).
 - The draw distance setting (1x / 2x) scales `procobj.ide` and `/maps/props/` only; buildings
   keep their distances, so it cannot help building pop-in. It costs draws and streaming memory.
 - Procedural ground objects: `procedural.dat` (common.rpf `data/materials/`) has, per tag, the
@@ -2149,13 +2148,23 @@ street lights seem to switch on as you approach.
   is copied from the model info when the entity is placed; the placement also decides which
   world sectors list the entity, so scaling +80 only after placement left most props at their 1x
   reach (draws per frame barely rose).
-- Fix: props are still scaled in their model infos at load; a placed prop with a LOD parent gets
-  entity +80 set back to the authored distance, both in the range test's walk and over the
-  worker's candidates before each worker run (the walk alone missed entities whose model was
-  already loaded). On the repro drive the building is there in every run (3 of 3; the old 2x
-  missed it 5 of 5), draws per frame stay at the 2x level (~4450-4500 against ~4000 at 1x and
-  ~4530 with every prop scaled), and over 2000 children were kept at their distance in a
-  minute of driving. `DRAWDIST_SCALE_LOD_CHILDREN` brings the old scaling back for A/B.
+- A fix worked: props still scaled in their model infos at load, and a placed prop with a LOD
+  parent got entity +80 set back to the authored distance, in the range test's walk and over
+  the worker's candidates before each worker run (the walk alone missed entities whose model was
+  already loaded). On the repro drive the building was there in every run (3 of 3; the old 2x
+  missed it 5 of 5) and draws per frame stayed at the 2x level (~4450-4500 against ~4000 at 1x
+  and ~4530 with every prop scaled).
+- Procedural weeds at 2x still appeared suddenly, at about the 1x distance, where at 1x they fade
+  in while approaching. Not traced; likely the procedural objects are created within a radius of
+  their own and the doubled fade band starts beyond it, so they are created already opaque.
+- **The draw distance setting is removed.** Every raised distance broke something the game's
+  distances are tuned against: 8x fell through the map and hung loading screens (issue #21, whose
+  list guards stay; they never triggered at 1x), 2x hid buildings in mixed LOD groups and lost the
+  weeds' fade, and it cost ~13 % more draws. The row in Pause > Game > PC settings,
+  `[Graphics] DrawDistance` (an old value is ignored), `RELIBERTY_DRAW_DIST_SCALE` and the live
+  file `draw_dist_scale` are gone; `STREAM_TRACE` still records which IDE file each model comes
+  from, for `STREAM_WATCH`. The menu's Anti-aliasing list moved from `MENU_DISPLAY_EXTRA_6` to
+  `EXTRA_5`.
 
 ## Boot intro and `--skip-intro` (2026-12-03, issue #65)
 

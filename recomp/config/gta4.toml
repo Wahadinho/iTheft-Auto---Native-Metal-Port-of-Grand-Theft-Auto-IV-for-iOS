@@ -96,13 +96,6 @@ invalid_instructions = [
 
 # Issue #7: skip buildings the game already removed (model index -1) that are still in a list
 # (src/patches/gta4_draw_distance.cpp). Crashed with raised prop draw distances.
-# The model request margin (20 m, f31 from 0x82001480) of the range test, issue #63
-# (src/patches/gta4_stream_ahead.cpp).
-[[midasm_hook]]
-name = "GTA4_StreamAheadMargin"
-address = 0x824E1F84           # sub_824E1F48: lis r23 (after lfs f31,5248(r10))
-registers = ["r29", "f31"]
-
 [[midasm_hook]]
 name = "GTA4_SkipRemovedEntity"
 address = 0x824E1FD0           # sub_824E1F48: lwzx r28,r10,r26 (model info lookup)

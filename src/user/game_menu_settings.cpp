@@ -26,9 +26,6 @@ namespace
         { "RL_VSYNC",    "VSync",             "PREF_NETWORK_GAME_PARAM_3", 39, "MENU_DISPLAY_ON_OFF", 2 },
         { "RL_FPSLIM",   "Frame limit",       "PREF_DISPLAY_BLIPS",      65, "MENU_DISPLAY_EXTRA_3", 2 },
         { "RL_TEXFILT",  "Anisotropic filtering", "PREF_BASS",               28, "MENU_DISPLAY_EXTRA_4", 5 },
-        // Applied when IDE files load, so the label says a restart is required. PREF_NETWORK_GAME_PARAM_5
-        // is the same kind of unused multiplayer slot as 39 and 40; sub_82250378 ignores it.
-        { "RL_DRAWDIST", "Draw distance (needs restart)", "PREF_NETWORK_GAME_PARAM_5", 41, "MENU_DISPLAY_EXTRA_5", 2 },
         // Mouse look (patches/gta4_controls.cpp). PREF_NETWORK_GAME_PARAM_6 is another unused multiplayer
         // slot; the game's own PREF_INVERT_MOUSE is only read by a script command on the 360. (On the
         // Controls tab these rows would run into the controller diagram.)
@@ -41,7 +38,7 @@ namespace
         // Anti-aliasing of the rendered scene (XenosBridge temporal AA, issue #47). Off / the
         // game's own edge blend / temporal / both, so the two can be compared live. Another
         // episodic slot the single player game does not access.
-        { "RL_ANTIALIAS", "Anti-aliasing", "PREF_EPISODIC_GAMEMODE_3", 80, "MENU_DISPLAY_EXTRA_6", 4 },
+        { "RL_ANTIALIAS", "Anti-aliasing", "PREF_EPISODIC_GAMEMODE_3", 80, "MENU_DISPLAY_EXTRA_5", 4 },
     };
 
     constexpr const char* kDisplayModes[] = { "RL_FULLSCR", "RL_WINDOWED" };
@@ -63,8 +60,6 @@ namespace
     // The game runs at most at the vblank rate (60 Hz), so there is nothing above 60 to offer.
     constexpr const char* kFrameLimits[] = { "RL_FPS30", "RL_FPS60" };
     constexpr const char* kFilters[] = { "MO_OFF", "RL_ANISO2", "RL_ANISO4", "RL_ANISO8", "RL_ANISO16" };
-    // 4x and 8x are not offered: long 8x sessions fell through the map and hung (issue #21).
-    constexpr const char* kDrawDistances[] = { "RL_DD1", "RL_DD2" };
     // Off (the game's own MO_OFF, so its translations are reused) / GTA IV's own edge blend (the
     // default) / temporal only / temporal on top of the edge blend: rows 1 and 2 are the pure pair
     // for a live comparison (issue #47). The texts are short on purpose: they are appended to
@@ -79,8 +74,7 @@ namespace
         { "MENU_DISPLAY_EXTRA_2", kAspects, 2 },
         { "MENU_DISPLAY_EXTRA_3", kFrameLimits, 2 },
         { "MENU_DISPLAY_EXTRA_4", kFilters, 5 },
-        { "MENU_DISPLAY_EXTRA_5", kDrawDistances, 2 },
-        { "MENU_DISPLAY_EXTRA_6", kAntiAliasing, 4 },
+        { "MENU_DISPLAY_EXTRA_5", kAntiAliasing, 4 },
     };
 
     constexpr GameMenuSettings::Text kTexts[] =
@@ -92,8 +86,6 @@ namespace
         { "RL_KEEP169", "Keep 16:9" }, { "RL_STRETCH", "Stretch" },
         { "RL_FPS30", "30" }, { "RL_FPS60", "60" },
         { "RL_ANISO2", "2x" }, { "RL_ANISO4", "4x" }, { "RL_ANISO8", "8x" }, { "RL_ANISO16", "16x" },
-        { "RL_DRAWDIST", "Draw distance (needs restart)" },
-        { "RL_DD1", "1x" }, { "RL_DD2", "2x" },
         { "RL_MSENS", "Mouse sensitivity" }, { "RL_MINV", "Invert mouse" },
         { "RL_GYRO", "Gyro aim" }, { "RL_GSENS", "Gyro sensitivity" },
         { "RL_ANTIALIAS", "Anti-aliasing" }, { "RL_AA1", "Edges" }, { "RL_AA2", "TAA" }, { "RL_AA3", "TAA+edges" },
@@ -101,7 +93,6 @@ namespace
 
     constexpr int32_t kFps[] = { 30, 60 };
     constexpr uint32_t kAnisotropy[] = { 0, 2, 4, 8, 16 }; // 0: the filtering the game asks for
-    constexpr int32_t kDrawDistance[] = { 1, 2 };
 
     template<typename T, size_t N>
     int32_t Nearest(const T (&values)[N], double value)
@@ -193,12 +184,11 @@ namespace
         case 3: return Config::VSync ? 1 : 0;
         case 4: return Nearest(kFps, Config::FPS);
         case 5: return Nearest(kAnisotropy, Config::AnisotropicFiltering);
-        case 6: return Nearest(kDrawDistance, Config::DrawDistance);
-        case 7: return int32_t(std::lround(std::clamp(float(Config::MouseSensitivity), 0.0f, 10.0f)));
-        case 8: return Config::InvertMouse ? 1 : 0;
-        case 9: return Config::GyroAim ? 1 : 0;
-        case 10: return int32_t(std::lround(std::clamp(float(Config::GyroSensitivity), 0.0f, 10.0f)));
-        case 11: return (Config::TemporalAA ? 2 : 0) + (Config::EdgeAntiAliasing ? 1 : 0);
+        case 6: return int32_t(std::lround(std::clamp(float(Config::MouseSensitivity), 0.0f, 10.0f)));
+        case 7: return Config::InvertMouse ? 1 : 0;
+        case 8: return Config::GyroAim ? 1 : 0;
+        case 9: return int32_t(std::lround(std::clamp(float(Config::GyroSensitivity), 0.0f, 10.0f)));
+        case 10: return (Config::TemporalAA ? 2 : 0) + (Config::EdgeAntiAliasing ? 1 : 0);
         }
         return 0;
     }
@@ -250,23 +240,18 @@ namespace
             Config::AnisotropicFiltering = kAnisotropy[value];
             break;
         case 6:
-            // Read back at the next start (gta4_draw_distance.cpp). The running distances stay as loaded.
-            Config::DrawDistance = kDrawDistance[value];
-            LOGF_UTILITY("Pause menu: draw distance x{} takes effect on the next start", kDrawDistance[value]);
-            break;
-        case 7:
             Config::MouseSensitivity = float(value);
             break;
-        case 8:
+        case 7:
             Config::InvertMouse = value == 1;
             break;
-        case 9:
+        case 8:
             Config::GyroAim = value == 1;
             break;
-        case 10:
+        case 9:
             Config::GyroSensitivity = float(value);
             break;
-        case 11:
+        case 10:
             // Applied at the next swap (XenosBridge reads the config like edge_aa and shadow_filter).
             Config::EdgeAntiAliasing = (value & 1) != 0;
             Config::TemporalAA = (value & 2) != 0;
