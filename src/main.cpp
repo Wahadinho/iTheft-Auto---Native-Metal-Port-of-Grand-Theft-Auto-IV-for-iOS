@@ -455,6 +455,7 @@ int main(int argc, char *argv[])
     }
 
     Config::Load();
+    App::s_isSkipIntro = App::s_isSkipIntro || Config::SkipIntro;
 
     // Turnip (Adreno): render directly to memory instead of binning into GMEM. The translated
     // frames have thousands of small draws (shadow casters) per render pass, which the binning
