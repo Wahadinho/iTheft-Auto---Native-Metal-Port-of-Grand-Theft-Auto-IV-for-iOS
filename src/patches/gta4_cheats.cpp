@@ -35,6 +35,7 @@
 #include "gta4_cheats.h"
 #include "gta4_script_commands.h"
 #include <ui/cheats_menu.h>
+#include <ui/settings_menu.h>
 #include <user/config.h>
 #include <user/paths.h>
 #include <os/logger.h>
@@ -373,6 +374,15 @@ namespace
             CheatsMenu::SetOpen(what == "open");
             if (!arg.empty())
                 CheatsMenu::ShowTab(arg);
+        }
+        else if (what == "settings" && arg.rfind("press ", 0) == 0)
+            SettingsMenu::Press(arg.substr(6)); // a key for the slot being assigned (no keyboard in headless tests)
+        else if (what == "settings")
+        {
+            // The PC settings window alone, without the pause menu (screenshots).
+            SettingsMenu::SetOpen(arg != "close");
+            if (arg != "close")
+                SettingsMenu::ShowTab(arg);
         }
         else if (what == "god")
             Cheats::Set(Cheats::Toggle::GodMode, on());

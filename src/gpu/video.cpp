@@ -4,6 +4,8 @@
 
 #include "imgui/imgui_common.h"
 #include <ui/cheats_menu.h>
+#include <ui/imgui_menu.h>
+#include <ui/settings_menu.h>
 
 #include <app.h>
 #include <cpu/guest_thread.h>
@@ -1741,7 +1743,7 @@ static void CreateImGuiBackend()
 
     // Debug overlays (FPS counter, F1 profiler) only: imgui's built-in font.
     io.Fonts->AddFontDefault();
-    CheatsMenu::AddFonts(io.Fonts);
+    ImGuiMenu::AddFonts(io.Fonts);
 
     ImGui_ImplSDL3_InitForOther(GameWindow::s_pWindow);
 
@@ -3085,7 +3087,7 @@ static void DrawImGui()
         }
     }
 
-    CheatsMenu::BeginFrame();
+    ImGuiMenu::BeginFrame();
     ImGui::NewFrame();
 
     ResetImGuiCallbacks();
@@ -3110,6 +3112,7 @@ static void DrawImGui()
 
     DrawFPS();
     DrawProfiler();
+    SettingsMenu::Draw();
     CheatsMenu::Draw();
     ImGui::Render();
 

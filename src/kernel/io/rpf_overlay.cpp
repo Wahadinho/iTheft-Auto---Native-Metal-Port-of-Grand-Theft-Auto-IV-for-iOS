@@ -86,7 +86,7 @@ namespace
 
     std::optional<RpfOverlay::MenuScreens> g_menuScreens;
 
-    // Game menu: "Graphics" (host display settings, see below) and an "Exit to <platform>" option.
+    // Game menu: "PC settings" (see below) and an "Exit to <platform>" option.
     // The console build ignores MENUOPT_QUIT, so the exit option jumps to kExitScreen instead and
     // the host watches for that (kernel/xam.cpp).
     bool PatchMenus(std::string& xml)
@@ -118,59 +118,43 @@ namespace
             return false;
 
         const size_t lineStart = xml.rfind('\n', end) + 1;
-        // "Graphics" first (user/game_menu_settings.h, its screen is set up below; the jump keeps the
-        // cursor's row, so the screen then opens on its first row) and the exit option last.
+        // "PC settings" (user/game_menu_settings.h, its screen is set up below) and the exit option
+        // last.
         const size_t valuesEnd = xml.find("</sMenuDisplayValue>");
         const size_t screenAt = xml.find(fmt::format("enum=\"{}\"", GameMenuSettings::kScreen));
-        const bool graphics = settings >= 0 && valuesEnd != std::string::npos && screenAt != std::string::npos &&
+        const bool pcSettings = settings >= 0 && valuesEnd != std::string::npos && screenAt != std::string::npos &&
             valuesEnd < screenAt && xml.find("</menu>", screenAt) != std::string::npos;
         xml.insert(lineStart, fmt::format("\t\t\t<options action=\"MENUOPT_JUMP_NEXT_MENU\" label=\"{}\" value=\"{}\" scaler=\"0\" displayValue=\"MENU_DISPLAY_NONE\"/>\r\n\r\n",
             kExitLabel, kExitScreen));
-        if (graphics)
-            xml.insert(xml.find('\n', screen) + 1, fmt::format("\t\t\t<options action=\"MENUOPT_JUMP_NEXT_MENU\" label=\"{}\" value=\"{}\" scaler=\"0\" displayValue=\"MENU_DISPLAY_NONE\"/>\r\n",
+        if (pcSettings)
+            xml.insert(lineStart, fmt::format("\t\t\t<options action=\"MENUOPT_JUMP_NEXT_MENU\" label=\"{}\" value=\"{}\" scaler=\"0\" displayValue=\"MENU_DISPLAY_NONE\"/>\r\n",
                 GameMenuSettings::kScreenTitle, GameMenuSettings::kScreen));
         g_menuScreens = RpfOverlay::MenuScreens{ game, exit, -1 };
 
-        // Pause > Game > PC settings: host settings (user/game_menu_settings.h) on a screen of
-        // their own, since the Display list does not scroll (room for one more row) and ignores
-        // jump options. The screen is the multiplayer Game tab, which single player never shows,
-        // its rows replaced; it draws like the Game tab. SCR_BASIC, the unused screen, doubles as
-        // the "no menu" screen index and cannot be jumped to. B returns to Game.
-        if (!graphics)
+        // Pause > Game > PC settings: the ImGui settings window (ui/settings_menu.h) opens over a
+        // screen of its own, the multiplayer Game tab, which single player never shows, its rows
+        // replaced by one that jumps back to Game (the window covers it; the host puts the menu
+        // back on Game when the window closes, see user/game_menu_settings.cpp). SCR_BASIC, the unused screen, doubles as the "no menu" screen index
+        // and cannot be jumped to. B returns to Game.
+        if (!pcSettings)
         {
-            LOGN_WARNING("RpfOverlay: the settings screen was not found, no graphics settings in the menu");
+            LOGN_WARNING("RpfOverlay: the settings screen was not found, no PC settings in the menu");
             return true;
         }
         const size_t settingsAt = xml.find(fmt::format("enum=\"{}\"", GameMenuSettings::kScreen)); // (moved by the insert)
         const size_t screenTag = xml.rfind("<menu", settingsAt);
         const size_t rowsAt = xml.find('\n', settingsAt) + 1;
         const size_t screenClose = xml.find("</menu>", settingsAt);
-        uint32_t rowCount = 0, listCount = 0;
-        const auto* rows = GameMenuSettings::Rows(&rowCount);
-        const auto* lists = GameMenuSettings::ValueLists(&listCount);
-
-        // From the end of the file backwards, so the earlier offsets stay valid.
-        std::string rowLines;
-        for (uint32_t i = 0; i < rowCount; i++)
-            rowLines += fmt::format("\t\t\t<options action=\"MENUOPT_ADJUST\" label=\"{}\" value=\"{}\" scaler=\"{}\" displayValue=\"{}\"/>\r\n",
-                rows[i].label, rows[i].pref, rows[i].count, rows[i].valueList);
-        rowLines += "\r\n\t\t\t<options action=\"END_OF_MENU_OPTIONS\" label=\"\" value=\"0\" scaler=\"0\" displayValue=\"0\"/>\r\n\t\t";
-        xml.replace(rowsAt, screenClose - rowsAt, rowLines);
+        xml.replace(rowsAt, screenClose - rowsAt, fmt::format(
+            "\t\t\t<options action=\"MENUOPT_JUMP_NEXT_MENU\" label=\"{}\" value=\"SCR_GAME\" scaler=\"0\" displayValue=\"MENU_DISPLAY_NONE\"/>\r\n"
+            "\r\n\t\t\t<options action=\"END_OF_MENU_OPTIONS\" label=\"\" value=\"0\" scaler=\"0\" displayValue=\"0\"/>\r\n\t\t",
+            GameMenuSettings::kScreenTitle));
         const std::string tag = xml.substr(screenTag, settingsAt - screenTag);
         if (const size_t header = tag.find("HeaderText=\""); header != std::string::npos)
         {
             const size_t value = screenTag + header + 12;
             xml.replace(value, xml.find('"', value) - value, GameMenuSettings::kScreenTitle);
         }
-        std::string listLines;
-        for (uint32_t i = 0; i < listCount; i++)
-        {
-            listLines += fmt::format("\t\t<menu enum=\"{}\">\r\n", lists[i].name);
-            for (uint32_t k = 0; k < lists[i].count; k++)
-                listLines += fmt::format("\t\t\t<options text=\"{}\" action=\"ACTION_NONE\" value=\"0\"/>\r\n", lists[i].keys[k]);
-            listLines += "\t\t</menu>\r\n\r\n";
-        }
-        xml.insert(xml.rfind('\n', xml.find("</sMenuDisplayValue>")) + 1, listLines);
         g_menuScreens->settings = settings;
         return true;
     }
@@ -201,7 +185,7 @@ namespace
         return changed;
     }
 
-    // GXT (version 4, 8-bit text): adds keys (RL_EXIT, the display settings) to the MAIN table. Layout: header, "TABL" +
+    // GXT (version 4, 8-bit text): adds keys (RL_EXIT, RL_GFX) to the MAIN table. Layout: header, "TABL" +
     // size + {name[8], file offset}, then each table: "TKEY" + size + {data offset, hash},
     // "TDAT" + size + strings (non-MAIN tables start with their name). Tables are 4-byte aligned.
     bool PatchText(std::vector<uint8_t>& gxt, const std::vector<std::pair<std::string, std::string>>& keys)

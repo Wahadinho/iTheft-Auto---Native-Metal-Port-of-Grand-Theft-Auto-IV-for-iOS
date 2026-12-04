@@ -113,6 +113,8 @@ set(RELIBERTY_CXX_SOURCES
 
     "ui/game_window.cpp"
     "ui/cheats_menu.cpp"
+    "ui/imgui_menu.cpp"
+    "ui/settings_menu.cpp"
 
     "user/config.cpp"
     "user/game_menu_settings.cpp"
@@ -211,7 +213,7 @@ if (WIN32)
     target_compile_definitions(reliberty PRIVATE AES256=1)
 endif()
 
-# The cheats menu's font (ui/cheats_menu.cpp): Roboto Medium from imgui's fonts, as a byte array.
+# The ImGui menus' font (ui/imgui_menu.cpp): Roboto Medium from imgui's fonts, as a byte array.
 set(RELIBERTY_MENU_FONT "${RELIBERTY_THIRDPARTY_ROOT}/imgui/misc/fonts/Roboto-Medium.ttf")
 set(RELIBERTY_MENU_FONT_HEADER "${CMAKE_CURRENT_BINARY_DIR}/roboto_medium.h")
 if (NOT EXISTS "${RELIBERTY_MENU_FONT_HEADER}" OR "${RELIBERTY_MENU_FONT}" IS_NEWER_THAN "${RELIBERTY_MENU_FONT_HEADER}")
