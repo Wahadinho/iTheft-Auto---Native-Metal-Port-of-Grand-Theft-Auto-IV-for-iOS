@@ -1339,6 +1339,12 @@ functor copied from `obj+576 +72`, the member earlier sessions logged as freed (
   `+324`, heading `+328` (wrapped), velocities `+332` / `+336`; r26 points at the limits, applied as
   `max(min(x, max), min)` with max / min at `+8` / `+12` (pitch) and `+16` / `+20` (heading). Both
   are final at `0x824F92E8`, before the heading is applied to the ped.
+- **Scope zoom** (`CCamFpsWeapon`): the field of view is at `+96` (degrees). The scope opens at
+  r26 `+24` (45); the zoom input multiplies or divides it, clamped to `+28` (5, sniper rifle) or
+  `+32` (7.5, when `sub_826745D8`). The game scales the stick's turn rate by it linearly; the hook
+  scales the mouse / gyro delta by `tan(fov / 2) / tan(45 / 2)`, so the same mouse motion moves the
+  same distance on screen at every zoom (0.105 at 5 degrees). Measured headless with `AUTOLOOK`
+  0.3 rad/s: 0.0050 rad per frame at 45 degrees, 0.00052 at 5 degrees, following the zoom both ways.
 - **Stick speed while gyro aiming**: the aiming cameras' stick turn is slow (it is meant for whole
   aiming with the stick). With gyro aim on, the hooks scale the game's own turn since their last
   update by `[Gyro] GyroStickSpeed` (3): measured 0.544 rad without, 1.6 rad with, same stick replay.
