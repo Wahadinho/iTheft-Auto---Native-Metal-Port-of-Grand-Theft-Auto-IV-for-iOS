@@ -34,7 +34,7 @@ set(RELIBERTY_CXX_SOURCES
     "debugging/debug_options.cpp"
 
     "kernel/imports.cpp"
-    "$<$<PLATFORM_ID:Windows>:kernel/aes_ecb.cpp>"
+    "kernel/aes_ecb.cpp"
     "kernel/thread_profile.cpp"
     "kernel/xdm.cpp"
     "kernel/heap.cpp"
@@ -148,17 +148,15 @@ GenerateVersionSources(
     SHOW_BUILD_TYPE ${SHOW_GIT_INFO_AND_BUILD_TYPE}
 )
 
-add_executable(reliberty ${RELIBERTY_CXX_SOURCES} ${RELIBERTY_THIRDPARTY_SOURCES})
+# The engine is a library; the executable is the engine plus the game's code (reliberty_recomp,
+# recompiled from the player's default.xex). reliberty-builder (issue #75) links the same engine
+# archive, built without game files, against code it generates on the player's machine.
+add_library(reliberty_engine STATIC ${RELIBERTY_CXX_SOURCES} ${RELIBERTY_THIRDPARTY_SOURCES})
 
 if (RELIBERTY_DEBUG_TOOLS)
-    target_compile_definitions(reliberty PRIVATE RELIBERTY_DEBUG_TOOLS=1)
+    target_compile_definitions(reliberty_engine PRIVATE RELIBERTY_DEBUG_TOOLS=1)
 endif()
 
-# RPF archive decryption uses OpenSSL on Linux. The Windows build uses tiny-AES
-# (src/kernel/aes_ecb.cpp), so it has no OpenSSL to build or ship.
-if (NOT WIN32)
-    find_package(OpenSSL REQUIRED)
-endif()
 if (CMAKE_SYSTEM_NAME MATCHES "Linux")
     find_package(PkgConfig REQUIRED)
     find_package(X11 REQUIRED)
@@ -166,30 +164,27 @@ if (CMAKE_SYSTEM_NAME MATCHES "Linux")
     pkg_search_module(GIO REQUIRED gio-2.0)
 endif()
 
-target_link_libraries(reliberty PRIVATE
+target_link_libraries(reliberty_engine PRIVATE
     fmt::fmt
     libzstd_static
     o1heap
     XenonUtils
     SDL3::SDL3-static
     tomlplusplus::tomlplusplus
-    reliberty_recomp
     xxHash::xxhash
     plume
     ffmpeg
     ${X11_LIBRARIES} ${GLIB_LIBRARIES} ${GIO_LIBRARIES}
 )
-if (NOT WIN32)
-    target_link_libraries(reliberty PRIVATE OpenSSL::Crypto)
-endif()
+# RPF archive decryption: tiny-AES (kernel/aes_ecb.cpp).
+target_include_directories(reliberty_engine PRIVATE "${RELIBERTY_TOOLS_ROOT}/XenonRecomp/thirdparty/tiny-AES-c")
+target_compile_definitions(reliberty_engine PRIVATE AES256=1)
 
 if (WIN32)
     # 8 MB host stacks. The recompiled code runs on the host stack; Linux threads already get
     # that, and a Windows exe defaults to 1 MB. std::thread inherits the image's reserve.
-    target_link_options(reliberty PRIVATE "-Wl,--stack,8388608")
-    target_link_libraries(reliberty PRIVATE dwmapi shcore shell32 ole32 uuid winmm synchronization bcrypt ws2_32 crypt32 advapi32)
-    target_include_directories(reliberty PRIVATE "${RELIBERTY_TOOLS_ROOT}/XenonRecomp/thirdparty/tiny-AES-c")
-    target_compile_definitions(reliberty PRIVATE AES256=1)
+    target_link_options(reliberty_engine INTERFACE "-Wl,--stack,8388608")
+    target_link_libraries(reliberty_engine PRIVATE dwmapi shcore shell32 ole32 uuid winmm synchronization bcrypt ws2_32 crypt32 advapi32)
 endif()
 
 # The ImGui menus' font (ui/imgui_menu.cpp): Roboto Medium from imgui's fonts, as a byte array.
@@ -201,7 +196,7 @@ if (NOT EXISTS "${RELIBERTY_MENU_FONT_HEADER}" OR "${RELIBERTY_MENU_FONT}" IS_NE
     file(WRITE "${RELIBERTY_MENU_FONT_HEADER}" "#pragma once\n#include <cstdint>\ninline constexpr uint8_t g_robotoMedium[] = { ${font_bytes} };\n")
 endif()
 
-target_include_directories(reliberty PRIVATE
+target_include_directories(reliberty_engine PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}
     ${CMAKE_CURRENT_BINARY_DIR}        # version.h
     "${CMAKE_CURRENT_BINARY_DIR}/gpu"  # gpu/shader/hlsl/*.spirv.h
@@ -209,10 +204,10 @@ target_include_directories(reliberty PRIVATE
     ${RELIBERTY_THIRDPARTY_INCLUDES}
 )
 if (CMAKE_SYSTEM_NAME MATCHES "Linux")
-    target_include_directories(reliberty PRIVATE ${X11_INCLUDE_DIR} ${GLIB_INCLUDE_DIRS} ${GIO_INCLUDE_DIRS})
+    target_include_directories(reliberty_engine PRIVATE ${X11_INCLUDE_DIR} ${GLIB_INCLUDE_DIRS} ${GIO_INCLUDE_DIRS})
 endif()
 
-target_precompile_headers(reliberty PUBLIC "stdafx.h")
+target_precompile_headers(reliberty_engine PRIVATE "stdafx.h")
 
 # Host shaders (HLSL -> SPIR-V headers in the build directory).
 function(compile_shader FILE_PATH TARGET_NAME)
@@ -225,7 +220,7 @@ function(compile_shader FILE_PATH TARGET_NAME)
         COMMAND ${DIRECTX_DXC_TOOL} -T ${TARGET_NAME} -HV 2021 -all-resources-bound -spirv -fvk-use-dx-layout ${ARGN} -E shaderMain -Fh ${OUTPUT_FILE_PATH} ${HLSL_FILE_PATH} -Vn g_${HLSL_NAME}_spirv
         DEPENDS ${HLSL_FILE_PATH}
     )
-    target_sources(reliberty PRIVATE ${OUTPUT_FILE_PATH})
+    target_sources(reliberty_engine PRIVATE ${OUTPUT_FILE_PATH})
 endfunction()
 
 function(compile_vertex_shader FILE_PATH)
@@ -263,3 +258,36 @@ compile_pixel_shader(resolve_msaa_color_8x)
 compile_pixel_shader(resolve_msaa_depth_2x)
 compile_pixel_shader(resolve_msaa_depth_4x)
 compile_pixel_shader(resolve_msaa_depth_8x)
+
+# The <ppc/...> headers the engine is compiled against: made without the game files
+# (tools/build/engine_ppc_headers.cmake), so the engine can be built once and shipped.
+# reliberty_recomp checks that its generated ppc_config.h is the committed one.
+set(RELIBERTY_ENGINE_PPC_DIR "${CMAKE_CURRENT_BINARY_DIR}/engine-ppc")
+file(GLOB_RECURSE RELIBERTY_ENGINE_SCANNED CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/*.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/*.h")
+add_custom_command(
+    OUTPUT "${RELIBERTY_ENGINE_PPC_DIR}/ppc/ppc_recomp_shared.h"
+    COMMAND ${CMAKE_COMMAND}
+        "-DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}"
+        "-DCONFIG=${CMAKE_SOURCE_DIR}/recomp/config/ppc_config.h"
+        "-DTEMPLATE=${RELIBERTY_TOOLS_ROOT}/XenonRecomp/XenonUtils/ppc_context.h"
+        "-DOUT=${RELIBERTY_ENGINE_PPC_DIR}"
+        -P "${RELIBERTY_TOOLS_ROOT}/build/engine_ppc_headers.cmake"
+    DEPENDS ${RELIBERTY_ENGINE_SCANNED}
+        "${CMAKE_SOURCE_DIR}/recomp/config/ppc_config.h"
+        "${RELIBERTY_TOOLS_ROOT}/XenonRecomp/XenonUtils/ppc_context.h"
+        "${RELIBERTY_TOOLS_ROOT}/build/engine_ppc_headers.cmake"
+    COMMENT "Engine <ppc/...> headers"
+)
+target_sources(reliberty_engine PRIVATE "${RELIBERTY_ENGINE_PPC_DIR}/ppc/ppc_recomp_shared.h")
+target_include_directories(reliberty_engine PRIVATE
+    "${RELIBERTY_ENGINE_PPC_DIR}"
+    "${CMAKE_SOURCE_DIR}/recomp"  # <shader/shader_cache.h>
+    "${RELIBERTY_TOOLS_ROOT}/XenonRecomp/thirdparty/simde"
+)
+
+# Whole archive: the generated code defines every guest function as a weak symbol, and a weak
+# definition does not pull the engine's strong override (a hook) out of a normal archive.
+# With RELIBERTY_ENGINE_BUNDLE the executable is never built: its link command is the template
+# for reliberty-builder's (tools/build/make-bundle.sh).
+add_executable(reliberty reliberty.cpp)
+target_link_libraries(reliberty PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,reliberty_engine>" reliberty_recomp)
