@@ -375,6 +375,8 @@ namespace
             if (!arg.empty())
                 CheatsMenu::ShowTab(arg);
         }
+        else if (what == "settings" && arg.rfind("press ", 0) == 0)
+            SettingsMenu::Press(arg.substr(6)); // a key for the slot being assigned (no keyboard in headless tests)
         else if (what == "settings")
         {
             // The PC settings window alone, without the pause menu (screenshots).

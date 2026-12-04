@@ -1311,6 +1311,9 @@ functor copied from `obj+576 +72`, the member earlier sessions logged as freed (
   Classic). In the pause menu only the frontend actions; the menu's X / Y / tab / trigger actions
   only in the pause menu. Mouse wheel notches are one-update presses. The mouse is captured in
   gameplay outside the pause menu; cameras without a 1:1 hook get it as look-stick deflection.
+- **Phone**: raising `PHONE_TAKE_OUT` (21), alone or with `FRONTEND_UP` (65), does not bring the
+  phone out (measured headless with `AUTOKEY`); the pad's d-pad up does. So the phone keys also
+  hold d-pad up / down in the pad state `XamInputGetState` returns (`GTA4Controls::PadButtons`).
 - **Menu**: mouse sensitivity and invert are rows of Pause > Game > PC settings (on the Controls
   tab they ran into the controller diagram).
 - **Mouse pacing**: mouse motion only arrives when the main thread pumps SDL events. Pumped at most

@@ -199,6 +199,8 @@ namespace
     }
 
     std::atomic<int> g_wheelUp{ 0 }, g_wheelDown{ 0 };
+    std::atomic<uint16_t> g_padButtons{ 0 }; // GTA4Controls::PadButtons
+    constexpr uint32_t kPhoneTakeOut = 21, kPhonePutAway = 22;
 
     // Testing aid: RELIBERTY_AUTOKEY=<start s>,<end s>,<action>[;...] holds an action (the names in
     // gta4_actions.inl, e.g. MoveUp, Sprint, Enter) between those times after gameplay start, as
@@ -261,6 +263,11 @@ float GTA4Controls::MouseRadiansPerCount()
     return 0.002f * std::exp2((steps - 5.0f) / 2.5f);
 }
 
+uint16_t GTA4Controls::PadButtons()
+{
+    return g_padButtons.load(std::memory_order_relaxed);
+}
+
 void GTA4Controls::SetBinding(ConfigDef<std::string, false>* binding, const std::string& value)
 {
     {
@@ -297,6 +304,7 @@ void GTA4_InjectControls(PPCRegister& r31)
             autoKeySeconds = float(double(std::chrono::duration_cast<std::chrono::nanoseconds>(
                 std::chrono::steady_clock::now().time_since_epoch()).count() - start) * 1e-9);
 
+    g_padButtons = 0;
     if (!GameWindow::s_isFocused && !Config::AllowBackgroundInput && autoKeySeconds < 0.0f)
         return;
     // The cheats and settings menus have the keyboard and mouse (their scrolling isn't kept for later either).
@@ -316,6 +324,7 @@ void GTA4_InjectControls(PPCRegister& r31)
     const Bindings& bindings = GetBindings();
     const bool walk = input.Pressed(bindings.walk);
     uint8_t* values = static_cast<uint8_t*>(g_memory.Translate(control + kActionsOffset));
+    uint16_t padButtons = 0;
 
     for (size_t i = 0; i < std::size(kActions); i++)
     {
@@ -328,6 +337,10 @@ void GTA4_InjectControls(PPCRegister& r31)
         if (!input.Pressed(bindings.actions[i]) && !(autoKeySeconds >= 0.0f && AutoKeyHeld(action.name, autoKeySeconds)))
             continue;
 
+        if (action.index == kPhoneTakeOut)
+            padButtons |= XAMINPUT_GAMEPAD_DPAD_UP;
+        else if (action.index == kPhonePutAway)
+            padButtons |= XAMINPUT_GAMEPAD_DPAD_DOWN;
         uint8_t* io = values + action.index * 12;
         switch (action.kind)
         {
@@ -344,6 +357,8 @@ void GTA4_InjectControls(PPCRegister& r31)
         }
         }
     }
+
+    g_padButtons = padButtons;
 
     // Mouse look where no camera takes it 1:1.
     static auto s_previous = std::chrono::steady_clock::now();

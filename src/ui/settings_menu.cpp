@@ -311,13 +311,33 @@ namespace
         { "Menus and phone", "", [](int i) { return i >= 64 && i <= 84; } },
     };
 
-    // "NextTargetLeft" -> "Next target left", "MenuLT" -> "Menu LT", "MeleeAttack1" -> "Attack 1".
+    // Names for the actions the words of their INPUT_* name don't explain (or name by pad button);
+    // what the menu ones do is from the pause menu's prompts (map: Y legend, LT / RT zoom).
+    constexpr std::pair<const char*, const char*> kNames[] = {
+        { "NextCamera", "Change camera" }, { "Enter", "Enter vehicle" }, { "Attack", "Fire" },
+        { "Attack2", "Fire (second)" }, { "NextTargetLeft", "Switch target left" },
+        { "NextTargetRight", "Switch target right" }, { "MoveUp", "Move forward" }, { "MoveDown", "Move back" },
+        { "PrevWeapon", "Previous weapon" }, { "Duck", "Crouch" }, { "PhoneTakeOut", "Take out phone" }, { "PhonePutAway", "Put phone away" },
+        { "SniperZoomInAlt", "Sniper zoom in (second)" }, { "SniperZoomOutAlt", "Sniper zoom out (second)" },
+        { "Cover", "Take cover" },
+        { "VehMoveLeft", "Steer left" }, { "VehMoveRight", "Steer right" }, { "VehMoveUp", "Lean forward" },
+        { "VehMoveDown", "Lean back" }, { "VehGunLeft", "Drive-by aim left" }, { "VehGunRight", "Drive-by aim right" },
+        { "VehGunUp", "Drive-by aim up" }, { "VehGunDown", "Drive-by aim down" }, { "VehAttack", "Fire" },
+        { "VehAttack2", "Fire (second)" }, { "VehBrake", "Brake / reverse" }, { "VehHeadlight", "Headlights" },
+        { "VehExit", "Exit vehicle" }, { "VehHandbrakeAlt", "Handbrake (second)" },
+        { "VehNextRadio", "Next radio station" }, { "VehPrevRadio", "Previous radio station" },
+        { "MeleeAttack2", "Attack 2" }, { "MeleeBlock", "Block / dodge" },
+        { "MenuDown", "Down (menus, phone)" }, { "MenuUp", "Up (menus, phone)" }, { "MenuLeft", "Left (menus, phone)" },
+        { "MenuRight", "Right (menus, phone)" }, { "MenuAccept", "Select / answer" }, { "MenuCancel", "Back / hang up" },
+        { "MenuX", "Extra menu option" }, { "MenuY", "Map legend" }, { "MenuPrevTab", "Previous menu tab" },
+        { "MenuNextTab", "Next menu tab" }, { "MenuLT", "Map zoom out" }, { "MenuRT", "Map zoom in" } };
+
+    // kNames, else the words: "LookBehind" -> "Look behind", "MeleeAttack1" -> "Attack 1".
     std::string DisplayName(const char* name, const char* prefix)
     {
-        if (strcmp(name, "MoveUp") == 0)
-            return "Move forward";
-        if (strcmp(name, "MoveDown") == 0)
-            return "Move back";
+        for (const auto& [action, text] : kNames)
+            if (strcmp(name, action) == 0)
+                return text;
         std::string_view rest = name;
         if (rest.size() > strlen(prefix) && rest.rfind(prefix, 0) == 0)
             rest.remove_prefix(strlen(prefix));
@@ -342,6 +362,16 @@ namespace
             out += (i > 0 ? " " : "") + word;
         }
         return out;
+    }
+
+    // "Look behind (On foot)".
+    std::string ActionText(const Binding& binding)
+    {
+        const int index = binding.index < 0 ? 1 : binding.index; // Walk goes with the on-foot actions
+        for (const Group& group : kGroups)
+            if (group.contains(index))
+                return fmt::format("{} ({})", DisplayName(binding.name, group.prefix), group.name);
+        return binding.name;
     }
 
     std::vector<std::string> Tokens(const std::string& binding)
@@ -423,6 +453,78 @@ namespace
         Changed(def->Name.c_str(), value);
     }
 
+    // When an assigned input is also bound to actions that can be active at the same time, the
+    // game only acts on one of them: the settings menu asks first (DrawKeymap).
+    enum Context { kOnFoot = 1, kInVehicle = 2, kPaused = 4 };
+    int Contexts(int index)
+    {
+        if (index >= 79 && index <= 84)
+            return kPaused;                         // menu X / Y / tabs / triggers: pause menu only
+        if (index >= 64)
+            return kOnFoot | kInVehicle | kPaused;  // menu arrows, accept, cancel: also the phone
+        if (index == 21 || index == 22)
+            return kOnFoot | kInVehicle;            // the phone
+        if (index >= 30 && index <= 58)
+            return kInVehicle;
+        return kOnFoot;                             // Walk (-1), on foot, melee
+    }
+
+    bool SameInput(const std::string& a, const std::string& b) { return SDL_strcasecmp(a.c_str(), b.c_str()) == 0; }
+
+    bool Contains(const std::vector<std::string>& tokens, const std::string& input)
+    {
+        return std::any_of(tokens.begin(), tokens.end(), [&](const std::string& token) { return SameInput(token, input); });
+    }
+
+    const Binding* FindBinding(const ConfigDef<std::string>* def)
+    {
+        for (const Binding& binding : kBindings)
+            if (binding.def == def)
+                return &binding;
+        return nullptr;
+    }
+
+    // Other bindings with `input` that clash with `binding`: the ones that share a key by default
+    // (Fire and Attack 1, Up and Take out phone, ...) are meant to, like on the pad.
+    std::vector<const Binding*> Clashes(const Binding& binding, const std::string& input)
+    {
+        std::vector<const Binding*> clashes;
+        const std::vector<std::string> defaults = Tokens(binding.def->DefaultValue);
+        for (const Binding& other : kBindings)
+        {
+            if (&other == &binding || (Contexts(other.index) & Contexts(binding.index)) == 0 || !Contains(Tokens(other.def->Value), input))
+                continue;
+            const std::vector<std::string> otherDefaults = Tokens(other.def->DefaultValue);
+            if (std::none_of(defaults.begin(), defaults.end(), [&](const std::string& token) { return Contains(otherDefaults, token); }))
+                clashes.push_back(&other);
+        }
+        return clashes;
+    }
+
+    // An assignment waiting for the player's answer (render thread).
+    struct Pending
+    {
+        const Binding* binding = nullptr;
+        int slot = 0;
+        std::string input;
+        std::vector<const Binding*> clashes;
+    };
+    Pending g_pending;
+
+    void Assign(ConfigDef<std::string>* def, int slot, const std::string& input)
+    {
+        std::vector<std::string> tokens = Tokens(def->Value);
+        // The same input already in another slot of this binding moves to this one.
+        std::erase_if(tokens, [&](const std::string& token) { return SameInput(token, input); });
+        if (slot < int(tokens.size()))
+            tokens.insert(tokens.begin() + slot, input);
+        else
+            tokens.push_back(input);
+        if (tokens.size() > size_t(kSlots))
+            tokens.resize(kSlots);
+        SetBinding(def, std::move(tokens));
+    }
+
     // Applies a finished capture, or drops a timed out one.
     void FinishCapture()
     {
@@ -446,19 +548,16 @@ namespace
             Changed(capture.def->Name.c_str(), capture.result);
             return;
         }
-        std::vector<std::string> tokens = Tokens(capture.def->Value);
-        // The same input already in another slot of this binding moves to this one.
-        std::erase_if(tokens, [&](const std::string& token) { return SDL_strcasecmp(token.c_str(), capture.result.c_str()) == 0; });
-        if (capture.slot < int(tokens.size()))
-            tokens.insert(tokens.begin() + capture.slot, capture.result);
-        else
-            tokens.push_back(capture.result);
-        if (tokens.size() > size_t(kSlots))
-            tokens.resize(kSlots);
-        SetBinding(capture.def, std::move(tokens));
+        if (const Binding* binding = FindBinding(capture.def))
+            if (std::vector<const Binding*> clashes = Clashes(*binding, capture.result); !clashes.empty())
+            {
+                g_pending = Pending{ binding, capture.slot, capture.result, std::move(clashes) };
+                return;
+            }
+        Assign(capture.def, capture.slot, capture.result);
     }
 
-    // One slot of a binding: shows the input, A / click assigns, X / right click clears.
+    // One slot of a binding: shows the input, A / click assigns, X / right click / Delete clears.
     void SlotButton(const Binding& binding, int slot, const std::vector<std::string>& tokens)
     {
         bool capturing;
@@ -476,7 +575,8 @@ namespace
         if (ImGui::Button(text, ImVec2(-FLT_MIN, 0.0f)) && !capturing)
             StartCapture(binding.def, std::min(slot, int(tokens.size())), false);
         const bool clear = !empty && !capturing && (ImGui::IsItemClicked(ImGuiMouseButton_Right) ||
-            (ImGui::IsItemFocused() && ImGui::IsKeyPressed(ImGuiKey_GamepadFaceLeft, false)));
+            (ImGui::IsItemFocused() && ImGui::IsKeyPressed(ImGuiKey_GamepadFaceLeft, false)) ||
+            ((ImGui::IsItemFocused() || ImGui::IsItemHovered()) && ImGui::IsKeyPressed(ImGuiKey_Delete, false)));
         if (empty && !capturing)
             ImGui::PopStyleColor();
         if (capturing)
@@ -492,7 +592,7 @@ namespace
 
     void DrawKeymap()
     {
-        ImGui::TextDisabled("A / click: assign   X / right click: clear   B: cancel assigning. Up to four keys or buttons per action.");
+        ImGui::TextDisabled("A / click: assign   X / right click / Delete: clear   B: cancel assigning. Up to four keys or buttons per action.");
         if (ImGui::Button("Reset all to defaults"))
             ImGui::OpenPopup("Reset keys");
         if (ImGui::BeginPopupModal("Reset keys", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings))
@@ -506,8 +606,45 @@ namespace
                 ImGui::CloseCurrentPopup();
             }
             ImGui::SameLine();
-            if (ImGui::Button("Cancel", ImVec2(Em() * 6.0f, 0.0f)) || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false))
+            if (ImGui::Button("Cancel", ImVec2(Em() * 6.0f, 0.0f)) || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) ||
+                ImGui::IsKeyPressed(ImGuiKey_Escape, false))
                 ImGui::CloseCurrentPopup();
+            ImGui::EndPopup();
+        }
+
+        if (g_pending.binding != nullptr && !ImGui::IsPopupOpen("Key in use"))
+            ImGui::OpenPopup("Key in use");
+        if (g_pending.binding != nullptr && ImGui::BeginPopupModal("Key in use", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings))
+        {
+            const Pending pending = g_pending;
+            ImGui::Text("%s is already used by:", TokenText(pending.input));
+            for (const Binding* clash : pending.clashes)
+                ImGui::BulletText("%s", ActionText(*clash).c_str());
+            ImGui::Text("Pressed together, the game may act on only one of them. Remove it there and use it for %s?", ActionText(*pending.binding).c_str());
+            ImGui::Spacing();
+            bool done = false;
+            if (ImGui::Button("Remove it there", ImVec2(Em() * 9.0f, 0.0f)))
+            {
+                for (const Binding* clash : pending.clashes)
+                {
+                    std::vector<std::string> tokens = Tokens(clash->def->Value);
+                    std::erase_if(tokens, [&](const std::string& token) { return SameInput(token, pending.input); });
+                    SetBinding(clash->def, std::move(tokens));
+                }
+                Assign(pending.binding->def, pending.slot, pending.input);
+                done = true;
+            }
+            ImGui::SameLine();
+            if (ImGui::IsWindowAppearing())
+                ImGui::SetKeyboardFocusHere();
+            if (ImGui::Button("Cancel", ImVec2(Em() * 6.0f, 0.0f)) || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) ||
+                ImGui::IsKeyPressed(ImGuiKey_Escape, false))
+                done = true;
+            if (done)
+            {
+                g_pending = Pending{};
+                ImGui::CloseCurrentPopup();
+            }
             ImGui::EndPopup();
         }
 
@@ -660,6 +797,13 @@ void SettingsMenu::ShowTab(std::string_view name)
     }
 }
 
+void SettingsMenu::Press(const std::string& input)
+{
+    std::lock_guard lock(g_captureMutex);
+    if (g_capture.def != nullptr && g_capture.result.empty())
+        g_capture.result = input;
+}
+
 bool SettingsMenu::OnSDLEvent(const SDL_Event* event)
 {
     if (!IsOpen())
@@ -727,7 +871,7 @@ void SettingsMenu::Draw()
     const bool capturing = Capturing();
     if (capturing && ImGuiMenu::PadPressed(XAMINPUT_GAMEPAD_B))
         CancelCapture();
-    else if (!capturing)
+    else if (!capturing && !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId))
     {
         if (ImGuiMenu::PadPressed(XAMINPUT_GAMEPAD_LEFT_SHOULDER))
             g_selectTab = (g_tab + kTabCount - 1) % kTabCount;
@@ -747,7 +891,10 @@ void SettingsMenu::Draw()
     if (visible)
     {
         if (ImGui::IsWindowAppearing())
+        {
             ImGui::SetWindowFocus();
+            g_pending = Pending{}; // left unanswered when the window last closed
+        }
         const int select = g_selectTab.exchange(-1);
         if (ImGui::BeginTabBar("tabs"))
         {
@@ -757,7 +904,10 @@ void SettingsMenu::Draw()
                 if (!ImGui::BeginTabItem(kTabNames[tab], nullptr, tabFlags))
                     continue;
                 if (g_tab != tab)
+                {
                     CancelCapture();
+                    g_pending = Pending{};
+                }
                 g_tab = tab;
                 const float footer = ImGui::GetFrameHeightWithSpacing() + style.ItemSpacing.y;
                 if (ImGui::BeginChild("page", ImVec2(0.0f, -footer), ImGuiChildFlags_NavFlattened))

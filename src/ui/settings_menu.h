@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <string>
 #include <string_view>
 
 union SDL_Event;
@@ -19,6 +20,8 @@ namespace SettingsMenu
     // Window_OnSDLEvent, before imgui sees the event: a key or mouse button being assigned, and
     // Esc / Q / E. True when the event was taken (imgui must not see it either).
     bool OnSDLEvent(const SDL_Event* event);
+    // Assigns this input ("Space", "Mouse1", ...) to the slot waiting for one, as if pressed (tests).
+    void Press(const std::string& input);
 
     // DrawImGui, between NewFrame and Render.
     void Draw();

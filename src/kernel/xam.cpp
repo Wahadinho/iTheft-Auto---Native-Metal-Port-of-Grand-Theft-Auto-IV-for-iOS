@@ -8,6 +8,7 @@
 #include <ui/imgui_menu.h>
 #include <ui/game_window.h>
 #include <kernel/io/rpf_overlay.h>
+#include <patches/gta4_controls.h>
 #include <user/game_menu_settings.h>
 #include <app.h>
 #include <cpu/guest_thread.h>
@@ -672,7 +673,7 @@ uint32_t XamInputGetState(uint32_t userIndex, uint32_t flags, XAMINPUT_STATE* st
     if (hid::IsInputAllowed())
         hid::GetState(userIndex, state);
 
-    // The keyboard and mouse drive the game's actions directly (patches/gta4_controls.cpp), not the pad.
+    // The keyboard and mouse drive the game's actions directly (patches/gta4_controls.cpp), not the pad (but for the phone keys, below).
 
     // Pause menu > Game > "Exit to <platform>" (kernel/io/rpf_overlay.cpp): the option jumps from the
     // Game screen to a screen single player never shows; seeing that switch, exit cleanly.
@@ -987,6 +988,9 @@ uint32_t XamInputGetState(uint32_t userIndex, uint32_t flags, XAMINPUT_STATE* st
     ImGuiMenu::SetPad(state->Gamepad.wButtons, state->Gamepad.sThumbLX, state->Gamepad.sThumbLY);
     if (ImGuiMenu::BlocksInput())
         state->Gamepad = {};
+
+    // The phone keys as of the last game input update, a frame ago (patches/gta4_controls.cpp).
+    state->Gamepad.wButtons |= GTA4Controls::PadButtons();
 
     state->Gamepad.wButtons &= ~hid::g_prohibitedButtons;
 
