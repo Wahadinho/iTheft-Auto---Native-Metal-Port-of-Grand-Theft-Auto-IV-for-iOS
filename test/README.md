@@ -28,10 +28,10 @@ REPLAY=walk-out2 test/desktop/run-headless.sh 22 build/corridor.ppm
 Runs the build in a virtual KWin Wayland session (no window, no sound) in `build/run-x64/`, in
 portable mode with a copy of `profile/`, and takes a screenshot after the given seconds.
 The build runs with `--skip-intro` (no legal screen and logos); `INTRO=1` keeps them.
-`PRESHOT="..."` runs commands first (e.g. `test/desktop/shot.sh` for more screenshots, or writing
+`PRESHOT="..."` runs commands first, in `build/run-x64/` (e.g. `test/desktop/shot.sh` for more screenshots, or writing
 live files to `build/run-x64/live/`).
 Named places for the live file `teleport` are in `locations.txt` (`docs/debugging.md`); e.g.
-`PRESHOT="echo dukes_expressway > build/run-x64/live/teleport; sleep 8"`.
+`PRESHOT="echo dukes_expressway > live/teleport; sleep 8"`.
 `SIZE=1920x1080` sets the screen size (default 1280x720). `shot.sh` saves the game's frame only;
 for the screen as shown, imgui overlays such as the cheats menu included, run with `SCREEN=1`
 and take shots with `test/desktop/screen.sh <out.png>` (e.g. after `echo "open vehicles" >

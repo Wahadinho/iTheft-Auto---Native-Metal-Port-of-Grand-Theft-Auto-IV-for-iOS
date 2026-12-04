@@ -14,7 +14,6 @@
 #include <cpu/ppc_context.h>
 #include <kernel/memory.h>
 #include <os/logger.h>
-#include <user/config.h>
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -139,59 +138,47 @@ HEAP_GETTER(sub_827D92E8, "used")
 HEAP_GETTER(sub_827D9320, "available")
 HEAP_GETTER(sub_827D9358, "largest free")
 
-// [Graphics] StreamingMemory (issue #32). The console's budget leaves the heap thrashing: at the
-// balcony of "Portrait of a Killer" it sits at 243 of 272 MB (221 MB streamed, ~22 MB other
-// users), every turn of the camera frees models that come back over ~50 frames, and streaming
-// reads ~5 MB/s while standing. The heap is grown at creation (sub_8218C088: the 0x11000000 block
-// from sub_827D87F0, the 6-byte-per-node array from sub_827D87D8, the node count passed to
-// sub_827D9108; node indices are 16 bit, so up to 65534 nodes) and the budget raised with it, less
-// than the growth plus the other users so they keep ~13 MB. Physical memory is 512 MB (all of it is
-// GPU addressable, 29-bit addresses); the game uses ~449 MB of it with the console's sizes.
+// The resource heap and streaming budget (issue #32). The console's budget leaves the heap
+// thrashing: at the balcony of "Portrait of a Killer" it sits at 243 of 272 MB (221 MB streamed,
+// ~22 MB other users), every turn of the camera frees models that come back over ~50 frames, and
+// streaming reads ~5 MB/s while standing. The heap is grown at creation (sub_8218C088: the
+// 0x11000000 block from sub_827D87F0, the 6-byte-per-node array from sub_827D87D8, the node count
+// passed to sub_827D9108; node indices are 16 bit, so up to 65534 nodes) and the budget raised with
+// it, 16 MB more than the growth so the heap's other users keep ~13 MB. The limit is not the host's
+// memory but the guest's: physical memory is 512 MB (all of it GPU addressable, 29-bit addresses),
+// the game uses ~449 MB of it with the console's sizes and 501 MB with these. Until issue #63 this
+// was [Graphics] StreamingMemory (console / +40 MB / +52 MB); +52 MB is now always used.
 namespace
 {
     constexpr uint32_t kHeap = 0x82AA18A8;
     constexpr uint32_t kHeapSize = 0x11000000, kHeapBlock = 0x2000;
-    // Per [Graphics] StreamingMemory level: the heap's growth, and the budget's (16 MB more, so the
-    // heap's other users keep ~13 MB). Level 2 leaves ~11 MB of the 512 MB physical memory free.
-    constexpr uint32_t kExtraHeap[] = { 0, 40u << 20, 52u << 20 };
-    constexpr uint32_t kExtraBudget[] = { 0, 56u << 20, 68u << 20 };
-
-    uint32_t Level()
-    {
-        return uint32_t(std::clamp<int32_t>(Config::StreamingMemory, 0, 2));
-    }
-
-    bool GrowHeap()
-    {
-        return Level() != 0;
-    }
+    constexpr uint32_t kExtraHeap = 52u << 20, kExtraBudget = 68u << 20;
 }
-
 
 extern "C" PPC_FUNC(__imp__sub_827D87D8);
 PPC_FUNC(sub_827D87D8)
 {
-    if (uint32_t(ctx.lr) == 0x8218C0FC && ctx.r3.u32 == (kHeapSize / kHeapBlock) * 6 && GrowHeap())
-        ctx.r3.u64 = ((kHeapSize + kExtraHeap[Level()]) / kHeapBlock) * 6;
+    if (uint32_t(ctx.lr) == 0x8218C0FC && ctx.r3.u32 == (kHeapSize / kHeapBlock) * 6)
+        ctx.r3.u64 = ((kHeapSize + kExtraHeap) / kHeapBlock) * 6;
     __imp__sub_827D87D8(ctx, base);
 }
 
 extern "C" PPC_FUNC(__imp__sub_827D87F0);
 PPC_FUNC(sub_827D87F0)
 {
-    if (uint32_t(ctx.lr) == 0x8218C13C && ctx.r3.u32 == kHeapSize && GrowHeap())
-        ctx.r3.u64 = kHeapSize + kExtraHeap[Level()];
+    if (uint32_t(ctx.lr) == 0x8218C13C && ctx.r3.u32 == kHeapSize)
+        ctx.r3.u64 = kHeapSize + kExtraHeap;
     __imp__sub_827D87F0(ctx, base);
 }
 
 extern "C" PPC_FUNC(__imp__sub_827D9108);
 PPC_FUNC(sub_827D9108)
 {
-    if (ctx.r3.u32 == kHeap && ctx.r5.u32 == kHeapBlock && ctx.r6.u32 == kHeapSize / kHeapBlock && GrowHeap())
+    if (ctx.r3.u32 == kHeap && ctx.r5.u32 == kHeapBlock && ctx.r6.u32 == kHeapSize / kHeapBlock)
     {
-        ctx.r6.u64 = (kHeapSize + kExtraHeap[Level()]) / kHeapBlock;
+        ctx.r6.u64 = (kHeapSize + kExtraHeap) / kHeapBlock;
         LOGF_IMPL(Utility, "Heap", "resource heap 0x{:08X}: {} MB (console {} MB), base 0x{:08X}", kHeap,
-            (kHeapSize + kExtraHeap[Level()]) >> 20, kHeapSize >> 20, ctx.r4.u32);
+            (kHeapSize + kExtraHeap) >> 20, kHeapSize >> 20, ctx.r4.u32);
     }
     __imp__sub_827D9108(ctx, base);
 }
@@ -221,7 +208,7 @@ extern "C" PPC_FUNC(__imp__sub_824DF780);
 PPC_FUNC(sub_824DF780)
 {
     const uint32_t engine = ctx.r3.u32, requested = ctx.r4.u32;
-    ctx.r4.u64 = ctx.r4.u32 + kExtraBudget[Level()];
+    ctx.r4.u64 = ctx.r4.u32 + kExtraBudget;
     // RELIBERTY_STREAMING_BUDGET_MB=<n>: physical streaming budget in MB instead (A/B).
     if (const char* v = Debug::Get("STREAMING_BUDGET_MB"); v != nullptr && atoi(v) > 0)
         ctx.r4.u64 = uint32_t(atoi(v)) << 20;

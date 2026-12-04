@@ -87,17 +87,6 @@ CONFIG_DEFINE("Graphics", bool, ShadowFiltering, true, false);
 // AdrenoGmemRendering: let Turnip (Adreno GPUs) render in tiles (GMEM). Off by default: direct
 // (sysmem) rendering is faster for GTA IV's many small draws.
 CONFIG_DEFINE("Graphics", bool, AdrenoGmemRendering, false, true);
-// DrawDistance: multiplier for ground clutter (procobj.ide) and street props (/maps/props/),
-// applied when those IDE files load. 1 or 2 (4 and 8 are rounded to 2: long sessions at 8x
-// fell through the map, issue #21). Buildings are not scaled. Pause > Game > PC settings shows it;
-// a change takes effect on the next start.
-CONFIG_DEFINE("Graphics", int32_t, DrawDistance, 1, true);
-// StreamingMemory: the game's resource heap and streaming budget, so models seen a moment ago are
-// still loaded when the camera turns back (issue #32). 0 = the console's sizes (272 MB heap, 221 MB
-// budget from stream.ini), 1 = heap +40 MB and budget +56 MB, 2 = heap +52 MB and budget +68 MB
-// (physical memory is 512 MB: 449 MB used at 0, 489 at 1, 501 at 2). Pause > Game > PC settings
-// shows it; a change takes effect on the next start.
-CONFIG_DEFINE("Graphics", int32_t, StreamingMemory, 1, true);
 
 // Cheats menu (ui/cheats_menu.cpp, issue #53): off unless CheatsMenu = true; CheatsMenuKey (an SDL
 // key name, "F5" by default) opens and closes it.

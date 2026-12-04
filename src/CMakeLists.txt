@@ -99,7 +99,7 @@ set(RELIBERTY_CXX_SOURCES
     "patches/gta4_input_patches.cpp"
     "patches/audio_patches.cpp"
     "patches/memcpy_patches.cpp"   # native memcpy (the recompiled one has broken control flow)
-    "patches/gta4_draw_distance.cpp" # draw distance of procedural ground objects (issue #7)
+    "patches/gta4_draw_distance.cpp" # IDE models for traces, guards in the entity lists (issues #21, #63)
     "patches/gta4_bounds_store.cpp" # bounds/collision store diagnostics (issue #21)
     "patches/gta4_link_cycle.cpp" # stop a u16 index chain that points back at itself (#17)
     "patches/gta4_camera_look.cpp" # 1:1 camera look: mouse/gyro deltas into the camera (#26)

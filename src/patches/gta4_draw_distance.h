@@ -1,7 +1,11 @@
 #pragma once
 
+#include <cstdint>
+#include <string>
+
 namespace DrawDistance
 {
-    // Command processor thread, once per frame: applies the live file `draw_dist_scale` (dev builds).
-    void PollLive();
+    // "<IDE file>#<position in it> (IDE <distance as parsed>)" of a model info, "?" if it was not
+    // recorded (IDE files are recorded with RELIBERTY_STREAM_TRACE; traces only).
+    std::string ModelSource(uint32_t modelInfo);
 }
