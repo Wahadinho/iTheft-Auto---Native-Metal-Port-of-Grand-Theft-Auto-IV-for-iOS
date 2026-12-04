@@ -59,13 +59,12 @@
             "cacheVariables": {
                 "CMAKE_BUILD_TYPE": "RelWithDebInfo",
                 "CMAKE_TOOLCHAIN_FILE": "$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake",
-                "VCPKG_CHAINLOAD_TOOLCHAIN_FILE": "${sourceDir}/toolchains/windows-clang-cl.cmake",
-                "VCPKG_TARGET_TRIPLET": "x64-windows-static",
+                "VCPKG_CHAINLOAD_TOOLCHAIN_FILE": "${sourceDir}/toolchains/windows-mingw.cmake",
+                "VCPKG_TARGET_TRIPLET": "x64-mingw-static",
                 "VCPKG_TARGET_ARCHITECTURE": "x64",
                 "VCPKG_HOST_TRIPLET": "x64-linux",
                 "RELIBERTY_DEBUG_TOOLS": "ON",
-                "OPENSSL_ROOT_DIR": "/opt/openssl-win",
-                "OPENSSL_USE_STATIC_LIBS": "ON"
+                "VCPKG_APPLOCAL_DEPS": "OFF"
             },
             "environment": { "VCPKG_ROOT": "${sourceDir}/thirdparty/vcpkg" }
         },

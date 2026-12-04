@@ -1,0 +1,14 @@
+# Windows x64 cross build: llvm-mingw (clang, lld, mingw-w64, UCRT, libc++) on top of the cross
+# image, whose amd64 host tools build XenonRecomp/XenosRecomp. The toolchain is redistributable
+# (issue #72: reliberty-builder ships it).
+FROM localhost/reliberty-cross:latest
+
+ARG LLVM_MINGW_VERSION=20261104
+ARG LLVM_MINGW_SHA=919380403de87dca3c581c2053230cd298af5e891286628ba0613b7fed370926
+RUN curl -fL --retry 3 -o /tmp/llvm-mingw.tar.xz \
+        "https://github.com/mstorsjo/llvm-mingw/releases/download/${LLVM_MINGW_VERSION}/llvm-mingw-${LLVM_MINGW_VERSION}-ucrt-ubuntu-22.04-x86_64.tar.xz" \
+    && echo "${LLVM_MINGW_SHA}  /tmp/llvm-mingw.tar.xz" | sha256sum -c - \
+    && mkdir -p /opt/llvm-mingw \
+    && tar -xJf /tmp/llvm-mingw.tar.xz -C /opt/llvm-mingw --strip-components=1 \
+    && rm /tmp/llvm-mingw.tar.xz \
+    && /opt/llvm-mingw/bin/x86_64-w64-mingw32-clang++ --version

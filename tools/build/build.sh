@@ -50,10 +50,14 @@ GAMEFILES="$(find_gamefiles)" || {
 
 CROSS_IMAGE=localhost/reliberty-cross:latest
 X64_IMAGE=localhost/reliberty-x64:latest
+MINGW_IMAGE=localhost/reliberty-mingw:latest
 podman image exists "$CROSS_IMAGE" || podman build -t "$CROSS_IMAGE" -f "$ROOT/tools/build/Containerfile" "$ROOT/tools/build"
 IMAGE="$CROSS_IMAGE"
 case "$PRESET" in
     linux-arm64-*) ;;
+    windows-*)
+        podman image exists "$MINGW_IMAGE" || podman build -t "$MINGW_IMAGE" -f "$ROOT/tools/build/Containerfile.mingw" "$ROOT/tools/build"
+        IMAGE="$MINGW_IMAGE" ;;
     *)
         podman image exists "$X64_IMAGE" || podman build -t "$X64_IMAGE" -f "$ROOT/tools/build/Containerfile.x64" "$ROOT/tools/build"
         IMAGE="$X64_IMAGE" ;;

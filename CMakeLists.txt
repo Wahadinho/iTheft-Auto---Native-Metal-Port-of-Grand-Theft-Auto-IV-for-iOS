@@ -9,14 +9,6 @@ set(RELIBERTY_TOOLS_ROOT ${CMAKE_SOURCE_DIR}/tools)
 set(CMAKE_CXX_STANDARD 20)
 set(BUILD_SHARED_LIBS OFF)
 
-# Enable Hot Reload for MSVC compilers if supported.
-if (POLICY CMP0141)
-  cmake_policy(SET CMP0141 NEW)
-  set(CMAKE_MSVC_DEBUG_INFORMATION_FORMAT "$<IF:$<AND:$<C_COMPILER_ID:MSVC>,$<CXX_COMPILER_ID:MSVC>>,$<$<CONFIG:Debug,RelWithDebInfo>:EditAndContinue>,$<$<CONFIG:Debug,RelWithDebInfo>:ProgramDatabase>>")
-endif()
-
-set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
-
 project("reliberty-all")
 
 if (CMAKE_OSX_ARCHITECTURES)
@@ -30,12 +22,8 @@ string(TOLOWER "${RELIBERTY_ARCHITECTURE}" RELIBERTY_ARCHITECTURE)
 message(STATUS "Detected architecture: ${RELIBERTY_ARCHITECTURE}")
 
 if (RELIBERTY_ARCHITECTURE STREQUAL "x86_64" OR RELIBERTY_ARCHITECTURE STREQUAL "amd64")
-    # Sandy Bridge (AVX). clang-cl takes the flag through its clang driver.
-    if (CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
-        add_compile_options(/clang:-march=sandybridge)
-    else()
-        add_compile_options(-march=sandybridge)
-    endif()
+    # Sandy Bridge (AVX).
+    add_compile_options(-march=sandybridge)
 endif()
 
 if (CMAKE_BUILD_TYPE STREQUAL "Debug")

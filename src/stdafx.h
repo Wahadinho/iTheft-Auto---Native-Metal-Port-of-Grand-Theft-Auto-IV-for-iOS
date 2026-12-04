@@ -7,7 +7,7 @@
 #define _WIN32_WINNT 0x0A00
 #endif
 #include <windows.h>
-#include <ShlObj_core.h>
+#include <shlobj.h>
 // Ancient Win32 macros that collide with ordinary names in this tree.
 #undef far
 #undef near
