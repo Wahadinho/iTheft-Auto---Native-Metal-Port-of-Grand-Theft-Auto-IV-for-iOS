@@ -155,9 +155,13 @@ CMAKE_EXTRA=()
 if [ -n "$TARGET_ARCH_FLAGS" ]; then
     CMAKE_EXTRA+=(-DCMAKE_C_FLAGS="$TARGET_ARCH_FLAGS" -DCMAKE_CXX_FLAGS="$TARGET_ARCH_FLAGS")
 fi
-if [ "$OS" = windows ] && [ ! -x /opt/llvm-mingw/bin/x86_64-w64-mingw32-clang++ ]; then
-    echo "ERROR: llvm-mingw is not in this image (/opt/llvm-mingw). Rebuild localhost/reliberty-mingw." >&2
-    exit 1
+if [ "$OS" = windows ]; then
+    if [ ! -x /opt/llvm-mingw/bin/x86_64-w64-mingw32-clang++ ]; then
+        echo "ERROR: llvm-mingw is not in this image (/opt/llvm-mingw). Rebuild localhost/reliberty-mingw." >&2
+        exit 1
+    fi
+    # vcpkg's DLL copy after the link runs powershell.exe; the exe is static anyway.
+    CMAKE_EXTRA+=(-DVCPKG_APPLOCAL_DEPS=OFF)
 fi
 
 cmake -S "$SRC" -B "$TARGET_BUILD" -G Ninja \

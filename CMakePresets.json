@@ -63,7 +63,8 @@
                 "VCPKG_TARGET_TRIPLET": "x64-mingw-static",
                 "VCPKG_TARGET_ARCHITECTURE": "x64",
                 "VCPKG_HOST_TRIPLET": "x64-linux",
-                "RELIBERTY_DEBUG_TOOLS": "ON"
+                "RELIBERTY_DEBUG_TOOLS": "ON",
+                "VCPKG_APPLOCAL_DEPS": "OFF"
             },
             "environment": { "VCPKG_ROOT": "${sourceDir}/thirdparty/vcpkg" }
         },
