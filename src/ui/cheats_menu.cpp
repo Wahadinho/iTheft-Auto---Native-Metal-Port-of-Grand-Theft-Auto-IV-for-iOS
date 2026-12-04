@@ -1,6 +1,7 @@
 // Cheats menu (issue #53). Drawn with imgui over the game, independent of the game's HUD, and
 // sized from the viewport height so it reads the same at every resolution: the text is about
-// 2.8% of the height, from Roboto baked at two sizes (the nearer one, scaled). While open the
+// 2.2% of the height times CheatsMenuScale (at least 16 px), from Roboto baked at two sizes (the
+// nearer one, scaled). Colours follow the game's HUD: black, light grey, gold. While open the
 // game sees no input (CheatsMenu::BlocksInput: kernel/xam.cpp clears the pad,
 // patches/gta4_controls.cpp releases the keyboard and mouse actions, hid::UpdateMouseCapture
 // frees the mouse); the menu takes the pad through the game's own mapping (SetPad), so it
@@ -32,6 +33,18 @@ namespace
 
     constexpr float kFontSizes[] = { 24.0f, 48.0f };
     ImFont* g_fonts[std::size(kFontSizes)] = {};
+
+    // The game's HUD: black boxes, white / light grey text, the Rockstar gold for highlights.
+    constexpr ImVec4 kBlack(0.0f, 0.0f, 0.0f, 1.0f);
+    constexpr ImVec4 kText(0.90f, 0.90f, 0.90f, 1.0f);
+    constexpr ImVec4 kTextDim(0.55f, 0.55f, 0.55f, 1.0f);
+    constexpr ImVec4 kFrame(0.12f, 0.12f, 0.12f, 1.0f);
+    constexpr ImVec4 kLine(1.0f, 1.0f, 1.0f, 0.15f);
+
+    constexpr ImVec4 Gold(float alpha = 1.0f)
+    {
+        return ImVec4(0.96f, 0.69f, 0.0f, alpha);
+    }
 
     int64_t NowNs()
     {
@@ -94,7 +107,9 @@ namespace
     void Heading(const char* text)
     {
         ImGui::Spacing();
+        ImGui::PushStyleColor(ImGuiCol_Text, Gold());
         ImGui::SeparatorText(text);
+        ImGui::PopStyleColor();
     }
 
     void ToggleBox(const char* label, Cheats::Toggle toggle, const char* note = nullptr)
@@ -407,8 +422,8 @@ void CheatsMenu::Draw()
     }
 
     const float height = float(Video::s_viewportHeight), width = float(Video::s_viewportWidth);
-    const float textSize = std::max(14.0f, height * 0.028f);
-    const size_t fontIndex = textSize > 34.0f ? 1 : 0;
+    const float textSize = std::max(16.0f, height * 0.022f) * std::clamp(float(Config::CheatsMenuScale), 0.5f, 2.0f);
+    const size_t fontIndex = textSize > 32.0f ? 1 : 0;
     ImFont* font = g_fonts[fontIndex];
     if (font == nullptr)
         return;
@@ -420,23 +435,59 @@ void CheatsMenu::Draw()
     ImGuiStyle& style = ImGui::GetStyle();
     style = ImGuiStyle();
     ImGui::StyleColorsDark(&style);
-    style.WindowRounding = 6.0f;
-    style.FrameRounding = 4.0f;
-    style.GrabRounding = 4.0f;
+    style.WindowRounding = 0.0f;
+    style.FrameRounding = 0.0f;
+    style.GrabRounding = 0.0f;
+    style.TabRounding = 0.0f;
+    style.ScrollbarRounding = 0.0f;
+    style.PopupRounding = 0.0f;
     style.WindowPadding = ImVec2(12.0f, 10.0f);
     style.FramePadding = ImVec2(8.0f, 5.0f);
     style.ItemSpacing = ImVec2(8.0f, 6.0f);
     style.WindowTitleAlign = ImVec2(0.5f, 0.5f);
-    style.Colors[ImGuiCol_WindowBg].w = 0.92f;
     style.ScaleAllSizes(unit);
 
-    const ImVec2 size(std::min(width * 0.94f, std::max(height * 1.05f, textSize * 34.0f)), std::min(height * 0.9f, std::max(height * 0.75f, textSize * 20.0f)));
+    ImVec4* colors = style.Colors;
+    colors[ImGuiCol_Text] = kText;
+    colors[ImGuiCol_TextDisabled] = kTextDim;
+    colors[ImGuiCol_WindowBg] = ImVec4(0.0f, 0.0f, 0.0f, 0.85f);
+    colors[ImGuiCol_ChildBg] = ImVec4(0.0f, 0.0f, 0.0f, 0.0f);
+    colors[ImGuiCol_PopupBg] = ImVec4(0.0f, 0.0f, 0.0f, 0.95f);
+    colors[ImGuiCol_Border] = Gold(0.6f);
+    colors[ImGuiCol_Separator] = kLine;
+    colors[ImGuiCol_TitleBg] = kBlack;
+    colors[ImGuiCol_TitleBgActive] = kBlack;
+    colors[ImGuiCol_TitleBgCollapsed] = kBlack;
+    for (ImGuiCol col : { ImGuiCol_FrameBg, ImGuiCol_Button, ImGuiCol_Header, ImGuiCol_Tab, ImGuiCol_TabDimmed })
+        colors[col] = kFrame;
+    for (ImGuiCol col : { ImGuiCol_FrameBgHovered, ImGuiCol_ButtonHovered, ImGuiCol_HeaderHovered, ImGuiCol_TabHovered })
+        colors[col] = Gold(0.35f);
+    for (ImGuiCol col : { ImGuiCol_FrameBgActive, ImGuiCol_ButtonActive, ImGuiCol_HeaderActive })
+        colors[col] = Gold(0.6f);
+    colors[ImGuiCol_TabSelected] = Gold(0.3f);
+    colors[ImGuiCol_TabDimmedSelected] = Gold(0.3f);
+    colors[ImGuiCol_TabSelectedOverline] = Gold();
+    colors[ImGuiCol_TabDimmedSelectedOverline] = Gold();
+    colors[ImGuiCol_CheckMark] = Gold();
+    colors[ImGuiCol_SliderGrab] = Gold(0.8f);
+    colors[ImGuiCol_SliderGrabActive] = Gold();
+    colors[ImGuiCol_ScrollbarBg] = ImVec4(0.0f, 0.0f, 0.0f, 0.0f);
+    colors[ImGuiCol_ScrollbarGrab] = kFrame;
+    colors[ImGuiCol_ScrollbarGrabHovered] = Gold(0.5f);
+    colors[ImGuiCol_ScrollbarGrabActive] = Gold();
+    colors[ImGuiCol_TextSelectedBg] = Gold(0.35f);
+    colors[ImGuiCol_NavHighlight] = Gold();
+
+    const ImVec2 size(std::min(width * 0.94f, std::max(height * 1.32f, textSize * 52.0f)), std::min(height * 0.9f, std::max(height * 0.825f, textSize * 27.5f)));
     ImGui::SetNextWindowSize(size, ImGuiCond_Always);
     ImGui::SetNextWindowPos(ImVec2(width * 0.5f, height * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
     ImGui::PushFont(font);
     const ImGuiWindowFlags flags = ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings;
     bool open = true;
-    if (ImGui::Begin("Cheats", &open, flags))
+    ImGui::PushStyleColor(ImGuiCol_Text, Gold()); // the title
+    const bool visible = ImGui::Begin("Cheats", &open, flags);
+    ImGui::PopStyleColor();
+    if (visible)
     {
         ImGui::SetWindowFontScale(scale);
         if (ImGui::IsWindowAppearing())
