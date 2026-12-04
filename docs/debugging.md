@@ -153,7 +153,7 @@ too.
 | `spawn_ped` (`<model> [ped type]` lines) | a ped 2 m in front, facing the player (`M_Y_COP`, `F_Y_NURSE`, `M_M_FATCOP_01`; type 4, civilian male, by default), 1.5 m apart when queued together; as `spawn_car`, kept as `$ped` |
 | `setup` (lines) | run the lines as a `SETUP` file does, at once, without holding gameplay start |
 | `position` (touch) | write `position.txt`: `<x> <y> <z> <heading>` of the player (or the car), ready for `teleport` or a `test/locations.txt` line, and the time and weather as a comment (on foot also the follow camera's heading and pitch, as a bookmark keeps them) |
-| `cheat` (lines) | the cheats menu's actions, as the menu does them (dev builds; the menu itself needs no config here): `open [teleport\|misc\|weapons\|vehicles]`, `close`, `god on\|off`, `ammo max`, `ammo infinite on\|off`, `weapon <name or id>` (`weapon Assault rifle`, `weapon 14`), `car <model> [drive]`, `indestructible on\|off`, `wanted <0-6>`, `wanted lock on\|off`, `wanted never on\|off`, `time <hh> <mm> [freeze]` / `time release`, `weather <name>` / `weather release`, `bookmark save [view]`, `bookmark load <name>`, `bookmark delete <name>`, `camera <heading> <pitch>` (the follow camera's angles in radians). Results go to the log (`[Cheats]`). The menu shows in `test/desktop/screen.sh` shots, not in `shot.sh` ones (those are the game's frame) |
+| `cheat` (lines) | the cheats menu's actions, as the menu does them (dev builds; the menu itself needs no config here): `open [teleport\|misc\|weapons\|vehicles]`, `close`, `god on\|off`, `ammo max`, `ammo infinite on\|off`, `weapon <name or id>` (`weapon Assault rifle`, `weapon 14`), `car <model> [drive]`, `indestructible on\|off`, `wanted <0-6>`, `wanted lock on\|off`, `wanted never on\|off`, `time <hh> <mm> [freeze]` / `time release`, `weather <name>` / `weather release`, `bookmark save [view]`, `bookmark load <name>`, `bookmark delete <name>`, `camera <heading> <pitch>` (the follow camera's angles in radians), `settings [graphics\|keymap\|mouse\|cheats]` / `settings close` (the PC settings window alone, without the pause menu). Results go to the log (`[Cheats]`). The menu shows in `test/desktop/screen.sh` shots, not in `shot.sh` ones (those are the game's frame) |
 | `dump_mem` (`<gpu address hex> <size hex>` lines) | write guest memory to `mem_<address>.bin` |
 | `ps_const` (`<ps name substring> c<reg>.<xyzw>=<value>` lines) | override pixel shader constants of matching draws (A/B tests) |
 
@@ -164,9 +164,10 @@ presses (which change the game's camera).
 and the scaling to the window don't show in it.
 
 The pause menu can be driven by an input replay too (`test/replays/menu-graphics.txt` opens Pause >
-Game > PC settings and changes every row). Dev builds log `menu screen <a> -> <b>` on each screen
-change (Map 3, Display 8, Game 0, Graphics 1, outside the menu 9) and warn when the game itself
-writes one of the setting slots the Graphics rows borrow. Every screenshot stalls the game for a
+Game > PC settings, the ImGui settings window, switches to Keymap with RB, clears the third row's
+first key with X and leaves with B; it needs the save in `test/profile`). Dev builds log `menu screen
+<a> -> <b>` on each screen change (Map 3, Display 8, Game 0, PC settings 1, outside the menu 9) and
+`PC settings opened` / `closed`. Every screenshot stalls the game for a
 moment, so short replay presses can be missed while screenshots are taken.
 
 ## Frame dumps

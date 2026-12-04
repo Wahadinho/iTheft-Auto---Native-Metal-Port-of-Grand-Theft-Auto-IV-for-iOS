@@ -9,7 +9,7 @@
 // are served from memory. Used for common.rpf:
 //   data/frontend_menus.xml  an "Exit to <platform>" option in the Game menu
 //                            and Pause > Game > PC settings (user/game_menu_settings.h)
-//   text/*.gxt               their labels (RL_EXIT, RL_*)
+//   text/*.gxt               their labels (RL_EXIT, RL_GFX)
 
 #include <algorithm>
 #include <cstdint>

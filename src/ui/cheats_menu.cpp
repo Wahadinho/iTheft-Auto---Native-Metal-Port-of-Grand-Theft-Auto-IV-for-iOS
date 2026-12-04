@@ -1,22 +1,15 @@
-// Cheats menu (issue #53). Drawn with imgui over the game, independent of the game's HUD, and
-// sized from the viewport height so it reads the same at every resolution: the text is about
-// 2.2% of the height times CheatsMenuScale (at least 16 px), from Roboto baked at two sizes (the
-// nearer one, scaled). Colours follow the game's HUD: black, light grey, gold. While open the
-// game sees no input (CheatsMenu::BlocksInput: kernel/xam.cpp clears the pad,
-// patches/gta4_controls.cpp releases the keyboard and mouse actions, hid::UpdateMouseCapture
-// frees the mouse); the menu takes the pad through the game's own mapping (SetPad), so it
-// works as the pad does in the game. Keyboard: arrows, Enter, Esc; pad: D-pad or left stick,
-// A, B, LB/RB for the tabs, Back to close; mouse: click.
+// Cheats menu (issue #53). Drawn with imgui over the game, in the style of the other ImGui menus
+// (ui/imgui_menu.h: the game's HUD colours, sized from the viewport height, input taken from the
+// game while open). Keyboard: arrows, Enter, Esc; pad: D-pad or left stick, A, B, LB/RB for the
+// tabs, Back to close; mouse: click.
 
 #include "cheats_menu.h"
-#include "game_window.h"
+#include "imgui_menu.h"
 #include <gpu/video.h>
-#include <hid/hid.h>
 #include <patches/gta4_cheats.h>
 #include <patches/gta4_script_commands.h>
 #include <user/config.h>
 #include <os/logger.h>
-#include <roboto_medium.h>
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -26,30 +19,6 @@
 namespace
 {
     std::atomic<bool> g_open{ false };
-    std::atomic<int64_t> g_closedNs{ 0 };
-
-    std::atomic<uint16_t> g_padButtons{ 0 };
-    std::atomic<int16_t> g_padLeftX{ 0 }, g_padLeftY{ 0 };
-
-    constexpr float kFontSizes[] = { 24.0f, 48.0f };
-    ImFont* g_fonts[std::size(kFontSizes)] = {};
-
-    // The game's HUD: black boxes, white / light grey text, the Rockstar gold for highlights.
-    constexpr ImVec4 kBlack(0.0f, 0.0f, 0.0f, 1.0f);
-    constexpr ImVec4 kText(0.90f, 0.90f, 0.90f, 1.0f);
-    constexpr ImVec4 kTextDim(0.55f, 0.55f, 0.55f, 1.0f);
-    constexpr ImVec4 kFrame(0.12f, 0.12f, 0.12f, 1.0f);
-    constexpr ImVec4 kLine(1.0f, 1.0f, 1.0f, 0.15f);
-
-    constexpr ImVec4 Gold(float alpha = 1.0f)
-    {
-        return ImVec4(0.96f, 0.69f, 0.0f, alpha);
-    }
-
-    int64_t NowNs()
-    {
-        return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
-    }
 
     // Tabs
     enum Tab { kTeleport, kMisc, kWeapons, kVehicles, kTabCount };
@@ -61,8 +30,7 @@ namespace
     bool g_includeView = true;
     std::vector<Cheats::Bookmark> g_bookmarks;
     std::chrono::steady_clock::time_point g_bookmarksRead;
-    std::string g_confirmDelete; // the bookmark whose Delete was pressed once
-    std::chrono::steady_clock::time_point g_confirmUntil;
+    std::string g_confirmDelete; // the bookmark the delete confirmation is for
 
     // Misc tab
     int g_hour = 12, g_minute = 0;
@@ -104,13 +72,7 @@ namespace
         return pressed;
     }
 
-    void Heading(const char* text)
-    {
-        ImGui::Spacing();
-        ImGui::PushStyleColor(ImGuiCol_Text, Gold());
-        ImGui::SeparatorText(text);
-        ImGui::PopStyleColor();
-    }
+    using ImGuiMenu::Heading;
 
     void ToggleBox(const char* label, Cheats::Toggle toggle, const char* note = nullptr)
     {
@@ -146,40 +108,54 @@ namespace
         Heading("Bookmarks");
         if (g_bookmarks.empty())
             ImGui::TextDisabled("None yet.");
-        const ImGuiStyle& style = ImGui::GetStyle();
-        const float buttons = ImGui::CalcTextSize("Go").x + ImGui::CalcTextSize("Delete?").x + style.FramePadding.x * 4 + style.ItemSpacing.x;
-        if (std::chrono::steady_clock::now() > g_confirmUntil)
-            g_confirmDelete.clear();
+        // The buttons first, so a long name never pushes them out of view.
         for (const Cheats::Bookmark& bookmark : g_bookmarks)
         {
             ImGui::PushID(bookmark.name.c_str());
+            if (ImGui::Button("Go"))
+                Cheats::GoToBookmark(bookmark.name);
+            ImGui::SameLine();
+            if (ImGui::Button("Delete"))
+            {
+                g_confirmDelete = bookmark.name;
+                ImGui::OpenPopup("Delete bookmark");
+            }
+            ImGui::SameLine();
             ImGui::AlignTextToFramePadding();
             ImGui::TextUnformatted(bookmark.name.c_str());
             ImGui::SameLine();
             ImGui::TextDisabled("%.0f, %.0f, %.0f%s", bookmark.x, bookmark.y, bookmark.z, bookmark.view ? ", view" : "");
-            ImGui::SameLine(std::max(ImGui::GetCursorPosX(), ImGui::GetContentRegionMax().x - buttons));
-            if (ImGui::Button("Go"))
-                Cheats::GoToBookmark(bookmark.name);
-            ImGui::SameLine();
-            const bool confirm = g_confirmDelete == bookmark.name;
-            if (confirm)
-                ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.6f, 0.15f, 0.15f, 1.0f));
-            if (ImGui::Button(confirm ? "Delete?" : "Delete"))
+            ImGui::PopID();
+        }
+        // After the list, under the ID of the Delete button that opened it; "No" has the focus.
+        for (const Cheats::Bookmark& bookmark : g_bookmarks)
+        {
+            if (bookmark.name != g_confirmDelete)
+                continue;
+            ImGui::PushID(bookmark.name.c_str());
+            if (ImGui::BeginPopupModal("Delete bookmark", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings))
             {
-                if (confirm)
+                ImGui::Text("Delete \"%s\"?", bookmark.name.c_str());
+                const float width = ImGui::GetFontSize() * 6.0f;
+                ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.6f, 0.15f, 0.15f, 1.0f));
+                const bool yes = ImGui::Button("Yes, delete", ImVec2(width, 0.0f));
+                ImGui::PopStyleColor();
+                ImGui::SameLine();
+                if (ImGui::IsWindowAppearing())
+                    ImGui::SetKeyboardFocusHere();
+                const bool no = ImGui::Button("No", ImVec2(width, 0.0f)) || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false);
+                if (yes)
                 {
                     Cheats::DeleteBookmark(bookmark.name);
-                    g_confirmDelete.clear();
                     g_bookmarksRead = {};
                 }
-                else
+                if (yes || no)
                 {
-                    g_confirmDelete = bookmark.name;
-                    g_confirmUntil = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+                    g_confirmDelete.clear();
+                    ImGui::CloseCurrentPopup();
                 }
+                ImGui::EndPopup();
             }
-            if (confirm)
-                ImGui::PopStyleColor();
             ImGui::PopID();
         }
     }
@@ -282,14 +258,6 @@ namespace
         }
     }
 
-    // The pad as ImGui gamepad keys, with edges for the menu's own buttons.
-    uint16_t g_previousButtons = 0;
-    bool g_backPressed = false; // B: closes unless imgui uses it (an active item, a popup)
-
-    bool PadPressed(uint16_t buttons, uint16_t button)
-    {
-        return (buttons & button) != 0 && (g_previousButtons & button) == 0;
-    }
 }
 
 bool CheatsMenu::IsOpen()
@@ -304,7 +272,7 @@ void CheatsMenu::SetOpen(bool open)
     if (g_open.exchange(open) == open)
         return;
     if (!open)
-        g_closedNs = NowNs();
+        ImGuiMenu::NoteClosed();
     else
         g_bookmarksRead = {};
     LOGF_IMPL(Utility, "Cheats", "menu {}", open ? "opened" : "closed");
@@ -319,11 +287,6 @@ void CheatsMenu::ShowTab(std::string_view name)
             [](char a, char b) { return tolower(static_cast<unsigned char>(a)) == tolower(static_cast<unsigned char>(b)); }))
             g_selectTab = tab;
     }
-}
-
-bool CheatsMenu::BlocksInput()
-{
-    return IsOpen() || NowNs() - g_closedNs.load(std::memory_order_relaxed) < 400'000'000;
 }
 
 bool CheatsMenu::OnKeyDown(int32_t key, bool repeat)
@@ -347,149 +310,29 @@ bool CheatsMenu::OnKeyDown(int32_t key, bool repeat)
     return false;
 }
 
-void CheatsMenu::SetPad(uint16_t buttons, int16_t leftX, int16_t leftY)
-{
-    g_padButtons = buttons;
-    g_padLeftX = leftX;
-    g_padLeftY = leftY;
-}
-
-void CheatsMenu::AddFonts(ImFontAtlas* atlas)
-{
-    for (size_t i = 0; i < std::size(kFontSizes); i++)
-    {
-        ImFontConfig config;
-        config.FontDataOwnedByAtlas = false;
-        config.OversampleH = 2;
-        snprintf(config.Name, sizeof(config.Name), "Roboto Medium %gpx", kFontSizes[i]);
-        g_fonts[i] = atlas->AddFontFromMemoryTTF(const_cast<uint8_t*>(g_robotoMedium), int(sizeof(g_robotoMedium)), kFontSizes[i], &config);
-    }
-}
-
-void CheatsMenu::BeginFrame()
-{
-    ImGuiIO& io = ImGui::GetIO();
-    const bool open = IsOpen();
-    io.ConfigFlags &= ~(ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad);
-    if (!open)
-    {
-        g_previousButtons = 0;
-        return;
-    }
-    // The pad from XamInputGetState, not from the imgui backend (that one reads SDL itself only
-    // with NavEnableGamepad set during its NewFrame, which it isn't).
-    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad;
-    io.BackendFlags |= ImGuiBackendFlags_HasGamepad;
-    const uint16_t buttons = g_padButtons.load();
-    const std::pair<ImGuiKey, uint16_t> keys[] = {
-        { ImGuiKey_GamepadDpadUp, XAMINPUT_GAMEPAD_DPAD_UP }, { ImGuiKey_GamepadDpadDown, XAMINPUT_GAMEPAD_DPAD_DOWN },
-        { ImGuiKey_GamepadDpadLeft, XAMINPUT_GAMEPAD_DPAD_LEFT }, { ImGuiKey_GamepadDpadRight, XAMINPUT_GAMEPAD_DPAD_RIGHT },
-        { ImGuiKey_GamepadFaceDown, XAMINPUT_GAMEPAD_A }, { ImGuiKey_GamepadFaceRight, XAMINPUT_GAMEPAD_B },
-        { ImGuiKey_GamepadFaceLeft, XAMINPUT_GAMEPAD_X }, { ImGuiKey_GamepadFaceUp, XAMINPUT_GAMEPAD_Y } };
-    for (const auto& [key, button] : keys)
-        io.AddKeyEvent(key, (buttons & button) != 0);
-    const auto stick = [&](ImGuiKey key, float value)
-    {
-        const float v = std::clamp((value - 0.25f) / 0.75f, 0.0f, 1.0f);
-        io.AddKeyAnalogEvent(key, v > 0.0f, v);
-    };
-    const float x = float(g_padLeftX.load()) / 32767.0f, y = float(g_padLeftY.load()) / 32767.0f;
-    stick(ImGuiKey_GamepadLStickLeft, -x);
-    stick(ImGuiKey_GamepadLStickRight, x);
-    stick(ImGuiKey_GamepadLStickUp, y);
-    stick(ImGuiKey_GamepadLStickDown, -y);
-
-    if (PadPressed(buttons, XAMINPUT_GAMEPAD_LEFT_SHOULDER))
-        g_selectTab = (g_tab + kTabCount - 1) % kTabCount;
-    if (PadPressed(buttons, XAMINPUT_GAMEPAD_RIGHT_SHOULDER))
-        g_selectTab = (g_tab + 1) % kTabCount;
-    if (PadPressed(buttons, XAMINPUT_GAMEPAD_BACK))
-        SetOpen(false);
-    g_backPressed = PadPressed(buttons, XAMINPUT_GAMEPAD_B) && !ImGui::IsAnyItemActive() && !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId);
-    g_previousButtons = buttons;
-
-    // The mouse is free while open; in fullscreen the system cursor stays hidden unless shown.
-    io.MouseDrawCursor = GameWindow::IsFullscreen() && !GameWindow::s_isFullscreenCursorVisible && !hid::IsInputDeviceController();
-}
-
 void CheatsMenu::Draw()
 {
-    ImGuiIO& io = ImGui::GetIO();
-    if (!IsOpen())
-    {
-        io.MouseDrawCursor = false;
+    if (!IsOpen() || !ImGuiMenu::PushStyle(false))
         return;
-    }
+    if (ImGuiMenu::PadPressed(XAMINPUT_GAMEPAD_LEFT_SHOULDER))
+        g_selectTab = (g_tab + kTabCount - 1) % kTabCount;
+    if (ImGuiMenu::PadPressed(XAMINPUT_GAMEPAD_RIGHT_SHOULDER))
+        g_selectTab = (g_tab + 1) % kTabCount;
+    const bool close = ImGuiMenu::BackPressed() || ImGuiMenu::PadPressed(XAMINPUT_GAMEPAD_BACK);
 
+    const ImGuiStyle& style = ImGui::GetStyle();
     const float height = float(Video::s_viewportHeight), width = float(Video::s_viewportWidth);
-    const float textSize = std::max(16.0f, height * 0.022f) * std::clamp(float(Config::CheatsMenuScale), 0.5f, 2.0f);
-    const size_t fontIndex = textSize > 32.0f ? 1 : 0;
-    ImFont* font = g_fonts[fontIndex];
-    if (font == nullptr)
-        return;
-    const float scale = textSize / kFontSizes[fontIndex];
-    const float unit = textSize / 13.0f; // imgui's sizes are made for its 13 px font
-
-    // The menu's own style, scaled; the debug overlays keep imgui's default.
-    const ImGuiStyle saved = ImGui::GetStyle();
-    ImGuiStyle& style = ImGui::GetStyle();
-    style = ImGuiStyle();
-    ImGui::StyleColorsDark(&style);
-    style.WindowRounding = 0.0f;
-    style.FrameRounding = 0.0f;
-    style.GrabRounding = 0.0f;
-    style.TabRounding = 0.0f;
-    style.ScrollbarRounding = 0.0f;
-    style.PopupRounding = 0.0f;
-    style.WindowPadding = ImVec2(12.0f, 10.0f);
-    style.FramePadding = ImVec2(8.0f, 5.0f);
-    style.ItemSpacing = ImVec2(8.0f, 6.0f);
-    style.WindowTitleAlign = ImVec2(0.5f, 0.5f);
-    style.ScaleAllSizes(unit);
-
-    ImVec4* colors = style.Colors;
-    colors[ImGuiCol_Text] = kText;
-    colors[ImGuiCol_TextDisabled] = kTextDim;
-    colors[ImGuiCol_WindowBg] = ImVec4(0.0f, 0.0f, 0.0f, 0.85f);
-    colors[ImGuiCol_ChildBg] = ImVec4(0.0f, 0.0f, 0.0f, 0.0f);
-    colors[ImGuiCol_PopupBg] = ImVec4(0.0f, 0.0f, 0.0f, 0.95f);
-    colors[ImGuiCol_Border] = Gold(0.6f);
-    colors[ImGuiCol_Separator] = kLine;
-    colors[ImGuiCol_TitleBg] = kBlack;
-    colors[ImGuiCol_TitleBgActive] = kBlack;
-    colors[ImGuiCol_TitleBgCollapsed] = kBlack;
-    for (ImGuiCol col : { ImGuiCol_FrameBg, ImGuiCol_Button, ImGuiCol_Header, ImGuiCol_Tab, ImGuiCol_TabDimmed })
-        colors[col] = kFrame;
-    for (ImGuiCol col : { ImGuiCol_FrameBgHovered, ImGuiCol_ButtonHovered, ImGuiCol_HeaderHovered, ImGuiCol_TabHovered })
-        colors[col] = Gold(0.35f);
-    for (ImGuiCol col : { ImGuiCol_FrameBgActive, ImGuiCol_ButtonActive, ImGuiCol_HeaderActive })
-        colors[col] = Gold(0.6f);
-    colors[ImGuiCol_TabSelected] = Gold(0.3f);
-    colors[ImGuiCol_TabDimmedSelected] = Gold(0.3f);
-    colors[ImGuiCol_TabSelectedOverline] = Gold();
-    colors[ImGuiCol_TabDimmedSelectedOverline] = Gold();
-    colors[ImGuiCol_CheckMark] = Gold();
-    colors[ImGuiCol_SliderGrab] = Gold(0.8f);
-    colors[ImGuiCol_SliderGrabActive] = Gold();
-    colors[ImGuiCol_ScrollbarBg] = ImVec4(0.0f, 0.0f, 0.0f, 0.0f);
-    colors[ImGuiCol_ScrollbarGrab] = kFrame;
-    colors[ImGuiCol_ScrollbarGrabHovered] = Gold(0.5f);
-    colors[ImGuiCol_ScrollbarGrabActive] = Gold();
-    colors[ImGuiCol_TextSelectedBg] = Gold(0.35f);
-    colors[ImGuiCol_NavHighlight] = Gold();
-
+    const float textSize = ImGuiMenu::TextSize();
     const ImVec2 size(std::min(width * 0.94f, std::max(height * 1.32f, textSize * 52.0f)), std::min(height * 0.9f, std::max(height * 0.825f, textSize * 27.5f)));
     ImGui::SetNextWindowSize(size, ImGuiCond_Always);
     ImGui::SetNextWindowPos(ImVec2(width * 0.5f, height * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
-    ImGui::PushFont(font);
     const ImGuiWindowFlags flags = ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings;
     bool open = true;
-    ImGui::PushStyleColor(ImGuiCol_Text, Gold()); // the title
+    ImGui::PushStyleColor(ImGuiCol_Text, ImGuiMenu::Gold()); // the title
     const bool visible = ImGui::Begin("Cheats", &open, flags);
     ImGui::PopStyleColor();
     if (visible)
     {
-        ImGui::SetWindowFontScale(scale);
         if (ImGui::IsWindowAppearing())
             ImGui::SetWindowFocus();
         const int select = g_selectTab.exchange(-1);
@@ -522,9 +365,7 @@ void CheatsMenu::Draw()
         ImGui::TextDisabled("%s", status.empty() ? "LB/RB: tabs   A: select   B / Back / Esc / F5: close" : status.c_str());
     }
     ImGui::End();
-    ImGui::PopFont();
-    style = saved;
-    if (!open || g_backPressed)
+    ImGuiMenu::PopStyle();
+    if (!open || close)
         SetOpen(false);
-    g_backPressed = false;
 }

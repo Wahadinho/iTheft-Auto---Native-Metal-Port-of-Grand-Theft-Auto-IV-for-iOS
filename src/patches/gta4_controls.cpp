@@ -20,7 +20,7 @@
 #include <kernel/memory.h>
 #include <hid/hid.h>
 #include <os/logger.h>
-#include <ui/cheats_menu.h>
+#include <ui/imgui_menu.h>
 #include <ui/game_window.h>
 #include <user/config.h>
 #include <debugging/debug_options.h>
@@ -28,6 +28,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <mutex>
 #include <cmath>
 #include <string>
 #include <vector>
@@ -111,16 +112,23 @@ namespace
         std::vector<Input> walk;
     };
 
+    // The settings menu changes bindings from another thread (SetBinding): they are parsed again
+    // at the next update.
+    std::mutex g_bindingsMutex;
+    std::atomic<uint32_t> g_bindingsVersion{ 1 };
+
     const Bindings& GetBindings()
     {
-        static const Bindings s_bindings = []
+        static Bindings s_bindings;
+        static uint32_t s_version = 0;
+        if (const uint32_t version = g_bindingsVersion.load(); version != s_version)
         {
-            Bindings bindings;
+            std::lock_guard lock(g_bindingsMutex);
             for (size_t i = 0; i < std::size(kActions); i++)
-                bindings.actions[i] = Parse(kActions[i].binding->Value);
-            bindings.walk = Parse(Config::Key_Walk.Value);
-            return bindings;
-        }();
+                s_bindings.actions[i] = Parse(kActions[i].binding->Value);
+            s_bindings.walk = Parse(Config::Key_Walk.Value);
+            s_version = version;
+        }
         return s_bindings;
     }
 
@@ -253,6 +261,15 @@ float GTA4Controls::MouseRadiansPerCount()
     return 0.002f * std::exp2((steps - 5.0f) / 2.5f);
 }
 
+void GTA4Controls::SetBinding(ConfigDef<std::string, false>* binding, const std::string& value)
+{
+    {
+        std::lock_guard lock(g_bindingsMutex);
+        *binding = value;
+    }
+    g_bindingsVersion++;
+}
+
 void hid::AddWheel(int notches)
 {
     if (notches > 0)
@@ -282,8 +299,8 @@ void GTA4_InjectControls(PPCRegister& r31)
 
     if (!GameWindow::s_isFocused && !Config::AllowBackgroundInput && autoKeySeconds < 0.0f)
         return;
-    // The cheats menu has the keyboard and mouse (its scrolling isn't kept for later either).
-    if (CheatsMenu::BlocksInput())
+    // The cheats and settings menus have the keyboard and mouse (their scrolling isn't kept for later either).
+    if (ImGuiMenu::BlocksInput())
     {
         s_pendingUp = s_pendingDown = 0;
         return;

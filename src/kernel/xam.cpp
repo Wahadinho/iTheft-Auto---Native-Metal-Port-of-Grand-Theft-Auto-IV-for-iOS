@@ -5,7 +5,7 @@
 #include "xam.h"
 #include "xdm.h"
 #include <hid/hid.h>
-#include <ui/cheats_menu.h>
+#include <ui/imgui_menu.h>
 #include <ui/game_window.h>
 #include <kernel/io/rpf_overlay.h>
 #include <user/game_menu_settings.h>
@@ -692,7 +692,7 @@ uint32_t XamInputGetState(uint32_t userIndex, uint32_t flags, XAMINPUT_STATE* st
             s_previous = screen;
         }
         if (screens->settings >= 0)
-            GameMenuSettings::Poll(screen, screens->settings);
+            GameMenuSettings::Poll(screen, screens->settings, screens->game);
     }
 
     // Bug reports (dev builds with [Debug] TRACE_KEYBINDINGS = true): the capture key ("=" by
@@ -982,10 +982,10 @@ uint32_t XamInputGetState(uint32_t userIndex, uint32_t flags, XAMINPUT_STATE* st
         }
     }
 
-    // The cheats menu takes the pad while open (replays and AUTOSTICK included, so tests can drive
-    // it); the game sees an idle pad.
-    CheatsMenu::SetPad(state->Gamepad.wButtons, state->Gamepad.sThumbLX, state->Gamepad.sThumbLY);
-    if (CheatsMenu::BlocksInput())
+    // The cheats and settings menus take the pad while open (replays and AUTOSTICK included, so
+    // tests can drive them); the game sees an idle pad.
+    ImGuiMenu::SetPad(state->Gamepad.wButtons, state->Gamepad.sThumbLX, state->Gamepad.sThumbLY);
+    if (ImGuiMenu::BlocksInput())
         state->Gamepad = {};
 
     state->Gamepad.wButtons &= ~hid::g_prohibitedButtons;
@@ -1002,7 +1002,6 @@ uint32_t XamInputGetState(uint32_t userIndex, uint32_t flags, XAMINPUT_STATE* st
         state->Gamepad.sThumbRY = 0;
     }
 
-    state->Gamepad.wButtons |= GameMenuSettings::InjectedButtons();
     TraceButtonWindows(state->Gamepad.wButtons);
 
     ByteSwapInplace(state->Gamepad.wButtons);

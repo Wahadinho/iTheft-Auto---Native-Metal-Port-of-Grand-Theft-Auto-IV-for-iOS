@@ -89,11 +89,13 @@ CONFIG_DEFINE("Graphics", bool, ShadowFiltering, true, false);
 CONFIG_DEFINE("Graphics", bool, AdrenoGmemRendering, false, true);
 
 // Cheats menu (ui/cheats_menu.cpp, issue #53): off unless CheatsMenu = true; CheatsMenuKey (an SDL
-// key name, "F5" by default) opens and closes it. CheatsMenuScale multiplies its size (0.5-2;
-// the text is 2.2% of the screen height at 1): raise it on small handheld screens, e.g. 1.3.
+// key name, "F5" by default) opens and closes it.
 CONFIG_DEFINE("Cheats", bool, CheatsMenu, false, false);
 CONFIG_DEFINE("Cheats", std::string, CheatsMenuKey, "F5", false);
-CONFIG_DEFINE("Cheats", float, CheatsMenuScale, 1.0f, false);
+
+// The ImGui menus (PC settings, cheats; ui/imgui_menu.h): MenuScale multiplies their size (0.5-2;
+// the text is 2.2% of the screen height at 1): raise it on small handheld screens, e.g. 1.25.
+CONFIG_DEFINE("Interface", float, MenuScale, 1.0f, false);
 
 CONFIG_DEFINE_HIDDEN("Codes", bool, DisableDWMRoundedCorners, false, true);
 

@@ -1,5 +1,6 @@
 #include "game_window.h"
 #include "cheats_menu.h"
+#include "settings_menu.h"
 #include <gpu/video.h>
 #include <gpu/display_sync.h>
 #include <os/logger.h>
@@ -61,6 +62,10 @@ static void GetRenderWindowSize(int* width, int* height)
 
 bool Window_OnSDLEvent(void*, SDL_Event* event)
 {
+    // A key being assigned in the settings menu goes there only.
+    if (SettingsMenu::OnSDLEvent(event))
+        return true;
+
     if (ImGui::GetIO().BackendPlatformUserData != nullptr)
         ImGui_ImplSDL3_ProcessEvent(event);
 
