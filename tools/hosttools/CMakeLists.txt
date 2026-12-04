@@ -22,3 +22,5 @@ target_include_directories(xex_tool PRIVATE
     "${RELIBERTY_ROOT}/thirdparty/stb"
     "${RELIBERTY_ROOT}/tools/XenonRecomp/thirdparty/tiny-AES-c")
 target_link_libraries(xex_tool PRIVATE XenonUtils)
+
+add_subdirectory("${RELIBERTY_ROOT}/tools/builder" builder)

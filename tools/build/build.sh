@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 # Builds reliberty inside a podman container. Nothing is installed on the host.
 #
-# Usage: tools/build/build.sh [preset] [--shell]
+# Usage: tools/build/build.sh [preset] [--shell | --bundle]
 #   preset   linux-x64-dev (default) | linux-x64-prod | linux-arm64-dev | linux-arm64-prod
 #            | windows-x64-dev | windows-x64-prod
 #            dev:  RelWithDebInfo, debug tools compiled in (tracing, captures, live toggles)
 #            prod: Release + LTO, debug tools compiled out
 #   --shell  open a shell in the build container instead of building
+#   --bundle the engine bundle for reliberty-builder instead of the game: no game files needed
+#            (output: build/<preset>-bundle/bundle, see docs/builder.md)
 #
 # The build reads default.xex and common.rpf from your game copy (see gamefiles/README.md),
 # searched in this order:
@@ -21,11 +23,13 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 PRESET=linux-x64-dev
 SHELL_MODE=0
+BUNDLE=0
 for arg in "$@"; do
     case "$arg" in
         --shell) SHELL_MODE=1 ;;
+        --bundle) BUNDLE=1 ;;
         linux-x64-dev|linux-x64-prod|linux-arm64-dev|linux-arm64-prod|windows-x64-dev|windows-x64-prod) PRESET="$arg" ;;
-        -h|--help) sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "Unknown argument: $arg (try --help)" >&2; exit 1 ;;
     esac
 done
@@ -41,12 +45,16 @@ find_gamefiles() {
     return 1
 }
 
-GAMEFILES="$(find_gamefiles)" || {
-    echo "Game files not found: no default.xex in \$RELIBERTY_GAMEFILES, $ROOT/gamefiles or" >&2
-    echo "${XDG_DATA_HOME:-$HOME/.local/share}/reliberty/gamefiles. See gamefiles/README.md." >&2
-    [ "$SHELL_MODE" = 1 ] || exit 1
-    GAMEFILES=""
-}
+if [ "$BUNDLE" = 1 ]; then
+    GAMEFILES=""  # the bundle is built without them; that is the point
+else
+    GAMEFILES="$(find_gamefiles)" || {
+        echo "Game files not found: no default.xex in \$RELIBERTY_GAMEFILES, $ROOT/gamefiles or" >&2
+        echo "${XDG_DATA_HOME:-$HOME/.local/share}/reliberty/gamefiles. See gamefiles/README.md." >&2
+        [ "$SHELL_MODE" = 1 ] || exit 1
+        GAMEFILES=""
+    }
+fi
 
 CROSS_IMAGE=localhost/reliberty-cross:latest
 X64_IMAGE=localhost/reliberty-x64:latest
@@ -77,6 +85,7 @@ if [ -n "${RELIBERTY_THIRDPARTY:-}" ] && [ -f "$RELIBERTY_THIRDPARTY/vcpkg/scrip
     MOUNTS+=(-v "$RELIBERTY_THIRDPARTY:/src/thirdparty:z")
 fi
 CMD=(/src/tools/build/container-build.sh "$PRESET")
+[ "$BUNDLE" = 1 ] && CMD+=(--bundle)
 [ "$SHELL_MODE" = 1 ] && CMD=(bash)
 
 echo "reliberty: preset $PRESET, game files from ${GAMEFILES:-<none>}"

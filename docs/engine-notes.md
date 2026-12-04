@@ -76,7 +76,8 @@ LibertyRecomp v1.1.0), so they are in chronological order. Names are updated to 
 
 - Copy `common.rpf` from the game into `private/rpf/` and `RPF DUMP/aes_key.bin` (written by the
   installer) to `private/aes_key.bin` in this kit. Both are game data; don't share them.
-- `build.sh` runs `rpf_extract.py --shaders` once. It decrypts the RPF2 TOC (AES-256 ×16),
+- The build runs `xex_tool rpf-shaders` once (a C++ port of `rpf_extract.py --shaders`, which stays
+  for extracting other files). It decrypts the RPF2 TOC (AES-256 ×16),
   inflates the entries (raw deflate) and cuts every shader container out of
   `shaders/fxl_final/*.fxc` (1,267 shaders). In those files the shaders sit at unaligned offsets,
   which XenosRecomp's scan would miss.

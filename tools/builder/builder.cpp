@@ -1,0 +1,461 @@
+#include "builder.h"
+#include "process.h"
+
+#include <algorithm>
+#include <atomic>
+#include <cstdio>
+#include <fstream>
+#include <map>
+#include <mutex>
+#include <sstream>
+#include <thread>
+#include <vector>
+
+#include <TinySHA1.hpp>
+#include <toml++/toml.hpp>
+
+namespace fs = std::filesystem;
+
+namespace Builder
+{
+    namespace
+    {
+        // The bundle's manifest.toml (tools/build/make_bundle.py). Paths are relative to the bundle.
+        struct Manifest
+        {
+            std::vector<std::string> supportedXex; // SHA-1 of the default.xex versions the bundle was made for
+            std::vector<std::string> compile;      // command template: {bundle} {gen} {source} {object}
+            std::vector<std::string> link;         // command template: {bundle} {objects} {output}
+            std::string output;                    // the executable's name
+            std::map<std::string, std::string> files; // xenon_recomp, xenos_recomp, xex_tool, tool_libraries,
+                                                       // recomp_config, switch_tables, context_template,
+                                                       // shader_common, ppc_config
+        };
+
+        struct BuildError
+        {
+            std::string message;
+        };
+
+        [[noreturn]] void Fail(std::string message)
+        {
+            throw BuildError{ std::move(message) };
+        }
+
+        std::vector<std::string> StringArray(const toml::node_view<const toml::node>& node, const char* name)
+        {
+            const toml::array* array = node.as_array();
+            if (array == nullptr)
+                Fail(std::string("manifest.toml: ") + name + " is missing");
+            std::vector<std::string> result;
+            for (const auto& item : *array)
+                result.push_back(item.value_or(std::string()));
+            return result;
+        }
+
+        Manifest LoadManifest(const fs::path& bundle)
+        {
+            const fs::path path = bundle / "manifest.toml";
+            if (!fs::exists(path))
+                Fail("No engine bundle in " + bundle.string() + " (manifest.toml is missing).");
+            toml::table table;
+            try
+            {
+                table = toml::parse_file(path.string());
+            }
+            catch (const toml::parse_error& error)
+            {
+                Fail("manifest.toml: " + std::string(error.description()));
+            }
+
+            Manifest manifest;
+            const toml::table& constTable = table;
+            manifest.supportedXex = StringArray(constTable["game"]["xex_sha1"], "game.xex_sha1");
+            manifest.compile = StringArray(constTable["compile"]["command"], "compile.command");
+            manifest.link = StringArray(constTable["link"]["command"], "link.command");
+            manifest.output = constTable["link"]["output"].value_or(std::string("reliberty"));
+            if (const toml::table* files = constTable["files"].as_table())
+            {
+                for (const auto& [key, value] : *files)
+                    manifest.files[std::string(key.str())] = value.value_or(std::string());
+            }
+            for (const char* key : { "xenon_recomp", "xenos_recomp", "xex_tool", "tool_libraries", "recomp_config",
+                     "switch_tables", "context_template", "shader_common", "ppc_config" })
+            {
+                if (manifest.files[key].empty())
+                    Fail(std::string("manifest.toml: files.") + key + " is missing");
+            }
+            return manifest;
+        }
+
+        std::string Sha1Hex(const fs::path& path)
+        {
+            std::ifstream in(path, std::ios::binary);
+            sha1::SHA1 sha;
+            std::vector<char> buffer(1 << 20);
+            while (in)
+            {
+                in.read(buffer.data(), std::streamsize(buffer.size()));
+                if (in.gcount() > 0)
+                    sha.processBytes(buffer.data(), size_t(in.gcount()));
+            }
+            sha1::SHA1::digest32_t digest;
+            sha.finalize(digest);
+            char hex[41];
+            for (int i = 0; i < 5; i++)
+                snprintf(hex + i * 8, 9, "%08x", digest[i]);
+            return hex;
+        }
+
+        std::string ReadFile(const fs::path& path)
+        {
+            std::ifstream in(path, std::ios::binary);
+            std::ostringstream content;
+            content << in.rdbuf();
+            return content.str();
+        }
+
+        // The last lines of a log, for an error message.
+        std::string Tail(const fs::path& log, size_t lines = 20)
+        {
+            std::vector<std::string> all;
+            std::ifstream in(log);
+            for (std::string line; std::getline(in, line);)
+                all.push_back(line);
+            std::string tail;
+            for (size_t i = all.size() > lines ? all.size() - lines : 0; i < all.size(); i++)
+                tail += "  " + all[i] + "\n";
+            return tail;
+        }
+
+        // Replaces the {name} placeholders in a command template; {objects} expands to one
+        // argument per object file.
+        std::vector<std::string> Expand(const std::vector<std::string>& command, const std::map<std::string, std::string>& values,
+            const std::vector<std::string>& objects = {})
+        {
+            std::vector<std::string> result;
+            for (const auto& arg : command)
+            {
+                if (arg == "{objects}")
+                {
+                    result.insert(result.end(), objects.begin(), objects.end());
+                    continue;
+                }
+                std::string expanded = arg;
+                for (const auto& [name, value] : values)
+                {
+                    const std::string key = "{" + name + "}";
+                    for (size_t at = expanded.find(key); at != std::string::npos; at = expanded.find(key, at + value.size()))
+                        expanded.replace(at, key.size(), value);
+                }
+                result.push_back(std::move(expanded));
+            }
+            return result;
+        }
+
+        // Whether `output` is missing or older than any of `inputs` (a step's inputs changed).
+        bool Stale(const fs::path& output, std::initializer_list<fs::path> inputs)
+        {
+            std::error_code ec;
+            const auto outputTime = fs::last_write_time(output, ec);
+            if (ec)
+                return true;
+            for (const auto& input : inputs)
+            {
+                if (fs::last_write_time(input, ec) > outputTime || ec)
+                    return true;
+            }
+            return false;
+        }
+
+        void Touch(const fs::path& path)
+        {
+            std::ofstream(path, std::ios::trunc).close();
+        }
+
+        class Run
+        {
+        public:
+            Run(const Options& options, const ProgressCallback& progress)
+                : m_options(options), m_progress(progress)
+            {
+            }
+
+            void Execute()
+            {
+                m_bundle = fs::absolute(m_options.bundle);
+                m_gameFiles = fs::absolute(m_options.gameFiles);
+                m_output = fs::absolute(m_options.output);
+                m_work = m_output / ".reliberty-build";
+                m_manifest = LoadManifest(m_bundle);
+                m_manifestPath = m_bundle / "manifest.toml";
+
+                CheckGameFiles();
+                fs::create_directories(m_work / "logs");
+                ExtractShaders();
+                RecompileCode();
+                RecompileShaders();
+                Compile();
+                Link();
+                PlaceGameFiles();
+                if (!m_options.keepWork)
+                {
+                    Report("Cleaning up");
+                    fs::remove_all(m_work);
+                }
+                Report("Done");
+            }
+
+        private:
+            void Report(const std::string& step, const std::string& detail = {}, size_t done = 0, size_t total = 0)
+            {
+                if (m_progress)
+                    m_progress(Progress{ step, detail, done, total });
+            }
+
+            fs::path BundleFile(const std::string& key) const
+            {
+                return m_bundle / m_manifest.files.at(key);
+            }
+
+            Environment ToolEnvironment() const
+            {
+                // XenosRecomp loads dxcompiler from the bundle.
+                std::string libraries = BundleFile("tool_libraries").string();
+                if (const char* existing = getenv("LD_LIBRARY_PATH"); existing != nullptr && *existing != '\0')
+                    libraries += ":" + std::string(existing);
+                return { { "LD_LIBRARY_PATH", libraries } };
+            }
+
+            void RunTool(const std::string& name, const std::vector<std::string>& argv)
+            {
+                const fs::path log = m_work / "logs" / (name + ".log");
+                fs::remove(log);
+                const int code = RunProcess(argv, log, ToolEnvironment());
+                if (code != 0)
+                    Fail(name + " failed (exit code " + std::to_string(code) + "). The end of " + log.string() + ":\n" + Tail(log));
+            }
+
+            void CheckGameFiles()
+            {
+                Report("Checking game files");
+                m_xex = m_gameFiles / "default.xex";
+                m_rpf = m_gameFiles / "common.rpf";
+                if (!fs::exists(m_xex) || !fs::exists(m_rpf))
+                    Fail("default.xex and common.rpf are not in " + m_gameFiles.string() +
+                        ". Choose the folder with the contents of the game disc (see gamefiles/README.md).");
+                const std::string sha1 = Sha1Hex(m_xex);
+                const auto& supported = m_manifest.supportedXex;
+                if (std::find(supported.begin(), supported.end(), sha1) == supported.end() && !m_options.anyGameVersion)
+                    Fail("This default.xex (SHA-1 " + sha1 + ") is not a version this build supports. reliberty needs "
+                        "Grand Theft Auto IV for Xbox 360 as on the disc, without title updates.");
+            }
+
+            void ExtractShaders()
+            {
+                const fs::path shaders = m_work / "shaders";
+                const fs::path stamp = m_work / "shaders.stamp";
+                if (!Stale(stamp, { m_xex, m_rpf, m_manifestPath }))
+                    return;
+                Report("Extracting shaders");
+                fs::remove_all(shaders);
+                const std::string xexTool = BundleFile("xex_tool").string();
+                RunTool("xex_tool-rpf", { xexTool, "rpf-shaders", m_xex.string(), m_rpf.string(), shaders.string() });
+                RunTool("xex_tool-xex", { xexTool, "shaders", m_xex.string(), (shaders / "xex").string() });
+                Touch(stamp);
+            }
+
+            void RecompileCode()
+            {
+                const fs::path gen = m_work / "gen";
+                const fs::path stamp = m_work / "ppc.stamp";
+                if (Stale(stamp, { m_xex, m_manifestPath }))
+                {
+                    Report("Recompiling code");
+                    fs::remove_all(gen / "ppc");
+                    fs::create_directories(gen / "ppc");
+
+                    // XenonRecomp appends the config's paths to its directory as strings, so they
+                    // are written relative to it.
+                    std::istringstream config(ReadFile(BundleFile("recomp_config")));
+                    std::string rewritten;
+                    for (std::string line; std::getline(config, line);)
+                    {
+                        auto starts = [&](const char* key) { return line.rfind(key, 0) == 0; };
+                        if (starts("file_path ="))
+                            line = "file_path = \"" + fs::relative(m_xex, gen).generic_string() + "\"";
+                        else if (starts("out_directory_path ="))
+                            line = "out_directory_path = \"ppc\"";
+                        else if (starts("switch_table_file_path ="))
+                            line = "switch_table_file_path = \"" + fs::relative(BundleFile("switch_tables"), gen).generic_string() + "\"";
+                        rewritten += line + "\n";
+                    }
+                    std::ofstream(gen / "recomp.toml", std::ios::trunc) << rewritten;
+
+                    RunTool("XenonRecomp", { BundleFile("xenon_recomp").string(), (gen / "recomp.toml").string(),
+                        BundleFile("context_template").string() });
+                    Touch(stamp);
+                }
+
+                // The engine in the bundle was compiled against this configuration.
+                if (ReadFile(gen / "ppc" / "ppc_config.h") != ReadFile(BundleFile("ppc_config")))
+                    Fail("The recompiled code does not match the engine bundle (ppc/ppc_config.h differs from the "
+                        "bundle's). This default.xex is not the version the bundle was made for.");
+            }
+
+            void RecompileShaders()
+            {
+                const fs::path output = m_work / "gen" / "shader_cache.cpp";
+                if (!Stale(output, { m_work / "shaders.stamp", m_manifestPath }))
+                    return;
+                Report("Recompiling shaders");
+                const fs::path temporary = output.string() + ".tmp";
+                RunTool("XenosRecomp", { BundleFile("xenos_recomp").string(), (m_work / "shaders").string(), temporary.string(),
+                    BundleFile("shader_common").string() });
+                fs::rename(temporary, output);
+            }
+
+            void Compile()
+            {
+                const fs::path gen = m_work / "gen";
+                const fs::path objects = m_work / "obj";
+                fs::create_directories(objects);
+
+                std::vector<fs::path> sources;
+                for (const auto& entry : fs::directory_iterator(gen / "ppc"))
+                {
+                    if (entry.path().extension() == ".cpp")
+                        sources.push_back(entry.path());
+                }
+                sources.push_back(gen / "shader_cache.cpp");
+                // Largest first, so the long compiles do not end up last on one core.
+                std::sort(sources.begin(), sources.end(), [](const fs::path& a, const fs::path& b) {
+                    return fs::file_size(a) > fs::file_size(b);
+                });
+
+                m_objects.clear();
+                for (const auto& source : sources)
+                    m_objects.push_back((objects / source.filename()).replace_extension(".o").string());
+
+                const size_t total = sources.size();
+                std::atomic<size_t> next = 0, done = 0;
+                std::mutex mutex;
+                std::string error;
+                auto worker = [&]()
+                {
+                    for (size_t index = next++; index < total; index = next++)
+                    {
+                        {
+                            std::lock_guard lock(mutex);
+                            if (!error.empty())
+                                return;
+                        }
+                        const fs::path& source = sources[index];
+                        const fs::path object = m_objects[index];
+                        if (Stale(object, { source, m_manifestPath }))
+                        {
+                            const fs::path log = m_work / "logs" / (source.filename().string() + ".log");
+                            fs::remove(log);
+                            const fs::path partial = object.string() + ".tmp";
+                            const auto argv = Expand(m_manifest.compile, { { "bundle", m_bundle.string() }, { "gen", gen.string() },
+                                { "source", source.string() }, { "object", partial.string() } });
+                            const int code = RunProcess(argv, log);
+                            std::lock_guard lock(mutex);
+                            if (code != 0)
+                            {
+                                if (error.empty())
+                                    error = "Compiling " + source.filename().string() + " failed (exit code " + std::to_string(code) +
+                                        "). The end of " + log.string() + ":\n" + Tail(log);
+                                return;
+                            }
+                            fs::rename(partial, object);
+                        }
+                        std::lock_guard lock(mutex);
+                        Report("Compiling", source.filename().string(), ++done, total);
+                    }
+                };
+
+                const unsigned jobs = m_options.jobs != 0 ? m_options.jobs : std::max(1u, std::thread::hardware_concurrency() - 1);
+                Report("Compiling", {}, 0, total);
+                std::vector<std::thread> threads;
+                for (unsigned i = 0; i < std::min<size_t>(jobs, total); i++)
+                    threads.emplace_back(worker);
+                for (auto& thread : threads)
+                    thread.join();
+                if (!error.empty())
+                    Fail(error);
+            }
+
+            void Link()
+            {
+                Report("Linking");
+                const fs::path linked = m_work / m_manifest.output;
+                fs::remove(linked);
+                const auto argv = Expand(m_manifest.link, { { "bundle", m_bundle.string() }, { "output", linked.string() } }, m_objects);
+                RunTool("link", argv);
+                fs::create_directories(m_output);
+                fs::rename(linked, m_output / m_manifest.output);
+            }
+
+            void PlaceGameFiles()
+            {
+                const fs::path target = m_output / "gamefiles";
+                std::error_code ec;
+                if (m_options.gameFilesMode == GameFilesMode::None || fs::equivalent(target, m_gameFiles, ec))
+                    return;
+                if (fs::is_symlink(target))
+                    fs::remove(target);
+                else if (fs::exists(target))
+                    Fail(target.string() + " already exists; remove it or choose another output folder.");
+
+                if (m_options.gameFilesMode == GameFilesMode::Link)
+                {
+                    Report("Linking game files");
+                    fs::create_directory_symlink(m_gameFiles, target);
+                    return;
+                }
+
+                std::vector<fs::path> files;
+                for (const auto& entry : fs::recursive_directory_iterator(m_gameFiles))
+                {
+                    if (entry.is_regular_file())
+                        files.push_back(entry.path());
+                }
+                const fs::path partial = m_output / "gamefiles.partial";
+                fs::remove_all(partial);
+                for (size_t i = 0; i < files.size(); i++)
+                {
+                    const fs::path relative = fs::relative(files[i], m_gameFiles);
+                    Report("Copying game files", relative.generic_string(), i, files.size());
+                    fs::create_directories((partial / relative).parent_path());
+                    fs::copy_file(files[i], partial / relative, fs::copy_options::overwrite_existing);
+                }
+                fs::rename(partial, target);
+                Report("Copying game files", {}, files.size(), files.size());
+            }
+
+            const Options& m_options;
+            const ProgressCallback& m_progress;
+            Manifest m_manifest;
+            fs::path m_manifestPath, m_bundle, m_gameFiles, m_output, m_work, m_xex, m_rpf;
+            std::vector<std::string> m_objects;
+        };
+    }
+
+    std::string Build(const Options& options, const ProgressCallback& progress)
+    {
+        try
+        {
+            Run(options, progress).Execute();
+            return {};
+        }
+        catch (const BuildError& error)
+        {
+            return error.message;
+        }
+        catch (const fs::filesystem_error& error)
+        {
+            return error.what();
+        }
+    }
+}
