@@ -16,7 +16,7 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 
-// The exe is MSVC ABI (first argument in rcx). This file is otherwise System V.
+// The exe uses the Windows x64 calling convention (first argument in rcx). This file is otherwise System V.
 __attribute__((ms_abi))
 int reliberty_map_physical(void* base)
 {

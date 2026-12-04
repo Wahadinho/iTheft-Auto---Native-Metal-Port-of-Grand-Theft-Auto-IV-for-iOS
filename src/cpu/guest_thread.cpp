@@ -242,8 +242,8 @@ void GuestThread::SetLastError(uint32_t error)
 #ifdef _WIN32
 void GuestThread::SetThreadName(uint32_t, const char* name)
 {
-    // The MSVC thread-name exception is not caught reliably by clang-cl, and Wine turns it into
-    // a fast-fail. SetThreadDescription names the calling thread without raising.
+    // The MSVC thread-name exception needs SEH (__try), which mingw clang does not have, and
+    // Wine turns it into a fast-fail. SetThreadDescription names the calling thread without raising.
     using SetThreadDescriptionFn = HRESULT(WINAPI*)(HANDLE, PCWSTR);
     const auto setDescription = reinterpret_cast<SetThreadDescriptionFn>(
         GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "SetThreadDescription"));

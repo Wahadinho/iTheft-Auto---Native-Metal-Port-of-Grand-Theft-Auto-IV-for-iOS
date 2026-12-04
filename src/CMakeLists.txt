@@ -4,40 +4,20 @@ if (NOT CMAKE_SYSTEM_NAME MATCHES "Linux" AND NOT WIN32)
     message(FATAL_ERROR "reliberty builds for Linux (x86_64 and aarch64) and Windows x64.")
 endif()
 
-# clang-cl (the Windows presets) accepts these as /clang: flags. The GNU-style flags are what
-# the Linux clang build and the recompiled code already use.
-if (CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
-    add_compile_options(
-        /clang:-fno-strict-aliasing
-        /clang:-Wno-switch
-        /clang:-Wno-unused-function
-        /clang:-Wno-unused-variable
-        /clang:-Wno-unused-but-set-variable
-        /clang:-Wno-void-pointer-to-int-cast
-        /clang:-Wno-int-to-void-pointer-cast
-        /clang:-Wno-invalid-offsetof
-        /clang:-Wno-null-arithmetic
-        /clang:-Wno-null-conversion
-        /clang:-Wno-tautological-undefined-compare
-        /clang:-ffp-model=strict
-        /EHsc
-    )
-else()
-    add_compile_options(
-        -fno-strict-aliasing
-        -Wno-switch
-        -Wno-unused-function
-        -Wno-unused-variable
-        -Wno-unused-but-set-variable
-        -Wno-void-pointer-to-int-cast
-        -Wno-int-to-void-pointer-cast
-        -Wno-invalid-offsetof
-        -Wno-null-arithmetic
-        -Wno-null-conversion
-        -Wno-tautological-undefined-compare
-        -ffp-model=strict
-    )
-endif()
+add_compile_options(
+    -fno-strict-aliasing
+    -Wno-switch
+    -Wno-unused-function
+    -Wno-unused-variable
+    -Wno-unused-but-set-variable
+    -Wno-void-pointer-to-int-cast
+    -Wno-int-to-void-pointer-cast
+    -Wno-invalid-offsetof
+    -Wno-null-arithmetic
+    -Wno-null-conversion
+    -Wno-tautological-undefined-compare
+    -ffp-model=strict
+)
 
 add_compile_definitions(SDL_MAIN_HANDLED)
 
@@ -55,7 +35,6 @@ set(RELIBERTY_CXX_SOURCES
 
     "kernel/imports.cpp"
     "$<$<PLATFORM_ID:Windows>:kernel/aes_ecb.cpp>"
-    "$<$<PLATFORM_ID:Windows>:cpu/fp16.cpp>"
     "kernel/thread_profile.cpp"
     "kernel/xdm.cpp"
     "kernel/heap.cpp"
@@ -176,7 +155,7 @@ if (RELIBERTY_DEBUG_TOOLS)
 endif()
 
 # RPF archive decryption uses OpenSSL on Linux. The Windows build uses tiny-AES
-# (src/kernel/aes_ecb.cpp); a mingw libcrypto does not link into this executable.
+# (src/kernel/aes_ecb.cpp), so it has no OpenSSL to build or ship.
 if (NOT WIN32)
     find_package(OpenSSL REQUIRED)
 endif()
@@ -207,7 +186,7 @@ endif()
 if (WIN32)
     # 8 MB host stacks. The recompiled code runs on the host stack; Linux threads already get
     # that, and a Windows exe defaults to 1 MB. std::thread inherits the image's reserve.
-    target_link_options(reliberty PRIVATE "/STACK:8388608")
+    target_link_options(reliberty PRIVATE "-Wl,--stack,8388608")
     target_link_libraries(reliberty PRIVATE dwmapi shcore shell32 ole32 uuid winmm synchronization bcrypt ws2_32 crypt32 advapi32)
     target_include_directories(reliberty PRIVATE "${RELIBERTY_TOOLS_ROOT}/XenonRecomp/thirdparty/tiny-AES-c")
     target_compile_definitions(reliberty PRIVATE AES256=1)

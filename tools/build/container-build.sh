@@ -47,9 +47,9 @@ case "$OS-$ARCH" in
         TARGET_PKG_CONFIG="${PKG_CONFIG_LIBDIR:-}" ;;
     windows-x64)
         TARGET_ARCH_FLAGS=""
-        TARGET_TRIPLET=x64-windows-static
+        TARGET_TRIPLET=x64-mingw-static
         VCPKG_ARCH=x64
-        TOOLCHAIN_FILE="$SRC/toolchains/windows-clang-cl.cmake"
+        TOOLCHAIN_FILE="$SRC/toolchains/windows-mingw.cmake"
         TARGET_PKG_CONFIG="" ;;
     *) echo "Unknown preset $PRESET" >&2; exit 1 ;;
 esac
@@ -155,19 +155,9 @@ CMAKE_EXTRA=()
 if [ -n "$TARGET_ARCH_FLAGS" ]; then
     CMAKE_EXTRA+=(-DCMAKE_C_FLAGS="$TARGET_ARCH_FLAGS" -DCMAKE_CXX_FLAGS="$TARGET_ARCH_FLAGS")
 fi
-if [ "$OS" = windows ]; then
-    if [ ! -f /opt/xwin/sdk/lib/um/x86_64/kernel32.lib ] && [ ! -f /opt/xwin/sdk/lib/um/x86_64/kernel32.Lib ]; then
-        echo "ERROR: Windows SDK is not in this image (/opt/xwin). Rebuild localhost/reliberty-x64." >&2
-        exit 1
-    fi
-    CMAKE_EXTRA+=(
-        -DOPENSSL_ROOT_DIR=/opt/openssl-win
-        -DOPENSSL_INCLUDE_DIR=/opt/openssl-win/include
-        -DOPENSSL_CRYPTO_LIBRARY=/opt/openssl-win/lib/libcrypto.a
-        -DOPENSSL_SSL_LIBRARY=/opt/openssl-win/lib/libssl.a
-        -DOPENSSL_USE_STATIC_LIBS=ON
-        -DVCPKG_APPLOCAL_DEPS=OFF
-    )
+if [ "$OS" = windows ] && [ ! -x /opt/llvm-mingw/bin/x86_64-w64-mingw32-clang++ ]; then
+    echo "ERROR: llvm-mingw is not in this image (/opt/llvm-mingw). Rebuild localhost/reliberty-mingw." >&2
+    exit 1
 fi
 
 cmake -S "$SRC" -B "$TARGET_BUILD" -G Ninja \
@@ -195,9 +185,10 @@ DIST="$TARGET_BUILD/dist"
 rm -rf "$DIST" && mkdir -p "$DIST"
 if [ "$OS" = windows ]; then
     cp "$TARGET_BUILD/src/reliberty.exe" "$DIST/"
-    llvm-strip --strip-debug "$DIST/reliberty.exe" || true
+    /opt/llvm-mingw/bin/llvm-strip --strip-debug "$DIST/reliberty.exe"
     log "Done: build/$PRESET/dist/reliberty.exe"
     file "$DIST/reliberty.exe"
+    echo "DLLs imported: $(/opt/llvm-mingw/bin/llvm-readobj --coff-imports "$DIST/reliberty.exe" | sed -n 's/^ *Name: //p' | sort -u | tr '\n' ' ')"
 else
     cp "$TARGET_BUILD/src/reliberty" "$DIST/"
     llvm-strip --strip-debug "$DIST/reliberty"

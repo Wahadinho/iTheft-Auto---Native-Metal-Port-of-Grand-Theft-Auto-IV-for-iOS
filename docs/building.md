@@ -18,8 +18,11 @@ tools/build/build.sh [preset] [--shell]
 | `windows-x64-prod` | Release + LTO | off | `build/windows-x64-prod/dist/reliberty.exe` |
 
 `dev` keeps debug tools. `prod` is the build for playing: Release, LTO, debug tools compiled out.
-Linux is the primary target. Windows x64 is cross-compiled in the x64 image (clang-cl, Windows SDK via
-xwin, static libcrypto). There is no macOS preset and no Windows ARM preset.
+Linux is the primary target. Windows x64 is cross-compiled with [llvm-mingw](https://github.com/mstorsjo/llvm-mingw)
+(clang, lld, mingw-w64 with UCRT, libc++; `tools/build/Containerfile.mingw`, image
+`localhost/reliberty-mingw`). Everything is linked statically: the exe needs only system DLLs and
+`vulkan-1.dll`. Unlike the MSVC CRT and the Windows SDK, the toolchain may be redistributed, which
+reliberty-builder (issue #72) depends on. There is no macOS preset and no Windows ARM preset.
 
 `JOBS=<n>` sets the parallel jobs (default: all CPUs minus one, so the machine stays usable). `--shell` opens a shell in the container.
 The arm64 binaries need glibc 2.39 (Fedora 40+, Ubuntu 24.04+).

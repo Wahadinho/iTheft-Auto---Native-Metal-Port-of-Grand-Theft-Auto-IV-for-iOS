@@ -1,10 +1,6 @@
 option(RELIBERTY_OPTIMIZE_TOOLS "Apply compiler optimizations to build tools." ON)
 if (RELIBERTY_OPTIMIZE_TOOLS)
-    if (WIN32)
-        add_compile_options(/O2)
-    else()
-        add_compile_options(-O3)
-    endif()
+    add_compile_options(-O3)
     set(CMAKE_INTERPROCEDURAL_OPTIMIZATION ON)
 endif()
 
