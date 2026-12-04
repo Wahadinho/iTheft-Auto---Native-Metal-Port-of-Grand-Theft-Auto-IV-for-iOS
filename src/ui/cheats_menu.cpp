@@ -478,7 +478,7 @@ void CheatsMenu::Draw()
     colors[ImGuiCol_TextSelectedBg] = Gold(0.35f);
     colors[ImGuiCol_NavHighlight] = Gold();
 
-    const ImVec2 size(std::min(width * 0.94f, std::max(height * 0.85f, textSize * 34.0f)), std::min(height * 0.9f, std::max(height * 0.6f, textSize * 20.0f)));
+    const ImVec2 size(std::min(width * 0.94f, std::max(height * 1.06f, textSize * 42.0f)), std::min(height * 0.9f, std::max(height * 0.75f, textSize * 25.0f)));
     ImGui::SetNextWindowSize(size, ImGuiCond_Always);
     ImGui::SetNextWindowPos(ImVec2(width * 0.5f, height * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
     ImGui::PushFont(font);
