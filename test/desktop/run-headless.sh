@@ -12,18 +12,34 @@
 #                      e.g. PROFILE=~/.local/share/reliberty to start from your own latest save
 #   SIZE=<w>x<h>       screen size, default 1280x720
 #   INTRO=1            keep the legal screen and logos (the build runs with --skip-intro otherwise)
-#   SCREEN=1           run in a private D-Bus session, so test/desktop/screen.sh can take
-#                      screenshots of the screen as shown (imgui overlays such as the cheats menu
-#                      included; shot.sh takes the game's frame only)
 #
 # The game runs in build/run-x64/ (portable mode) with a copy of the profile, so your own
 # configuration and saves are never touched. The log goes to build/run-x64/reliberty.log, debug
 # triggers and outputs to build/run-x64/live (RELIBERTY_LIVE_DIR). Named places for the live file
-# `teleport` come from test/locations.txt (RELIBERTY_LOCATIONS).
+# `teleport` come from test/locations.txt (RELIBERTY_LOCATIONS). test/desktop/screen.sh (e.g. in
+# PRESHOT) takes screenshots of the screen as shown, imgui overlays such as the cheats menu
+# included; shot.sh takes the game's frame only.
+#
+# KWin and everything it starts run in a session of their own: a private D-Bus, runtime directory
+# and KDE configuration. On the desktop's bus and runtime directory, the virtual KWin took over
+# the desktop's global shortcuts (Alt+Tab stopped working once it exited), and the portals a test
+# session starts mounted their own document portal over $XDG_RUNTIME_DIR/doc and unmounted it on
+# exit (Flatpak apps, and links opened in a Flatpak browser, failed until a restart).
 set -u
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-if [ "${SCREEN:-0}" = 1 ] && [ -z "${RELIBERTY_TEST_BUS:-}" ]; then
-    exec env RELIBERTY_TEST_BUS=1 dbus-run-session -- "${BASH_SOURCE[0]}" "$@" 2> >(grep -v "^dbus-daemon\|portal" >&2)
+if [ -z "${RELIBERTY_TEST_SESSION:-}" ]; then
+    # Short path: KWin's Wayland socket goes here (sun_path is 108 bytes).
+    XRD="$(mktemp -d "${TMPDIR:-/tmp}/reliberty-test.XXXXXX")" || exit 1
+    mkdir -p "$XRD/config" "$XRD/data" "$XRD/state"
+    env -u WAYLAND_DISPLAY -u DISPLAY RELIBERTY_TEST_SESSION="$XRD" XDG_RUNTIME_DIR="$XRD" \
+        XDG_CONFIG_HOME="$XRD/config" XDG_DATA_HOME="$XRD/data" XDG_STATE_HOME="$XRD/state" \
+        dbus-run-session -- "${BASH_SOURCE[0]}" "$@" 2> >(grep -v "^$\|^dbus-daemon\|portal" >&2)
+    status=$?
+    # Services the private bus started can outlive it for a moment; the document portal among them
+    # has a FUSE mount in $XRD. Unmount it and never recurse into another file system.
+    fusermount3 -u -z "$XRD/doc" 2>/dev/null
+    rm -rf --one-file-system "$XRD" 2>/dev/null
+    exit $status
 fi
 SECS=$1; SHOT="$(realpath -m "$2")"; shift 2
 BIN="${BIN:-$ROOT/build/linux-x64-dev/dist/reliberty}"
