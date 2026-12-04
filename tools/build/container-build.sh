@@ -113,9 +113,9 @@ echo "$(ls "$GEN/ppc"/ppc_recomp.*.cpp | wc -l) ppc_recomp chunk(s)"
 # Stage 1b: GTA IV shaders -> shader_cache.cpp (XenosRecomp, HLSL -> SPIR-V via dxc).
 # ---------------------------------------------------------------------------
 SHADERS="$GEN/shaders"
-if newer "$SHADERS/.stamp" "$GAMEFILES/common.rpf" "$GAMEFILES/default.xex" "$GEN/rpf.key" "$SRC/tools/build/rpf_extract.py"; then
+if newer "$SHADERS/.stamp" "$GAMEFILES/common.rpf" "$GAMEFILES/default.xex" "$HOST_BIN/xex_tool"; then
     rm -rf "$SHADERS"
-    python3 -I "$SRC/tools/build/rpf_extract.py" --shaders "$GEN/rpf.key" "$GAMEFILES/common.rpf" "$SHADERS"
+    "$HOST_BIN/xex_tool" rpf-shaders "$GAMEFILES/default.xex" "$GAMEFILES/common.rpf" "$SHADERS"
     "$HOST_BIN/xex_tool" shaders "$GAMEFILES/default.xex" "$SHADERS/xex"
     touch "$SHADERS/.stamp"
 fi
