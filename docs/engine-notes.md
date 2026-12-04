@@ -1697,8 +1697,8 @@ menu's per-update work (toggles, ground search, spawns) is throttled to 100-250 
   shows, so no overlay (F1 profiler included) appeared in gameplay. With a bridge surface,
   `ProcDrawImGui` now leaves the draw data for `ProcExecuteCommandList`, which records it over
   the swap chain image after the copy, offset by the letterbox. `shot.sh` reads the bridge
-  surface, so it doesn't show overlays; `test/desktop/screen.sh` (a compositor screenshot, with
-  `run-headless.sh SCREEN=1`) does.
+  surface, so it doesn't show overlays; `test/desktop/screen.sh` (a compositor screenshot, from a
+  `run-headless.sh` run) does.
 - **God mode**: `SET_PLAYER_INVINCIBLE`, `SET_CHAR_PROOFS` (bullet, fire, explosion, collision,
   melee) and the health topped up to 200: `SET_CHAR_HEALTH @player 150` read 200 again 1 s
   later, and the player stayed at 200 next to the explosion below.

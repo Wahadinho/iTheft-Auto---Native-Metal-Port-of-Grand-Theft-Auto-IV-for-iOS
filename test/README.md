@@ -33,9 +33,16 @@ live files to `build/run-x64/live/`).
 Named places for the live file `teleport` are in `locations.txt` (`docs/debugging.md`); e.g.
 `PRESHOT="echo dukes_expressway > live/teleport; sleep 8"`.
 `SIZE=1920x1080` sets the screen size (default 1280x720). `shot.sh` saves the game's frame only;
-for the screen as shown, imgui overlays such as the cheats menu included, run with `SCREEN=1`
-and take shots with `test/desktop/screen.sh <out.png>` (e.g. after `echo "open vehicles" >
+for the screen as shown, imgui overlays such as the cheats menu included, take shots with
+`test/desktop/screen.sh <out.png>` in `PRESHOT` (e.g. after `echo "open vehicles" >
 build/run-x64/live/cheat`).
+
+The virtual KWin runs in a session of its own (private D-Bus, `XDG_RUNTIME_DIR` under `/tmp`,
+KDE configuration), so it does not touch the desktop: on the desktop's bus it took over the
+global shortcuts (Alt+Tab), and its portals unmounted the desktop's document portal
+(`/run/user/<uid>/doc`, which Flatpak apps need). If that happened before this fix,
+`systemctl --user restart xdg-document-portal.service` brings the mount back; the shortcuts need
+a new login.
 
 ## Setups (`setups/`)
 
