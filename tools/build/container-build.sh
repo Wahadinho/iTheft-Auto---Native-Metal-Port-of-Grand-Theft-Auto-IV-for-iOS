@@ -2,9 +2,11 @@
 # Runs inside the build container (started by tools/build/build.sh).
 # The repository is mounted at /src, the player's game files (read-only) at /gamefiles.
 #
-#   container-build.sh <preset>
+#   container-build.sh <preset> [--bundle]
 #     linux-x64-dev | linux-x64-prod | linux-arm64-dev | linux-arm64-prod
 #     windows-x64-dev | windows-x64-prod
+#     --bundle: the engine bundle for reliberty-builder, without game files (stages 1a and 1b
+#               are skipped; tools/build/make_bundle.py packs build/<preset>-bundle/bundle)
 #
 # Everything derived from the game goes to build/generated/ and is never committed:
 #   rpf.key        RPF archive key, read from default.xex
@@ -13,7 +15,9 @@
 #   shader_cache.cpp  those shaders recompiled to SPIR-V (XenosRecomp)
 set -euo pipefail
 
-PRESET="${1:?usage: container-build.sh <preset>}"
+PRESET="${1:?usage: container-build.sh <preset> [--bundle]}"
+BUNDLE=0
+[ "${2:-}" = --bundle ] && BUNDLE=1
 SRC=/src
 BUILD="$SRC/build"
 GEN="$BUILD/generated"
@@ -54,13 +58,14 @@ case "$OS-$ARCH" in
     *) echo "Unknown preset $PRESET" >&2; exit 1 ;;
 esac
 TARGET_BUILD="$BUILD/$PRESET"
+[ "$BUNDLE" = 1 ] && TARGET_BUILD="$BUILD/$PRESET-bundle"
 
 log() { printf '\n\033[1;36m==> %s\033[0m\n' "$*"; }
 newer() { [ ! -e "$1" ] || [ -n "$(find "${@:2}" -newer "$1" -print -quit 2>/dev/null)" ]; }
 
 git config --global --add safe.directory '*'
 
-if [ ! -f "$GAMEFILES/default.xex" ] || [ ! -f "$GAMEFILES/common.rpf" ]; then
+if [ "$BUNDLE" = 0 ] && { [ ! -f "$GAMEFILES/default.xex" ] || [ ! -f "$GAMEFILES/common.rpf" ]; }; then
     echo "ERROR: default.xex and common.rpf are needed in the game files (see gamefiles/README.md)." >&2
     exit 1
 fi
@@ -76,10 +81,13 @@ fi
 log "Stage 1: host tools (XenonRecomp, XenosRecomp, xex_tool, file_to_c)"
 env -u PKG_CONFIG_LIBDIR cmake -S "$SRC/tools/hosttools" -B "$HOST_BUILD" -G Ninja \
     -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ > /dev/null
-env -u PKG_CONFIG_LIBDIR cmake --build "$HOST_BUILD" --target XenonRecomp XenosRecomp xex_tool file_to_c -j "$JOBS"
+env -u PKG_CONFIG_LIBDIR cmake --build "$HOST_BUILD" --target XenonRecomp XenosRecomp xex_tool file_to_c reliberty-builder -j "$JOBS"
 mkdir -p "$HOST_BIN" "$GEN"
 cp "$HOST_BUILD/XenonRecomp/XenonRecomp/XenonRecomp" "$HOST_BUILD/XenosRecomp/XenosRecomp/XenosRecomp" \
-    "$HOST_BUILD/xex_tool" "$HOST_BUILD/file_to_c/file_to_c" "$HOST_BIN/"
+    "$HOST_BUILD/xex_tool" "$HOST_BUILD/file_to_c/file_to_c" "$HOST_BUILD/builder/reliberty-builder" "$HOST_BIN/"
+
+# Stages 1a and 1b read the game files; the engine bundle is built without them.
+if [ "$BUNDLE" = 0 ]; then
 
 # ---------------------------------------------------------------------------
 # Stage 1a: RPF key and C++ from default.xex.
@@ -113,9 +121,9 @@ echo "$(ls "$GEN/ppc"/ppc_recomp.*.cpp | wc -l) ppc_recomp chunk(s)"
 # Stage 1b: GTA IV shaders -> shader_cache.cpp (XenosRecomp, HLSL -> SPIR-V via dxc).
 # ---------------------------------------------------------------------------
 SHADERS="$GEN/shaders"
-if newer "$SHADERS/.stamp" "$GAMEFILES/common.rpf" "$GAMEFILES/default.xex" "$GEN/rpf.key" "$SRC/tools/build/rpf_extract.py"; then
+if newer "$SHADERS/.stamp" "$GAMEFILES/common.rpf" "$GAMEFILES/default.xex" "$HOST_BIN/xex_tool"; then
     rm -rf "$SHADERS"
-    python3 -I "$SRC/tools/build/rpf_extract.py" --shaders "$GEN/rpf.key" "$GAMEFILES/common.rpf" "$SHADERS"
+    "$HOST_BIN/xex_tool" rpf-shaders "$GAMEFILES/default.xex" "$GAMEFILES/common.rpf" "$SHADERS"
     "$HOST_BIN/xex_tool" shaders "$GAMEFILES/default.xex" "$SHADERS/xex"
     touch "$SHADERS/.stamp"
 fi
@@ -130,6 +138,8 @@ if newer "$SHADER_STAMP" "$SHADERS/.stamp" "$HOST_BIN/XenosRecomp" "$SRC/tools/X
 else
     log "Stage 1b: shader cache is up to date"
 fi
+
+fi # BUNDLE = 0
 
 # ---------------------------------------------------------------------------
 # Stage 2: the game.
@@ -177,7 +187,19 @@ cmake -S "$SRC" -B "$TARGET_BUILD" -G Ninja \
     -DRELIBERTY_DEBUG_TOOLS="$DEBUG_TOOLS" \
     -DRELIBERTY_HOST_TOOLS_DIR="$HOST_BIN" \
     "-DRELIBERTY_HOST_DXC_TOOL=LD_LIBRARY_PATH=$DXC_DIR/lib/x64;$DXC_DIR/bin/x64/dxc-linux" \
+    -DRELIBERTY_ENGINE_BUNDLE=$([ "$BUNDLE" = 1 ] && echo ON || echo OFF) \
+    -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
     "${CMAKE_EXTRA[@]}"
+
+if [ "$BUNDLE" = 1 ]; then
+    log "Stage 2: building the engine bundle ($PRESET)"
+    # reliberty_recomp is the placeholder: building it checks that its compile command works.
+    cmake --build "$TARGET_BUILD" --target reliberty_engine reliberty_recomp -j "$JOBS"
+    python3 -I "$SRC/tools/build/make_bundle.py" --build "$TARGET_BUILD" --out "$TARGET_BUILD/bundle" \
+        --preset "$PRESET" --host-bin "$HOST_BIN" --dxc "$DXC_DIR" --src "$SRC"
+    log "Done: build/$PRESET-bundle/bundle"
+    exit 0
+fi
 
 log "Stage 2: building reliberty ($PRESET)"
 cmake --build "$TARGET_BUILD" --target reliberty -j "$JOBS"

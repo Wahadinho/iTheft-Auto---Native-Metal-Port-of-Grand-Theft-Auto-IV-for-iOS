@@ -39,7 +39,8 @@ gcc -shared -fPIC -O2 -o libreliberty_alias.so tools/wine/alias.c
 LD_PRELOAD=./libreliberty_alias.so wine reliberty.exe
 ```
 
-The RPF cipher on Windows is tiny-AES (AES-256-ECB, the same 16-pass transform); the Linux build keeps OpenSSL.
+The RPF cipher is tiny-AES (AES-256-ECB, 16 passes; `src/kernel/aes_ecb.cpp`) on every platform:
+no OpenSSL to link or ship.
 
 `tools/patches/apply.sh` applies (or refreshes) the submodule patches and their pinned commits
 on its own, for build paths that do not go through `tools/build/build.sh`.
@@ -50,16 +51,27 @@ on its own, for build paths that do not go through `tools/build/build.sh`.
    the commits pinned by the submodules. A clean submodule checkout on another commit is
    restored to the pin first. A checkout carrying an older committed version of the patch is
    reset and patched again; any other local changes there stop the build.
-2. Host tools are built (`tools/hosttools`): XenonRecomp, XenosRecomp, file_to_c and
-   `xex_tool`, which reads the RPF archive key and the embedded shaders from `default.xex`.
+2. Host tools are built (`tools/hosttools`): XenonRecomp, XenosRecomp, file_to_c,
+   `reliberty-builder` ([builder.md](builder.md)) and `xex_tool`, which reads the RPF archive key
+   and the embedded shaders from `default.xex` and extracts the shaders from `common.rpf`.
 3. From your game files, into `build/generated/` (never committed):
    - `rpf.key`: the archive key, found in `default.xex` by its SHA-1;
    - `ppc/`: the game's code recompiled to C++ (XenonRecomp, config `recomp/config/gta4.toml`);
-   - `shaders/`: the shader containers from `common.rpf` (`tools/build/rpf_extract.py`) and
-     `default.xex`;
+   - `shaders/`: the shader containers from `common.rpf` (`xex_tool rpf-shaders`) and
+     `default.xex` (`xex_tool shaders`);
    - `shader_cache.cpp`: those shaders recompiled to SPIR-V (XenosRecomp).
    Each step is skipped when its inputs have not changed.
-4. CMake builds the engine (`src/`) and the recompiled code (`recomp/`) for the preset.
+4. CMake builds the engine (`src/`, the static library `reliberty_engine`) and the recompiled
+   code (`recomp/`, `reliberty_recomp`) for the preset, and links them into `reliberty`. The engine
+   is linked as a whole archive: the generated code defines every guest function as a weak symbol,
+   which would not pull the engine's strong overrides (hooks) out of a normal archive.
+
+The engine never includes the generated headers. Its `<ppc/...>` headers are made by
+`tools/build/engine_ppc_headers.cmake`: the committed `recomp/config/ppc_config.h`, XenonRecomp's
+`ppc_context.h` template, and declarations of the guest functions `src/` names (`sub_XXXXXXXX`).
+That is what lets the engine be built without game files ([builder.md](builder.md)). The build
+checks that the `ppc_config.h` XenonRecomp generates is the committed one; when
+`recomp/config/gta4.toml` changes the config flags, copy `build/generated/ppc/ppc_config.h` over it.
 
 ## Layout
 

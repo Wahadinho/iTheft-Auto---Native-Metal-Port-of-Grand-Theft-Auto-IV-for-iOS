@@ -42,6 +42,10 @@ set(RELIBERTY_GENERATED_DIR "${CMAKE_SOURCE_DIR}/build/generated" CACHE PATH "Co
 # investigate rendering bugs. ON in the dev presets, OFF (compiled out) in release.
 option(RELIBERTY_DEBUG_TOOLS "Compile in the debugging tools" ON)
 
+# Engine bundle for reliberty-builder (issue #75): build the engine and its libraries without game
+# files; tools/build/make-bundle.sh packs them with the tools and the compile/link commands.
+option(RELIBERTY_ENGINE_BUNDLE "Build the engine bundle (no game files)" OFF)
+
 # Code-generation tools run on the build machine, so when cross-compiling they are native
 # builds supplied from outside this build tree (tools/build/container-build.sh builds them).
 set(RELIBERTY_HOST_TOOLS_DIR "" CACHE PATH "Directory containing native file_to_c (for cross-compiling)")

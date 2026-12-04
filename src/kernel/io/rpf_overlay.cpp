@@ -7,11 +7,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
-#ifndef _WIN32
-#include <openssl/evp.h>
-#else
 #include <kernel/aes_ecb.h>
-#endif
 #include <stb_image.h>
 #include <app.h>
 #include <kernel/memory.h>
@@ -62,26 +58,8 @@ namespace
     // AES-256-ECB applied 16 times to the whole 16-byte blocks (the RPF table of contents).
     bool Aes16(const std::array<uint8_t, 32>& key, std::vector<uint8_t>& data, bool encrypt)
     {
-        const int length = int(data.size() & ~size_t(15));
-#ifdef _WIN32
-        AesEcb256(key.data(), data.data(), size_t(length), encrypt);
+        AesEcb256(key.data(), data.data(), data.size(), encrypt);
         return true;
-#else
-        EVP_CIPHER_CTX* ctx = EVP_CIPHER_CTX_new();
-        bool ok = ctx != nullptr && EVP_CipherInit_ex(ctx, EVP_aes_256_ecb(), nullptr, key.data(), nullptr, encrypt ? 1 : 0) == 1 &&
-            EVP_CIPHER_CTX_set_padding(ctx, 0) == 1;
-        std::vector<uint8_t> out(length);
-        for (int i = 0; ok && i < 16; i++)
-        {
-            int outLength = 0;
-            ok = EVP_CipherInit_ex(ctx, nullptr, nullptr, nullptr, nullptr, encrypt ? 1 : 0) == 1 &&
-                EVP_CipherUpdate(ctx, out.data(), &outLength, data.data(), length) == 1 && outLength == length;
-            if (ok)
-                memcpy(data.data(), out.data(), length);
-        }
-        EVP_CIPHER_CTX_free(ctx);
-        return ok;
-#endif
     }
 
     std::optional<RpfOverlay::MenuScreens> g_menuScreens;
