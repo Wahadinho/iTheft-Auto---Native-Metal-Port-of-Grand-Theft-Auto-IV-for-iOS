@@ -264,6 +264,7 @@ namespace
         void PickFolder(std::string* target, const std::string& current);
         void OpenFolder(const fs::path& path);
         void Screenshot();
+        void FitWindow();
 
         bool PrimaryButton(const char* label, const ImVec2& size = ImVec2(0, 0), bool enabled = true);
         void StatusLine(int state, const std::string& text); // state: 1 ok, 0 working, -1 problem, 2 warning
@@ -276,6 +277,7 @@ namespace
         ImFont* m_font = nullptr;
         ImFont* m_titleFont = nullptr;
         float m_scale = 0; // display scale the fonts and textures were made for
+        float m_setupHeight = 0; // window height the setup screen needs (window coordinates)
         bool m_quit = false;
 
         fs::path m_bundle;
@@ -431,7 +433,7 @@ namespace
         io.LogFilename = nullptr;
         ImGui_ImplSDL3_InitForSDLRenderer(m_window, m_renderer);
         ApplyScale();
-        SDL_ShowWindow(m_window);
+        // Shown after the first frame, once the window is as tall as the form (FitWindow).
         return true;
     }
 
@@ -684,7 +686,27 @@ namespace
         Render::Draw(m_renderer, ImGui::GetDrawData());
         Screenshot();
         SDL_RenderPresent(m_renderer);
+        FitWindow();
         m_frame++;
+    }
+
+    // The window is never shorter than the setup form (it grows when Advanced opens): its height
+    // depends on the font size, the display scale and where the text wraps, so it is measured.
+    void App::FitWindow()
+    {
+        if (m_setupHeight > 0)
+        {
+            const int needed = int(std::ceil(m_setupHeight));
+            int minWidth = 0, minHeight = 0, width = 0, height = 0;
+            SDL_GetWindowMinimumSize(m_window, &minWidth, &minHeight);
+            if (minHeight != needed)
+                SDL_SetWindowMinimumSize(m_window, minWidth, needed);
+            SDL_GetWindowSize(m_window, &width, &height);
+            if (height < needed)
+                SDL_SetWindowSize(m_window, width, needed);
+        }
+        if (m_frame == 0)
+            SDL_ShowWindow(m_window);
     }
 
     void App::Header()
@@ -905,9 +927,11 @@ namespace
             StatusLine(2, m_notice);
         }
 
-        // The Build button at the bottom right.
+        // The Build button at the bottom right, with some room under it in the smallest window.
         const bool ready = game && game->ok && !m_output.empty() && spaceOk;
         const ImVec2 buttonSize(ImGui::GetFontSize() * 7, ImGui::GetFrameHeight() * 1.3f);
+        m_setupHeight = ImGui::GetCursorPosY() + ImGui::GetStyle().ItemSpacing.y * 2 + buttonSize.y +
+            ImGui::GetStyle().WindowPadding.y + ImGui::GetFontSize() * 0.75f;
         const float bottom = ImGui::GetWindowContentRegionMax().y - buttonSize.y;
         if (ImGui::GetCursorPosY() < bottom)
             ImGui::SetCursorPosY(bottom);
