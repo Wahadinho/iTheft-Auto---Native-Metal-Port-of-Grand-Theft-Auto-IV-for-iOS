@@ -26,9 +26,9 @@ toolchain/               clang and lld (llvm-mingw's Linux-hosted LLVM 23), thei
 sysroot/                 the system headers and libraries compiling and linking read (Ubuntu 24.04)
 ```
 
-The player needs nothing installed: on Linux, glibc 2.39 or newer (the game needs it anyway), and
+The player needs nothing installed: on Linux, glibc 2.38 or newer (the game needs it anyway), and
 zlib, zstd and libstdc++, which every desktop distribution has (the bundled clang and dxcompiler
-use them). About 365 MB for a dev bundle.
+use them). A prod bundle is 279 MB (71 MB as a zstd tar), a dev bundle 366 MB.
 
 How it is made (`container-build.sh --bundle`, `tools/build/make_bundle.py`):
 
