@@ -28,6 +28,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <deque>
 #include <fstream>
 #include <functional>
@@ -37,6 +38,10 @@
 #include <string>
 #include <string_view>
 #include <thread>
+
+#if defined(__x86_64__) || defined(__i386__)
+#include <cpuid.h>
+#endif
 
 namespace fs = std::filesystem;
 
@@ -215,6 +220,54 @@ namespace
         return path;
     }
 
+    // The processor's name, shortened ("AMD Ryzen 7 5700X", "Intel Core i7-13700K").
+    std::string CpuName()
+    {
+        static const std::string name = []
+        {
+            std::string text;
+#if defined(__x86_64__) || defined(__i386__)
+            unsigned regs[12] = {};
+            if (__get_cpuid_max(0x80000000, nullptr) >= 0x80000004)
+            {
+                for (unsigned i = 0; i < 3; i++)
+                    __get_cpuid(0x80000002 + i, &regs[i * 4], &regs[i * 4 + 1], &regs[i * 4 + 2], &regs[i * 4 + 3]);
+                text.assign(reinterpret_cast<const char*>(regs), sizeof(regs));
+                text.resize(strnlen(text.c_str(), text.size()));
+            }
+#elif defined(__linux__)
+            // Arm boards name the board, not the core ("Raspberry Pi 5 Model B Rev 1.0").
+            std::ifstream model("/proc/device-tree/model");
+            std::getline(model, text, '\0');
+#endif
+            for (const char* noise : { "(R)", "(TM)", "(tm)", " CPU" })
+            {
+                for (size_t at; (at = text.find(noise)) != std::string::npos;)
+                    text.erase(at, strlen(noise));
+            }
+            for (const char* tail : { " w/ ", " with ", " @ " })
+            {
+                if (const size_t at = text.find(tail); at != std::string::npos)
+                    text.resize(at);
+            }
+            // AMD desktop parts end in "8-Core Processor", others in "Processor".
+            if (const size_t at = text.find("-Core Processor"); at != std::string::npos)
+                text.resize(text.rfind(' ', at) == std::string::npos ? at : text.rfind(' ', at));
+            if (const size_t at = text.rfind(" Processor"); at != std::string::npos && at + 10 >= text.size())
+                text.resize(at);
+            std::string squeezed;
+            for (char c : text)
+            {
+                if (c != ' ' || (!squeezed.empty() && squeezed.back() != ' '))
+                    squeezed += c;
+            }
+            while (!squeezed.empty() && squeezed.back() == ' ')
+                squeezed.pop_back();
+            return squeezed.empty() ? std::string("Processor") : squeezed;
+        }();
+        return name;
+    }
+
     struct StepInfo
     {
         Builder::Step id;
@@ -267,8 +320,8 @@ namespace
         void FitWindow();
 
         bool PrimaryButton(const char* label, const ImVec2& size = ImVec2(0, 0), bool enabled = true);
-        void StatusLine(int state, const std::string& text); // state: 1 ok, 0 working, -1 problem, 2 warning
-        void SectionLabel(const char* text);
+        // state: 1 ok, 0 working, -1 problem, 2 warning, 3 not yet known; the tooltip shows on hover.
+        void StatusLine(int state, const std::string& text, const std::string& tooltip = {});
 
         SDL_Window* m_window = nullptr;
         SDL_Renderer* m_renderer = nullptr;
@@ -278,14 +331,13 @@ namespace
         ImFont* m_titleFont = nullptr;
         float m_scale = 0; // display scale the fonts and textures were made for
         float m_setupHeight = 0; // window height the setup screen needs (window coordinates)
+        float m_checksHeight = 0; // the setup screen's box of checks, as last drawn
         bool m_quit = false;
 
         fs::path m_bundle;
         std::string m_gameFiles, m_output;
         Builder::GameFilesMode m_mode = Builder::GameFilesMode::Link;
-        bool m_keepWork = false;
         int m_jobs = 0;
-        bool m_showAdvanced = false;
 
         Background<std::string, GameCheck> m_gameCheck;
         Background<std::string, SpaceCheck> m_spaceCheck;
@@ -433,7 +485,7 @@ namespace
         io.LogFilename = nullptr;
         ImGui_ImplSDL3_InitForSDLRenderer(m_window, m_renderer);
         ApplyScale();
-        // Shown after the first frame, once the window is as tall as the form (FitWindow).
+        // Shown after the second frame, once the window is as tall as the form (FitWindow).
         return true;
     }
 
@@ -690,7 +742,7 @@ namespace
         m_frame++;
     }
 
-    // The window is never shorter than the setup form (it grows when Advanced opens): its height
+    // The window is never shorter than the setup form, with room under its box of checks: its height
     // depends on the font size, the display scale and where the text wraps, so it is measured.
     void App::FitWindow()
     {
@@ -702,10 +754,12 @@ namespace
             if (minHeight != needed)
                 SDL_SetWindowMinimumSize(m_window, minWidth, needed);
             SDL_GetWindowSize(m_window, &width, &height);
-            if (height < needed)
+            // It opens exactly that tall (frame 1: the box of checks is measured in frame 0), so
+            // it fits screens of 720 lines; later it only grows.
+            if (height < needed || (m_frame == 1 && height != needed))
                 SDL_SetWindowSize(m_window, width, needed);
         }
-        if (m_frame == 0)
+        if (m_frame == 1)
             SDL_ShowWindow(m_window);
     }
 
@@ -722,16 +776,9 @@ namespace
         ImGui::Spacing();
     }
 
-    void App::SectionLabel(const char* text)
-    {
-        ImGui::Spacing();
-        ImGui::PushStyleColor(ImGuiCol_Text, kTealLight);
-        ImGui::TextUnformatted(text);
-        ImGui::PopStyleColor();
-    }
-
-    // A small mark before a line of text: a tick, a spinner, a cross or an exclamation mark.
-    void App::StatusLine(int state, const std::string& text)
+    // A small mark before a line of text: a tick, a spinner, a cross, an exclamation mark or a
+    // circle.
+    void App::StatusLine(int state, const std::string& text, const std::string& tooltip)
     {
         ImDrawList* draw = ImGui::GetWindowDrawList();
         const float size = ImGui::GetFontSize();
@@ -760,6 +807,9 @@ namespace
             draw->AddLine(ImVec2(center.x + size * 0.26f, center.y - size * 0.26f), ImVec2(center.x - size * 0.26f, center.y + size * 0.26f),
                 ImGui::GetColorU32(color), thickness);
             break;
+        case 3:
+            draw->AddCircle(center, size * 0.22f, ImGui::GetColorU32(kTextDim), 16, thickness * 0.8f);
+            break;
         default:
             color = kFlameLight;
             draw->AddLine(ImVec2(center.x, center.y - size * 0.34f), ImVec2(center.x, center.y + size * 0.1f), ImGui::GetColorU32(color), thickness);
@@ -773,6 +823,8 @@ namespace
         ImGui::TextUnformatted(text.c_str());
         ImGui::PopTextWrapPos();
         ImGui::PopStyleColor();
+        if (!tooltip.empty())
+            ImGui::SetItemTooltip("%s", tooltip.c_str());
     }
 
     bool App::PrimaryButton(const char* label, const ImVec2& size, bool enabled)
@@ -849,98 +901,109 @@ namespace
         }
         const auto& game = m_gameCheck.Get();
         const auto& space = m_spaceCheck.Get();
+        const ImGuiStyle& style = ImGui::GetStyle();
 
         ImGui::PushStyleColor(ImGuiCol_Text, kTextDim);
-        ImGui::TextWrapped("Builds reliberty for this computer from your copy of Grand Theft Auto IV for Xbox 360. "
-            "Nothing is downloaded or uploaded.");
+        ImGui::TextWrapped("Builds reliberty for this computer from your copy of Grand Theft Auto IV for Xbox 360.");
         ImGui::PopStyleColor();
+        ImGui::Spacing();
 
-        const float browseWidth = ImGui::CalcTextSize("Browse…").x + ImGui::GetStyle().FramePadding.x * 2;
-        auto folderRow = [&](const char* id, std::string* value, const char* hint)
+        // Label, path and Browse in one row; both labels in a column of the same width.
+        const float labelWidth = std::max(ImGui::CalcTextSize("Game files").x, ImGui::CalcTextSize("Install to").x) + style.ItemSpacing.x * 2;
+        const float browseWidth = ImGui::CalcTextSize("Browse…").x + style.FramePadding.x * 2;
+        auto folderRow = [&](const char* label, std::string* value, const char* hint)
         {
-            ImGui::PushID(id);
-            ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - browseWidth - ImGui::GetStyle().ItemSpacing.x);
+            ImGui::PushID(label);
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextUnformatted(label);
+            ImGui::SameLine(labelWidth + style.WindowPadding.x);
+            ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - browseWidth - style.ItemSpacing.x);
             ImGui::InputTextWithHint("##path", hint, value);
             ImGui::SameLine();
             if (ImGui::Button("Browse…"))
                 PickFolder(value, *value);
             ImGui::PopID();
         };
+        folderRow("Game files", &m_gameFiles, "The game disc's contents: default.xex, common.rpf, …");
+        folderRow("Install to", &m_output, "The folder to play from");
 
-        SectionLabel("Game files");
-        folderRow("game", &m_gameFiles, "The folder with the disc's contents: default.xex, common.rpf, …");
-        if (m_gameFiles.empty())
-            StatusLine(2, "Copy the contents of your game disc to a folder and choose it here.");
-        else if (!game)
-            StatusLine(0, "Checking default.xex…");
-        else
-            StatusLine(game->ok ? 1 : -1, game->message);
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted("The game files in the install folder:");
+        ImGui::SameLine();
+        auto toggle = [&](const char* label, Builder::GameFilesMode mode, const char* tooltip)
+        {
+            const bool selected = m_mode == mode;
+            ImGui::PushStyleColor(ImGuiCol_Button, selected ? kTealDark : Rgb(0x1F3F4A));
+            ImGui::PushStyleColor(ImGuiCol_Text, selected ? Rgb(0xFFFFFF) : kTextDim);
+            if (ImGui::Button(label, ImVec2(ImGui::GetFontSize() * 4, 0)))
+                m_mode = mode;
+            ImGui::PopStyleColor(2);
+            ImGui::SetItemTooltip("%s", tooltip);
+        };
+        toggle("Copy", Builder::GameFilesMode::Copy, game && game->ok ? ("A copy of the game files (" + FormatSize(game->size) + ")").c_str()
+                                                                       : "A copy of the game files");
+        ImGui::SameLine(0, style.ItemSpacing.x * 0.5f);
+        toggle("Link", Builder::GameFilesMode::Link, "A link to the game files, which stay where they are");
 
-        SectionLabel("Install to");
-        folderRow("output", &m_output, "The folder to play from");
+        // The compile threads and Build, then every check in one box. Both at the bottom of a
+        // window taller than the form (the box's height is the last frame's).
+        const ImVec2 buttonSize(ImGui::GetFontSize() * 7, ImGui::GetFrameHeight() * 1.3f);
+        const float bottomHeight = buttonSize.y + style.ItemSpacing.y + m_checksHeight;
+        m_setupHeight = ImGui::GetCursorPosY() + style.ItemSpacing.y + bottomHeight + style.WindowPadding.y + ImGui::GetFontSize() * 0.75f;
+        const float bottom = ImGui::GetWindowContentRegionMax().y - bottomHeight;
+        ImGui::SetCursorPosY(std::max(ImGui::GetCursorPosY() + style.ItemSpacing.y, bottom));
+
+        const int threads = SDL_GetNumLogicalCPUCores();
+        const std::string jobsLabel = m_jobs == 0 ? "auto compile threads"
+            : m_jobs == 1 ? "1 compile thread" : std::to_string(m_jobs) + " compile threads";
+        ImGui::SetCursorPosY(ImGui::GetCursorPosY() + (buttonSize.y - ImGui::GetFrameHeight()) * 0.5f);
+        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14);
+        ImGui::SliderInt("##jobs", &m_jobs, 0, threads, jobsLabel.c_str(), ImGuiSliderFlags_NoInput);
+        ImGui::SetItemTooltip("Compiles at a time. auto: %u here (processor threads - 1, limited by memory)", Builder::DefaultJobs());
+        ImGui::SameLine(ImGui::GetWindowContentRegionMax().x - buttonSize.x);
+        ImGui::SetCursorPosY(ImGui::GetCursorPosY() - (buttonSize.y - ImGui::GetFrameHeight()) * 0.5f);
+
         const uint64_t copySize = m_mode == Builder::GameFilesMode::Copy && game && game->ok ? game->size : 0;
         const uint64_t needed = Builder::kBuildSpace + copySize;
-        bool spaceOk = true;
-        if (m_output.empty())
-            StatusLine(2, "Choose a folder.");
-        else if (space && space->known)
-        {
-            spaceOk = space->available >= needed;
-            std::string text = FormatSize(space->available) + " free, " + FormatSize(needed) + " needed";
-            if (space->existingBuild)
-                text += ". The reliberty already there is replaced.";
-            else if (space->otherFiles)
-                text += ". The folder has other files; reliberty is added next to them.";
-            StatusLine(spaceOk ? (space->otherFiles && !space->existingBuild ? 2 : 1) : -1, text);
-        }
-
-        ImGui::Spacing();
-        ImGui::TextUnformatted("The game files in the install folder:");
-        int mode = m_mode == Builder::GameFilesMode::Copy ? 1 : 0;
-        ImGui::Indent();
-        ImGui::RadioButton("Link to them (they stay where they are)", &mode, 0);
-        ImGui::RadioButton(game && game->ok ? ("Copy them (" + FormatSize(game->size) + ")").c_str() : "Copy them", &mode, 1);
-        ImGui::Unindent();
-        m_mode = mode == 1 ? Builder::GameFilesMode::Copy : Builder::GameFilesMode::Link;
-
-        SectionLabel("This computer");
-        if (!m_vulkan)
-            StatusLine(0, "Looking for a graphics card…");
-        else
-            StatusLine(m_vulkan->ok ? 1 : 2, m_vulkan->text);
-        const unsigned jobs = m_jobs > 0 ? unsigned(m_jobs) : Builder::DefaultJobs();
-        StatusLine(1, FormatSize(Builder::PhysicalMemory()) + " of memory, " + std::to_string(SDL_GetNumLogicalCPUCores()) +
-            " processor threads: " + std::to_string(jobs) + " compiles at a time");
-
-        ImGui::Spacing();
-        if (ImGui::TreeNode("Advanced"))
-        {
-            ImGui::SetNextItemWidth(ImGui::GetFontSize() * 12);
-            ImGui::SliderInt("Compiles at a time", &m_jobs, 0, SDL_GetNumLogicalCPUCores(), m_jobs == 0 ? "automatic" : "%d");
-            ImGui::Checkbox("Keep the build files (generated code, objects and logs in .reliberty-build)", &m_keepWork);
-            ImGui::TreePop();
-        }
-
-        if (!m_notice.empty())
-        {
-            ImGui::Spacing();
-            StatusLine(2, m_notice);
-        }
-
-        // The Build button at the bottom right, with some room under it in the smallest window.
+        const bool spaceOk = space && space->known && space->available >= needed;
         const bool ready = game && game->ok && !m_output.empty() && spaceOk;
-        const ImVec2 buttonSize(ImGui::GetFontSize() * 7, ImGui::GetFrameHeight() * 1.3f);
-        m_setupHeight = ImGui::GetCursorPosY() + ImGui::GetStyle().ItemSpacing.y * 2 + buttonSize.y +
-            ImGui::GetStyle().WindowPadding.y + ImGui::GetFontSize() * 0.75f;
-        const float bottom = ImGui::GetWindowContentRegionMax().y - buttonSize.y;
-        if (ImGui::GetCursorPosY() < bottom)
-            ImGui::SetCursorPosY(bottom);
-        ImGui::SetCursorPosX(ImGui::GetWindowContentRegionMax().x - buttonSize.x);
         if (PrimaryButton("Build", buttonSize, ready) || (m_startNow && ready))
         {
             m_startNow = false;
             StartBuild();
         }
+
+        const float checksTop = ImGui::GetCursorPosY();
+        ImGui::BeginChild("checks", ImVec2(-1, 0), ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysUseWindowPadding);
+        const char* gameText = "Supported version of Grand Theft Auto IV for Xbox 360";
+        if (m_gameFiles.empty())
+            StatusLine(3, gameText, "Copy the contents of your game disc to a folder and choose it above.");
+        else if (!game)
+            StatusLine(0, gameText);
+        else
+            StatusLine(game->ok ? 1 : -1, gameText, game->message);
+
+        if (m_output.empty() || !space || !space->known)
+            StatusLine(m_output.empty() ? 3 : 0, "Free space in the install folder");
+        else
+            StatusLine(spaceOk ? 1 : -1, FormatSize(space->available) + " free, " + FormatSize(needed) + " needed",
+                "3 GB for the build" + std::string(copySize != 0 ? ", the rest for the copied game files" : ""));
+        if (space && space->existingBuild)
+            StatusLine(2, std::string("Existing ") + kGameExe + " will be replaced");
+        else if (space && space->otherFiles)
+            StatusLine(2, "The install folder has other files in it");
+
+        std::string computer = CpuName() + ", " + std::to_string(threads) + " threads, " + FormatSize(Builder::PhysicalMemory()) + " RAM, ";
+        if (!m_vulkan)
+            StatusLine(0, computer + "looking for a GPU…");
+        else
+            StatusLine(m_vulkan->ok ? 1 : 2, computer + m_vulkan->text,
+                m_vulkan->ok ? std::string() : "The game needs a GPU with Vulkan 1.2: install or update the graphics driver.");
+
+        if (!m_notice.empty())
+            StatusLine(2, m_notice);
+        ImGui::EndChild();
+        m_checksHeight = ImGui::GetCursorPosY() - checksTop - style.ItemSpacing.y;
     }
 
     void App::StartBuild()
@@ -960,7 +1023,6 @@ namespace
         options.gameFiles = StringPath(m_gameFiles);
         options.output = StringPath(m_output);
         options.gameFilesMode = m_mode;
-        options.keepWork = m_keepWork;
         options.jobs = unsigned(std::max(0, m_jobs));
         options.cancel = &m_cancel;
         m_builtOutput = options.output;
@@ -1037,8 +1099,6 @@ namespace
             std::string label = step.label;
             if (step.id == Builder::Step::PlaceGameFiles)
                 label = m_mode == Builder::GameFilesMode::Copy ? "Copy the game files" : "Link the game files";
-            if (step.id == Builder::Step::CleanUp && m_keepWork)
-                continue;
             if (int(step.id) < int(progress.id))
                 StatusLine(1, label);
             else if (step.id == progress.id)

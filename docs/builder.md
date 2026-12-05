@@ -87,13 +87,16 @@ memory views) and a Vulkan driver.
 
 `reliberty-builder` (`tools/builder/gui/`) is what players start: SDL3 and Dear ImGui drawn with
 SDL_Renderer, so it needs no particular GPU support (Direct3D, OpenGL or software, whatever SDL
-finds). One screen asks for the game folder (its `default.xex` is checked as soon as it is
-chosen), the install folder (free space against 3 GB, plus the game files when they are copied)
-and whether the game files are linked or copied, and shows whether a Vulkan 1.2 device was found
-(the game's requirement; only a warning) and how many compiles run at once. Building shows the
-steps, an overall bar, the compiled files and Cancel, which stops the running tools (a process
-group on Linux, a job object on Windows). The work folder stays after a cancel or a failure, so
-the next build continues where it stopped. The last screen has Play (starts the game detached
+finds). One screen holds the game folder and the install folder (label, path and Browse in one
+row each), Copy or Link for the game files, the compile threads (auto, or 1 to the processor
+threads) and Build. Under them one box lists the checks, each one line with the details on hover:
+a supported `default.xex` (checked as soon as the folder is chosen), free space against 3 GB plus
+the game files when they are copied, a warning when a `reliberty` executable is already there,
+and the processor, threads, memory and best Vulkan 1.2 GPU (no GPU is only a warning). The window
+opens as tall as that form (about 510 lines at 100%), so it fits 1280x720 handhelds. Building
+shows the steps, an overall bar, the compiled files (when there is room) and Cancel, which stops
+the running tools (a process group on Linux, a job object on Windows). The work folder stays
+after a cancel or a failure, so the next build continues where it stopped. The last screen has Play (starts the game detached
 and closes the builder), Open folder and the warning not to share the folder.
 
 - The form's values are kept in SDL's preference folder (`reliberty/builder/settings.ini` under

@@ -7,7 +7,7 @@ namespace VulkanCheck
     struct Result
     {
         bool ok = false;
-        std::string text; // the GPU and its Vulkan version, or what is missing
+        std::string text; // the GPU and its Vulkan version, or what is missing (short, for one line)
     };
 
     // Whether the game can run here: a Vulkan loader with a device that supports Vulkan 1.2

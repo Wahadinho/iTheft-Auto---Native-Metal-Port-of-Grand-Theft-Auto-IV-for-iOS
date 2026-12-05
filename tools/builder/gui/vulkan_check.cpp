@@ -23,9 +23,9 @@ namespace VulkanCheck
                 break;
         }
         if (loader == nullptr)
-            return { false, "No Vulkan driver is installed. Install your graphics driver." };
+            return { false, "no Vulkan driver" };
 
-        Result result{ false, "No graphics card with Vulkan 1.2 was found. Update your graphics driver." };
+        Result result{ false, "no GPU with Vulkan 1.2" };
         auto getProc = reinterpret_cast<PFN_vkGetInstanceProcAddr>(SDL_LoadFunction(loader, "vkGetInstanceProcAddr"));
         auto createInstance = getProc != nullptr
             ? reinterpret_cast<PFN_vkCreateInstance>(getProc(nullptr, "vkCreateInstance")) : nullptr;
@@ -72,10 +72,14 @@ namespace VulkanCheck
                 if (found)
                 {
                     result.ok = true;
-                    result.text = std::string(best.deviceName) + ", Vulkan " + std::to_string(VK_API_VERSION_MAJOR(best.apiVersion)) +
+                    // Without the driver Mesa appends ("AMD Radeon 760M Graphics (RADV PHOENIX)").
+                    std::string name = best.deviceName;
+                    if (const size_t paren = name.find(" ("); paren != std::string::npos && name.back() == ')')
+                        name.resize(paren);
+                    result.text = name + ", Vulkan " + std::to_string(VK_API_VERSION_MAJOR(best.apiVersion)) +
                         "." + std::to_string(VK_API_VERSION_MINOR(best.apiVersion));
                     if (best.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU)
-                        result.text += " (a software renderer: the game will be very slow)";
+                        result.text += " (software: the game will be very slow)";
                 }
             }
             if (destroy != nullptr)
