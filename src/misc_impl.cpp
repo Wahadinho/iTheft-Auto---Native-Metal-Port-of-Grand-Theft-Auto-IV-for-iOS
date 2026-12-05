@@ -57,19 +57,7 @@ GUEST_FUNCTION_HOOK(sub_826DF680, memcpy);
 // GUEST_FUNCTION_HOOK(sub_831CF660, memcpy);
 // GUEST_FUNCTION_HOOK(sub_826DFAA0, memcpy);
 GUEST_FUNCTION_HOOK(sub_826DE940, memmove);
-// #region agent log
-extern void AgentNoteMemset(uint32_t guest, uint32_t size, uint32_t lr);
-static void GuestMemset(void* dest, int value, size_t size)
-{
-    if (dest != nullptr && (value & 0xFF) == 0xDD && size > 0 && g_memory.IsInMemoryRange(dest))
-    {
-        const uint32_t lr = g_ppcContext ? uint32_t(g_ppcContext->lr) : 0;
-        AgentNoteMemset(g_memory.MapVirtual(dest), size > 0xFFFFFFFFu ? 0xFFFFFFFFu : uint32_t(size), lr);
-    }
-    memset(dest, value, size);
-}
-// #endregion
-GUEST_FUNCTION_HOOK(sub_826DFD40, GuestMemset);
+GUEST_FUNCTION_HOOK(sub_826DFD40, memset);
 GUEST_FUNCTION_HOOK(sub_826DEA00, memcpy_s);
 // GUEST_FUNCTION_HOOK(sub_831CCAA0, memset);
 

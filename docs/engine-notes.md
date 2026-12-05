@@ -1249,6 +1249,13 @@ The only skipped null call in that log came just before the freeze: `lr=0x828E45
 functor copied from `obj+576 +72`, the member earlier sessions logged as freed (`0xDDDDDDDD` at
 `+576`); possibly the use-after-free that leaves the chains inconsistent.
 
+The tracking behind those logs (frees in the `0xA4E00000`-`0xA5000000` pool with their caller,
+the last 16 `0xDD` memsets, frees of the `0x82F9F230` singleton, appended to `crash-571f5a.ndjson`)
+was removed on 2026-12-05 (issue #92): it ran in every build, prod included, and wrote to fixed
+paths. f67fcf9, 9ca0617 and 978db84 have it, to bring back if the use-after-free returns. The fixes
+from that work stay: the skipped calls outside the executable, the skipped free with a bad heap
+header (`sub_827DA068`), the clamped list counts (`sub_828E29E8`) and the dropped index binding.
+
 ## Camera look input and 1:1 look (2026-11-25, issue #26)
 
 - **Pad path.** `rage::ioPad::Update` (`0x828690C8`) keeps the top byte of each stick axis
