@@ -1622,6 +1622,30 @@ aside; the user found it smooth. The host frame limiter is no longer used at 60 
 it). Live file `display_sync` (off | rate | full) and switch `DISPLAY_SYNC_LOG` in
 `docs/debugging.md`.
 
+### Windows without present wait: vblank events (2026-12-05, issue #86)
+
+AMD's Windows driver (RX 9060 XT, 32.0.31044.16) has no `VK_KHR_present_wait`, so none of the
+above ran on Windows: the vblank was the free 60.000 Hz timer and presents went straight to a
+FIFO swap chain. At 4K 120 Hz at 60 fps (bookmark `2026-12-05 03:44`, in a car, GPU 13.9 ms) the
+frames were p50 16.7, p95 ~19.4 ms against a flat 16.67 on Linux.
+
+Without present wait the refreshes now come from the OS: a thread (time-critical priority) calls
+`D3DKMTWaitForVerticalBlankEvent` (gdi32, resolved at run time; the adapter and vidpn source
+opened with `D3DKMTOpenAdapterFromGdiDisplayName` from the window's monitor, reopened when the
+window moves to another display or a wait fails) and feeds each vblank time to the refresh
+measurement and the phase filter that the shown times feed with present wait. The present thread
+then runs as with present wait (release points, slack, vblank delay). The phase is the vblank
+itself rather than a shown time; with the release 1 ms after it, the frame flips (or DWM
+composites it) at the next refresh. There are no shown times, so the 5 s summary counts the
+refreshes between releases (`released for 0/1/2/3/4+ refreshes`, `phase ... (vblank events)`).
+The release hold and the vblank thread sleep on a high resolution waitable timer on Windows:
+`Sleep` and the standard library's sleeps wake on the 1 ms tick (`timeBeginPeriod(1)`) at best.
+
+Result on the real Windows host at that bookmark: frames p50 16.7, p95 16.9-17.0, p99 17.1-17.3
+(GPU 13.8-14.1 ms); 298-300 of 300 frames released 2 refreshes apart per 5 s, late ones only
+on loads and streaming hitches. The vblank events measured 119.998 Hz; the phase drifts slowly
+(~0.05 ms per 5 s) and the filter follows it.
+
 ## Script commands from the host (2026-11-28, issue #51)
 
 Mission scripts drive the game through named commands, and the host can call them the same way

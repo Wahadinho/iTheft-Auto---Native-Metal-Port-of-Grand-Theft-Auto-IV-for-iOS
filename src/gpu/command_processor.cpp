@@ -958,7 +958,7 @@ namespace
         while (true)
         {
             next = DisplaySync::NextVblank(next);
-            std::this_thread::sleep_until(steady_clock::time_point(nanoseconds(next)));
+            DisplaySync::WaitUntil(next);
             DispatchInterrupt(0, 2);
         }
     }

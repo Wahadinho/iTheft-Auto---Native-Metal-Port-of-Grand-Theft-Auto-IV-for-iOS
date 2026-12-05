@@ -1878,10 +1878,12 @@ static std::deque<PresentJob> g_presentJobs;
 static uint64_t g_presentSerial = 0;    // jobs queued (command processor)
 static uint64_t g_presentedSerial = 0;  // jobs done (g_presentMutex)
 static std::atomic<bool> g_presentFailed{ false };
+// Without present wait, the display sync's refreshes come from the OS's vblank events (Windows).
+static bool g_vblankEvents = false;
 
 static bool UsePresentThread()
 {
-    return g_capabilities.presentWait;
+    return g_capabilities.presentWait || g_vblankEvents;
 }
 
 static bool PresentFrame(uint32_t backBuffer, uint32_t slot)
@@ -2250,6 +2252,10 @@ bool Video::CreateHostDevice(const char *sdlVideoDriver, bool graphicsApiRetry)
     }
 
     g_swapChain = g_queue->createSwapChain(GameWindow::s_renderWindow, bufferCount, BACKBUFFER_FORMAT, Config::MaxFrameLatency);
+#ifdef _WIN32
+    if (!g_capabilities.presentWait)
+        g_vblankEvents = DisplaySync::StartVblankEvents(GameWindow::s_renderWindow);
+#endif
     if (UsePresentThread())
     {
         // Up to MAX_QUEUED_PRESENTS frames wait on the present thread when the next image is

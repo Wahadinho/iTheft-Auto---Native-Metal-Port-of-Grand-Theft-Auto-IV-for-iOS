@@ -14,6 +14,10 @@
 #include <string>
 #include <thread>
 
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
 namespace DisplaySync
 {
 namespace
@@ -44,11 +48,16 @@ namespace
         int64_t presented;
     };
 
+    // Refresh times come from vblank events of the OS (Windows without present wait) instead of
+    // the shown times of presents.
+    std::atomic<bool> g_vblankEvents{ false };
+
     std::mutex g_mutex;  // everything below
     std::deque<Pending> g_pending;
     std::function<int(uint64_t)> g_poll;
     bool g_watcherStarted = false;
     int64_t g_lastShown = 0;
+    int64_t g_lastSample = 0;  // the previous refresh time fed to the phase
     uint32_t g_samples = 0;
     // The refresh measured from the shown times: refreshes counted since g_measureStart.
     int64_t g_measureStart = 0;
@@ -99,6 +108,21 @@ namespace
 
     void SleepUntil(int64_t ns)
     {
+#ifdef _WIN32
+        // Sleep() and the standard library's sleeps wake on the 1 ms timer tick at best (often a
+        // tick later); a high resolution waitable timer wakes within ~0.1 ms.
+        thread_local HANDLE s_timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+        const int64_t left = ns - Now();
+        if (left <= 0)
+            return;
+        LARGE_INTEGER due;
+        due.QuadPart = -std::max<int64_t>(left / 100, 1);  // relative, in 100 ns units
+        if (s_timer != nullptr && SetWaitableTimer(s_timer, &due, 0, nullptr, nullptr, FALSE))
+        {
+            WaitForSingleObject(s_timer, INFINITE);
+            return;
+        }
+#endif
         std::this_thread::sleep_until(std::chrono::steady_clock::time_point(std::chrono::nanoseconds(ns)));
     }
 
@@ -115,18 +139,18 @@ namespace
         }
     }
 
-    // A present reached the screen at `t` (watcher thread, g_mutex held).
-    void OnShown(int64_t t)
+    // A refresh at `t`, from a shown present or a vblank event (g_mutex held): measures the
+    // refresh rate and follows the phase.
+    void OnRefreshSample(int64_t t)
     {
         const int64_t refresh = g_refresh.load();
         if (refresh == 0)
             return;
 
-        if (g_lastShown != 0)
+        if (g_lastSample != 0)
         {
-            const int64_t delta = t - g_lastShown;
+            const int64_t delta = t - g_lastSample;
             const int64_t refreshes = std::llround(double(delta) / double(refresh));
-            g_shown[std::clamp<int64_t>(refreshes, 0, 4)]++;
 
             // The display mode can be off (gamescope's X11 mode says 119.976 Hz on a 120 Hz
             // output): measure it over a growing window of refreshes and use that.
@@ -156,11 +180,7 @@ namespace
             g_measureStart = t;
             g_measureRefreshes = 0;
         }
-        g_lastShown = t;
-
-        static const bool s_log = Debug::Get("DISPLAY_SYNC_LOG") != nullptr;
-        if (s_log)
-            LOGF_IMPL(Utility, "DisplaySync", "shown at {:.3f} ms of the refresh, phase {:.3f}", Mod(t, refresh) / 1e6, g_phase.load() / 1e6);
+        g_lastSample = t;
 
         // The reports jitter: under gamescope they are its composite times, spread over ~3 ms and
         // shifting as it adapts its timing. Releases go out ~7 ms before the next composite, so
@@ -197,6 +217,25 @@ namespace
             g_phaseKnown = true;
     }
 
+    // A present reached the screen at `t` (watcher thread, g_mutex held).
+    void OnShown(int64_t t)
+    {
+        const int64_t refresh = g_refresh.load();
+        if (refresh == 0)
+            return;
+
+        if (g_lastShown != 0)
+            g_shown[std::clamp<int64_t>(std::llround(double(t - g_lastShown) / double(refresh)), 0, 4)]++;
+        g_lastShown = t;
+
+        static const bool s_log = Debug::Get("DISPLAY_SYNC_LOG") != nullptr;
+        if (s_log)
+            LOGF_IMPL(Utility, "DisplaySync", "shown at {:.3f} ms of the refresh, phase {:.3f}", Mod(t, refresh) / 1e6, g_phase.load() / 1e6);
+
+        if (!g_vblankEvents)
+            OnRefreshSample(t);
+    }
+
     void ReadMode()
     {
         if (!Debug::kEnabled)
@@ -219,15 +258,27 @@ namespace
         std::lock_guard lock(g_mutex);
         const int64_t refresh = g_refresh.load();
         const int64_t period = FramePeriod(refresh);
-        LOGF_IMPL(Utility, "DisplaySync", "mode {} refresh {:.3f} Hz, vblank {:.3f} ms, phase {} | shown for 0/1/2/3/4+ refreshes: {} {} {} {} {} | hold {:.2f} ms avg over {}, {} late, {} vblanks delayed",
+        LOGF_IMPL(Utility, "DisplaySync", "mode {} refresh {:.3f} Hz, vblank {:.3f} ms, phase {}{} | {} for 0/1/2/3/4+ refreshes: {} {} {} {} {} | hold {:.2f} ms avg over {}, {} late, {} vblanks delayed",
             kModeNames[int(g_mode.load())], refresh ? 1e9 / double(refresh) : 0.0, (period ? period : kGameFrame) / 1e6,
-            g_phaseKnown ? fmt::format("{:.2f} ms", g_phase.load() / 1e6) : std::string("unknown"),
-            g_shown[0], g_shown[1], g_shown[2], g_shown[3], g_shown[4], g_holds ? g_holdNs / 1e6 / g_holds : 0.0, g_holds, g_late, g_vblankDelays);
+            g_phaseKnown ? fmt::format("{:.2f} ms", g_phase.load() / 1e6) : std::string("unknown"), g_vblankEvents ? " (vblank events)" : "",
+            g_vblankEvents ? "released" : "shown", g_shown[0], g_shown[1], g_shown[2], g_shown[3], g_shown[4], g_holds ? g_holdNs / 1e6 / g_holds : 0.0, g_holds, g_late, g_vblankDelays);
         g_late = 0;
         g_vblankDelays = 0;
         std::fill(std::begin(g_shown), std::end(g_shown), 0u);
         g_holdNs = 0;
         g_holds = 0;
+    }
+
+    void WatcherThread();
+
+    // g_mutex held.
+    void StartWatcher()
+    {
+        if (!g_watcherStarted)
+        {
+            g_watcherStarted = true;
+            std::thread(WatcherThread).detach();
+        }
     }
 
     void WatcherThread()
@@ -278,6 +329,114 @@ namespace
                 OnShown(t);
         }
     }
+
+#ifdef _WIN32
+    // Vblank events from the display driver (gdi32's D3DKMT calls, declared here as in
+    // d3dkmthk.h). The thread waits for each vblank of the window's display and feeds its time.
+    namespace Kmt
+    {
+        struct OpenAdapterFromGdiDisplayName { WCHAR deviceName[32]; UINT adapter; LUID adapterLuid; UINT vidPnSourceId; };
+        struct WaitForVerticalBlankEvent { UINT adapter; UINT device; UINT vidPnSourceId; };
+        struct CloseAdapter { UINT adapter; };
+
+        LONG(APIENTRY* g_open)(OpenAdapterFromGdiDisplayName*);
+        LONG(APIENTRY* g_wait)(const WaitForVerticalBlankEvent*);
+        LONG(APIENTRY* g_close)(const CloseAdapter*);
+    }
+
+    struct VblankAdapter
+    {
+        HMONITOR monitor = nullptr;
+        Kmt::OpenAdapterFromGdiDisplayName open{};
+    };
+
+    // The adapter showing `window` (its display's vidpn source); false when it cannot be opened.
+    bool OpenVblankAdapter(HWND window, VblankAdapter& adapter)
+    {
+        const HMONITOR monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
+        MONITORINFOEXW info{};
+        info.cbSize = sizeof(info);
+        if (monitor == nullptr || !GetMonitorInfoW(monitor, &info))
+            return false;
+
+        VblankAdapter opened;
+        opened.monitor = monitor;
+        static_assert(sizeof(opened.open.deviceName) == sizeof(info.szDevice));
+        memcpy(opened.open.deviceName, info.szDevice, sizeof(info.szDevice));
+        const LONG status = Kmt::g_open(&opened.open);
+
+        std::string name;
+        for (const WCHAR* c = info.szDevice; *c != 0; c++)
+            name += char(*c < 0x80 ? *c : '?');
+        if (status != 0)
+        {
+            LOGF_IMPL(Utility, "DisplaySync", "no vblank events for {}: D3DKMTOpenAdapterFromGdiDisplayName failed (0x{:08X})", name, uint32_t(status));
+            return false;
+        }
+        LOGF_IMPL(Utility, "DisplaySync", "vblank events from {} (vidpn source {})", name, opened.open.vidPnSourceId);
+        adapter = opened;
+        return true;
+    }
+
+    void CloseVblankAdapter(VblankAdapter& adapter)
+    {
+        if (adapter.monitor != nullptr)
+        {
+            const Kmt::CloseAdapter close{ adapter.open.adapter };
+            Kmt::g_close(&close);
+            adapter.monitor = nullptr;
+        }
+    }
+
+    void OnVblank(int64_t t)
+    {
+        std::lock_guard lock(g_mutex);
+        OnRefreshSample(t);
+    }
+
+    void VblankEventThread(HWND window, VblankAdapter adapter)
+    {
+        // Woken by the vblank interrupt: the sooner it runs, the closer its time to the vblank.
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+
+        int64_t nextCheck = Now() + 1'000 * kMs;
+        uint32_t failures = 0;
+        while (true)
+        {
+            // Follow the window to another display.
+            const int64_t now = Now();
+            if (now >= nextCheck || adapter.monitor == nullptr)
+            {
+                nextCheck = now + 1'000 * kMs;
+                if (adapter.monitor != MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST))
+                {
+                    CloseVblankAdapter(adapter);
+                    if (!OpenVblankAdapter(window, adapter))
+                    {
+                        std::this_thread::sleep_for(std::chrono::seconds(1));
+                        continue;
+                    }
+                    std::lock_guard lock(g_mutex);
+                    g_lastSample = 0;
+                }
+            }
+
+            const Kmt::WaitForVerticalBlankEvent wait{ adapter.open.adapter, 0, adapter.open.vidPnSourceId };
+            const LONG status = Kmt::g_wait(&wait);
+            const int64_t t = Now();
+            if (status != 0)
+            {
+                // Display off, mode change or adapter lost: reopen in a while.
+                if (failures++ < 5)
+                    LOGF_IMPL(Utility, "DisplaySync", "D3DKMTWaitForVerticalBlankEvent failed (0x{:08X})", uint32_t(status));
+                CloseVblankAdapter(adapter);
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                continue;
+            }
+            OnVblank(t);
+        }
+    }
+#endif
 }
 
 void SetRefreshRate(double hz, const char* source)
@@ -289,6 +448,7 @@ void SetRefreshRate(double hz, const char* source)
         std::lock_guard lock(g_mutex);
         g_samples = 0;
         g_lastShown = 0;
+        g_lastSample = 0;
         LOGF_IMPL(Utility, "DisplaySync", "refresh {:.3f} Hz ({}), vblank {}", hz, source,
             FramePeriod(refresh) ? fmt::format("{:.3f} ms", FramePeriod(refresh) / 1e6) : std::string("60.000 Hz (not a multiple of 60)"));
     }
@@ -358,9 +518,13 @@ void BeforePresent(bool vsync, int64_t ready, const std::function<void()>& poll)
         }
     }
     SleepUntil(release, poll);
+    // With vblank events there are no shown times: count the refreshes between releases instead.
+    const int64_t lastRelease = g_lastRelease;
     g_lastRelease = release;
 
     std::lock_guard lock(g_mutex);
+    if (g_vblankEvents && lastRelease != 0)
+        g_shown[std::clamp<int64_t>(std::llround(double(release - lastRelease) / double(refresh)), 0, 4)]++;
     g_holdNs += release - now;
     g_holds++;
     g_late += late;
@@ -374,11 +538,7 @@ void AfterPresent(uint64_t presentId, std::function<int(uint64_t)> poll)
     g_pending.push_back({ presentId, Now() });
     if (g_pending.size() > 16)
         g_pending.pop_front();
-    if (!g_watcherStarted)
-    {
-        g_watcherStarted = true;
-        std::thread(WatcherThread).detach();
-    }
+    StartWatcher();
 }
 
 void Reset()
@@ -386,5 +546,41 @@ void Reset()
     std::lock_guard lock(g_mutex);
     g_pending.clear();
     g_lastShown = 0;
+    g_lastSample = 0;
+}
+
+bool StartVblankEvents(void* window)
+{
+#ifdef _WIN32
+    const HMODULE gdi = GetModuleHandleW(L"gdi32.dll") ? GetModuleHandleW(L"gdi32.dll") : LoadLibraryW(L"gdi32.dll");
+    if (gdi == nullptr)
+        return false;
+    Kmt::g_open = reinterpret_cast<decltype(Kmt::g_open)>(GetProcAddress(gdi, "D3DKMTOpenAdapterFromGdiDisplayName"));
+    Kmt::g_wait = reinterpret_cast<decltype(Kmt::g_wait)>(GetProcAddress(gdi, "D3DKMTWaitForVerticalBlankEvent"));
+    Kmt::g_close = reinterpret_cast<decltype(Kmt::g_close)>(GetProcAddress(gdi, "D3DKMTCloseAdapter"));
+    if (Kmt::g_open == nullptr || Kmt::g_wait == nullptr || Kmt::g_close == nullptr)
+    {
+        LOG_IMPL(Utility, "DisplaySync", "no vblank events: gdi32 lacks the D3DKMT calls");
+        return false;
+    }
+
+    VblankAdapter adapter;
+    if (!OpenVblankAdapter(HWND(window), adapter))
+        return false;
+
+    g_vblankEvents = true;
+    std::thread(VblankEventThread, HWND(window), adapter).detach();
+    std::lock_guard lock(g_mutex);
+    StartWatcher();
+    return true;
+#else
+    (void)window;
+    return false;
+#endif
+}
+
+void WaitUntil(int64_t ns)
+{
+    SleepUntil(ns);
 }
 }
