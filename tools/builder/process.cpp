@@ -6,6 +6,7 @@
 #include <fstream>
 #else
 #include <fcntl.h>
+#include <signal.h>
 #include <spawn.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -14,7 +15,9 @@ extern char** environ;
 #endif
 
 #include <cerrno>
+#include <chrono>
 #include <cstring>
+#include <thread>
 
 namespace Builder
 {
@@ -76,7 +79,8 @@ namespace Builder
         }
     }
 
-    int RunProcess(const std::vector<std::string>& argv, const std::filesystem::path& log, const Environment& env)
+    int RunProcess(const std::vector<std::string>& argv, const std::filesystem::path& log, const Environment& env,
+        const std::atomic<bool>* cancel)
     {
         std::wstring line;
         for (const auto& arg : argv)
@@ -150,22 +154,75 @@ namespace Builder
         startup.StartupInfo.hStdError = output;
         startup.lpAttributeList = attributes;
 
+        // A job holds the program and whatever it starts (clang starts lld), so a cancel, or the
+        // builder exiting, stops all of them. It starts suspended until it is in the job.
+        HANDLE job = CreateJobObjectW(nullptr, nullptr);
+        if (job != nullptr)
+        {
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits));
+        }
+
         PROCESS_INFORMATION process{};
         const BOOL started = CreateProcessW(nullptr, line.data(), nullptr, nullptr, TRUE,
-            CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT, block.data(), nullptr,
-            &startup.StartupInfo, &process);
+            CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW | CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT, block.data(),
+            nullptr, &startup.StartupInfo, &process);
         DeleteProcThreadAttributeList(attributes);
         CloseHandle(output);
         CloseHandle(input);
         if (!started)
+        {
+            if (job != nullptr)
+                CloseHandle(job);
             return -1;
+        }
+        if (job != nullptr)
+            AssignProcessToJobObject(job, process.hProcess);
+        ResumeThread(process.hThread);
 
-        WaitForSingleObject(process.hProcess, INFINITE);
+        while (WaitForSingleObject(process.hProcess, 100) == WAIT_TIMEOUT)
+        {
+            if (cancel != nullptr && cancel->load())
+            {
+                if (job == nullptr || !TerminateJobObject(job, 1))
+                    TerminateProcess(process.hProcess, 1);
+                WaitForSingleObject(process.hProcess, INFINITE);
+                break;
+            }
+        }
         DWORD code = 0;
         GetExitCodeProcess(process.hProcess, &code);
         CloseHandle(process.hThread);
         CloseHandle(process.hProcess);
+        if (job != nullptr)
+            CloseHandle(job);
         return int(code);
+    }
+
+    bool StartDetached(const std::filesystem::path& program, const std::filesystem::path& directory)
+    {
+        std::wstring line;
+        AppendQuoted(line, program.wstring());
+        STARTUPINFOW startup{};
+        startup.cb = sizeof(startup);
+        PROCESS_INFORMATION process{};
+        // As if started from Explorer: no handles inherited, out of any job of the builder's.
+        if (!CreateProcessW(program.wstring().c_str(), line.data(), nullptr, nullptr, FALSE,
+                CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB, nullptr, directory.wstring().c_str(), &startup, &process)
+            && !CreateProcessW(program.wstring().c_str(), line.data(), nullptr, nullptr, FALSE, CREATE_NEW_PROCESS_GROUP,
+                nullptr, directory.wstring().c_str(), &startup, &process))
+            return false;
+        CloseHandle(process.hThread);
+        CloseHandle(process.hProcess);
+        return true;
+    }
+
+    uint64_t PhysicalMemory()
+    {
+        MEMORYSTATUSEX status{};
+        status.dwLength = sizeof(status);
+        return GlobalMemoryStatusEx(&status) ? status.ullTotalPhys : 0;
     }
 
     std::filesystem::path ExecutableDirectory()
@@ -185,7 +242,8 @@ namespace Builder
         }
     }
 #else
-    int RunProcess(const std::vector<std::string>& argv, const std::filesystem::path& log, const Environment& env)
+    int RunProcess(const std::vector<std::string>& argv, const std::filesystem::path& log, const Environment& env,
+        const std::atomic<bool>* cancel)
     {
         // The environment: ours, with env's variables replaced or added.
         std::vector<std::string> environment;
@@ -216,19 +274,69 @@ namespace Builder
         posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, log.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0644);
         posix_spawn_file_actions_adddup2(&actions, STDOUT_FILENO, STDERR_FILENO);
 
+        // A process group of its own, so a cancel stops what it started too (clang starts lld).
+        posix_spawnattr_t attributes;
+        posix_spawnattr_init(&attributes);
+        posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETPGROUP);
+        posix_spawnattr_setpgroup(&attributes, 0);
+
         pid_t pid = 0;
-        const int error = posix_spawnp(&pid, args[0], &actions, nullptr, args.data(), envp.data());
+        const int error = posix_spawnp(&pid, args[0], &actions, &attributes, args.data(), envp.data());
         posix_spawn_file_actions_destroy(&actions);
+        posix_spawnattr_destroy(&attributes);
         if (error != 0)
             return -1;
 
         int status = 0;
-        while (waitpid(pid, &status, 0) < 0)
+        bool killed = false;
+        for (;;)
         {
-            if (errno != EINTR)
+            const pid_t result = waitpid(pid, &status, cancel != nullptr ? WNOHANG : 0);
+            if (result == pid)
+                break;
+            if (result < 0 && errno != EINTR)
                 return -1;
+            if (result == 0)
+            {
+                if (!killed && cancel->load())
+                {
+                    kill(-pid, SIGKILL);
+                    killed = true;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            }
         }
         return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + (WIFSIGNALED(status) ? WTERMSIG(status) : 0);
+    }
+
+    bool StartDetached(const std::filesystem::path& program, const std::filesystem::path& directory)
+    {
+        // A session of its own; its output goes nowhere (the game writes its own log).
+        posix_spawn_file_actions_t actions;
+        posix_spawn_file_actions_init(&actions);
+        posix_spawn_file_actions_addchdir_np(&actions, directory.c_str());
+        posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
+        posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, "/dev/null", O_WRONLY, 0);
+        posix_spawn_file_actions_adddup2(&actions, STDOUT_FILENO, STDERR_FILENO);
+        posix_spawnattr_t attributes;
+        posix_spawnattr_init(&attributes);
+        posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETSID);
+
+        const std::string path = program.string();
+        char* args[] = { const_cast<char*>(path.c_str()), nullptr };
+        pid_t pid = 0;
+        const int error = posix_spawn(&pid, path.c_str(), &actions, &attributes, args, environ);
+        posix_spawn_file_actions_destroy(&actions);
+        posix_spawnattr_destroy(&attributes);
+        // Not waited for: the builder's SIGCHLD is left at its default, so the zombie is reaped
+        // when the builder exits.
+        return error == 0;
+    }
+
+    uint64_t PhysicalMemory()
+    {
+        const long pages = sysconf(_SC_PHYS_PAGES), size = sysconf(_SC_PAGE_SIZE);
+        return pages > 0 && size > 0 ? uint64_t(pages) * uint64_t(size) : 0;
     }
 
     std::filesystem::path ExecutableDirectory()

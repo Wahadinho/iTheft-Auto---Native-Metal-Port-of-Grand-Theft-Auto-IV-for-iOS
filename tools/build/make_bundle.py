@@ -38,7 +38,7 @@ parser = argparse.ArgumentParser()
 parser.add_argument("--build", required=True, help="the RELIBERTY_ENGINE_BUNDLE build directory")
 parser.add_argument("--out", required=True)
 parser.add_argument("--preset", required=True)
-parser.add_argument("--host-bin", required=True, help="XenonRecomp, XenosRecomp, xex_tool, reliberty-builder")
+parser.add_argument("--host-bin", required=True, help="XenonRecomp, XenosRecomp, xex_tool, reliberty-builder(-cli)")
 parser.add_argument("--dxc", required=True, help="XenosRecomp's dxc-bin directory")
 parser.add_argument("--src", required=True, help="the repository")
 parser.add_argument("--toolchain", help="the LLVM to ship (llvm-mingw's Linux-hosted one); the build used it")
@@ -301,7 +301,9 @@ host_bin = os.path.abspath(args.host_bin)
 exe = ".exe" if windows else ""
 for tool in ("XenonRecomp", "XenosRecomp", "xex_tool"):
     copy(os.path.join(host_bin, tool + exe), os.path.join("tools", tool + exe))
-copy(os.path.join(host_bin, "reliberty-builder" + exe), "reliberty-builder" + exe)
+# reliberty-builder is the window, reliberty-builder-cli the command line (issue #92).
+for tool in ("reliberty-builder", "reliberty-builder-cli"):
+    copy(os.path.join(host_bin, tool + exe), tool + exe)
 dxc = os.path.abspath(args.dxc)
 if windows:
     # Next to XenosRecomp.exe, where Windows looks for the DLLs it imports.

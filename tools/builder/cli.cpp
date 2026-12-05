@@ -1,6 +1,7 @@
-// reliberty-builder, command line. The engine bundle is the folder this executable is in.
+// reliberty-builder-cli, the builder's command line (reliberty-builder is the window). The engine
+// bundle is the folder this executable is in.
 //
-//   reliberty-builder --game-files <folder> --output <folder> [options]
+//   reliberty-builder-cli --game-files <folder> --output <folder> [options]
 //
 // See docs/builder.md.
 
@@ -14,7 +15,7 @@
 static void Usage()
 {
     fprintf(stderr,
-        "Usage: reliberty-builder --game-files <folder> --output <folder> [options]\n"
+        "Usage: reliberty-builder-cli --game-files <folder> --output <folder> [options]\n"
         "\n"
         "Builds reliberty from your copy of Grand Theft Auto IV for Xbox 360 (the contents of the\n"
         "disc: default.xex, common.rpf, ...) into <output>, ready to play.\n"
@@ -63,11 +64,16 @@ int main(int argc, char** argv)
         return 1;
     }
 
-    std::string lastStep;
+    std::string lastStep, lastDetail;
     const std::string error = Builder::Build(options, [&](const Builder::Progress& progress)
     {
+        // Copying reports every few MB: one line per file.
+        const bool repeated = progress.step == lastStep && progress.detail == lastDetail && progress.done != progress.total;
+        lastDetail = progress.detail;
         if (progress.total != 0 && progress.done != 0)
         {
+            if (repeated)
+                return;
             const int width = int(std::to_string(progress.total).size());
             printf("[%*zu/%zu] %s %s\n", width, progress.done, progress.total, progress.step.c_str(), progress.detail.c_str());
         }
@@ -79,7 +85,7 @@ int main(int argc, char** argv)
 
     if (!error.empty())
     {
-        fprintf(stderr, "\nreliberty-builder: %s\n", error.c_str());
+        fprintf(stderr, "\nreliberty-builder-cli: %s\n", error.c_str());
         return 1;
     }
     printf("\nreliberty is ready in %s.\n"

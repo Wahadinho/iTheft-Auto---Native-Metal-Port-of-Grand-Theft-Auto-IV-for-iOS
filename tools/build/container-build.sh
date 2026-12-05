@@ -98,14 +98,26 @@ fi
 # Stage 1: native code-generation tools.
 # ---------------------------------------------------------------------------
 log "Stage 1: host tools (XenonRecomp, XenosRecomp, xex_tool, file_to_c)"
+# A bundle also gets the builder's window (SDL3; issue #92): built here for a Linux bundle, and
+# svg_to_ico makes the icon of the Windows one.
+HOST_TARGETS=(XenonRecomp XenosRecomp xex_tool file_to_c reliberty-builder-cli)
+HOST_GUI=OFF
+if [ "$BUNDLE" = 1 ]; then
+    HOST_TARGETS+=(svg_to_ico)
+    [ "$OS" = linux ] && HOST_GUI=ON && HOST_TARGETS+=(reliberty-builder)
+fi
 reset_if_other_compiler "$HOST_BUILD"
 env -u PKG_CONFIG_LIBDIR cmake -S "$SRC/tools/hosttools" -B "$HOST_BUILD" -G Ninja \
     -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
-    -DCMAKE_EXE_LINKER_FLAGS="$HOST_LINK_FLAGS" > /dev/null
-env -u PKG_CONFIG_LIBDIR cmake --build "$HOST_BUILD" --target XenonRecomp XenosRecomp xex_tool file_to_c reliberty-builder -j "$JOBS"
+    -DCMAKE_EXE_LINKER_FLAGS="$HOST_LINK_FLAGS" -DRELIBERTY_BUILDER_GUI="$HOST_GUI" > /dev/null
+env -u PKG_CONFIG_LIBDIR cmake --build "$HOST_BUILD" --target "${HOST_TARGETS[@]}" -j "$JOBS"
 mkdir -p "$HOST_BIN" "$GEN"
 cp "$HOST_BUILD/XenonRecomp/XenonRecomp/XenonRecomp" "$HOST_BUILD/XenosRecomp/XenosRecomp/XenosRecomp" \
-    "$HOST_BUILD/xex_tool" "$HOST_BUILD/file_to_c/file_to_c" "$HOST_BUILD/builder/reliberty-builder" "$HOST_BIN/"
+    "$HOST_BUILD/xex_tool" "$HOST_BUILD/file_to_c/file_to_c" "$HOST_BUILD/builder/reliberty-builder-cli" "$HOST_BIN/"
+if [ "$BUNDLE" = 1 ]; then
+    cp "$HOST_BUILD/builder/svg_to_ico" "$HOST_BIN/"
+    [ "$HOST_GUI" = ON ] && cp "$HOST_BUILD/builder/reliberty-builder" "$HOST_BIN/"
+fi
 
 # The tools of a Windows bundle run on the player's Windows machine: cross-compiled (issue #90).
 BUNDLE_BIN="$HOST_BIN"
@@ -114,13 +126,18 @@ if [ "$BUNDLE" = 1 ] && [ "$OS" = windows ]; then
     WIN_HOST_BUILD="$BUILD/host-tools-windows"
     BUNDLE_BIN="$BUILD/host-bin-windows"
     reset_if_other_compiler "$WIN_HOST_BUILD"
+    mkdir -p "$WIN_HOST_BUILD"
+    "$HOST_BIN/svg_to_ico" "$SRC/docs/logo/reliberty-icon.svg" "$WIN_HOST_BUILD/reliberty-builder.ico"
     env -u PKG_CONFIG_LIBDIR cmake -S "$SRC/tools/hosttools" -B "$WIN_HOST_BUILD" -G Ninja \
         -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE="$SRC/toolchains/windows-mingw.cmake" \
-        -DXENOS_RECOMP_DXIL=OFF > /dev/null
-    env -u PKG_CONFIG_LIBDIR cmake --build "$WIN_HOST_BUILD" --target XenonRecomp XenosRecomp xex_tool reliberty-builder -j "$JOBS"
+        -DXENOS_RECOMP_DXIL=OFF -DRELIBERTY_BUILDER_GUI=ON \
+        -DRELIBERTY_BUILDER_ICON="$WIN_HOST_BUILD/reliberty-builder.ico" > /dev/null
+    env -u PKG_CONFIG_LIBDIR cmake --build "$WIN_HOST_BUILD" \
+        --target XenonRecomp XenosRecomp xex_tool reliberty-builder-cli reliberty-builder -j "$JOBS"
     mkdir -p "$BUNDLE_BIN"
     cp "$WIN_HOST_BUILD/XenonRecomp/XenonRecomp/XenonRecomp.exe" "$WIN_HOST_BUILD/XenosRecomp/XenosRecomp/XenosRecomp.exe" \
-        "$WIN_HOST_BUILD/xex_tool.exe" "$WIN_HOST_BUILD/builder/reliberty-builder.exe" "$BUNDLE_BIN/"
+        "$WIN_HOST_BUILD/xex_tool.exe" "$WIN_HOST_BUILD/builder/reliberty-builder-cli.exe" \
+        "$WIN_HOST_BUILD/builder/reliberty-builder.exe" "$BUNDLE_BIN/"
 fi
 
 # Stages 1a and 1b read the game files; the engine bundle is built without them.

@@ -1,0 +1,2 @@
+// reliberty-builder.exe's icon (svg_to_ico from docs/logo/reliberty-icon.svg).
+1 ICON "@RELIBERTY_BUILDER_ICON@"

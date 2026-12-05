@@ -173,6 +173,20 @@ namespace Builder
             std::ofstream(path, std::ios::trunc).close();
         }
 
+        // The checks of CheckGameFiles(); Fail()s with what is wrong.
+        void CheckGame(const Manifest& manifest, const fs::path& gameFiles, bool anyVersion)
+        {
+            const fs::path xex = gameFiles / "default.xex";
+            if (!fs::exists(xex) || !fs::exists(gameFiles / "common.rpf"))
+                Fail("default.xex and common.rpf are not in " + gameFiles.string() +
+                    ". Choose the folder with the contents of the game disc (see gamefiles/README.md).");
+            const std::string sha1 = Sha1Hex(xex);
+            const auto& supported = manifest.supportedXex;
+            if (std::find(supported.begin(), supported.end(), sha1) == supported.end() && !anyVersion)
+                Fail("This default.xex (SHA-1 " + sha1 + ") is not a version this build supports. reliberty needs "
+                    "Grand Theft Auto IV for Xbox 360 as on the disc, without title updates.");
+        }
+
         class Run
         {
         public:
@@ -190,7 +204,10 @@ namespace Builder
                 m_manifest = LoadManifest(m_bundle);
                 m_manifestPath = m_bundle / "manifest.toml";
 
-                CheckGameFiles();
+                Report(Step::CheckGameFiles, "Checking game files");
+                m_xex = m_gameFiles / "default.xex";
+                m_rpf = m_gameFiles / "common.rpf";
+                CheckGame(m_manifest, m_gameFiles, m_options.anyGameVersion);
                 fs::create_directories(m_work / "logs");
                 ExtractShaders();
                 RecompileCode();
@@ -200,17 +217,29 @@ namespace Builder
                 PlaceGameFiles();
                 if (!m_options.keepWork)
                 {
-                    Report("Cleaning up");
+                    Report(Step::CleanUp, "Cleaning up");
                     fs::remove_all(m_work);
                 }
-                Report("Done");
+                Report(Step::Done, "Done");
             }
 
         private:
-            void Report(const std::string& step, const std::string& detail = {}, size_t done = 0, size_t total = 0)
+            void Report(Step id, const std::string& step, const std::string& detail = {}, size_t done = 0, size_t total = 0)
             {
+                CheckCancel();
                 if (m_progress)
-                    m_progress(Progress{ step, detail, done, total });
+                    m_progress(Progress{ id, step, detail, done, total });
+            }
+
+            bool Cancelled() const
+            {
+                return m_options.cancel != nullptr && m_options.cancel->load();
+            }
+
+            void CheckCancel() const
+            {
+                if (Cancelled())
+                    Fail(kCancelled);
             }
 
             fs::path BundleFile(const std::string& key) const
@@ -249,24 +278,10 @@ namespace Builder
             {
                 const fs::path log = m_work / "logs" / (name + ".log");
                 fs::remove(log);
-                const int code = RunProcess(argv, log, ToolEnvironment());
+                const int code = RunProcess(argv, log, ToolEnvironment(), m_options.cancel);
+                CheckCancel();
                 if (code != 0)
                     Fail(name + " failed (exit code " + std::to_string(code) + "). The end of " + log.string() + ":\n" + Tail(log));
-            }
-
-            void CheckGameFiles()
-            {
-                Report("Checking game files");
-                m_xex = m_gameFiles / "default.xex";
-                m_rpf = m_gameFiles / "common.rpf";
-                if (!fs::exists(m_xex) || !fs::exists(m_rpf))
-                    Fail("default.xex and common.rpf are not in " + m_gameFiles.string() +
-                        ". Choose the folder with the contents of the game disc (see gamefiles/README.md).");
-                const std::string sha1 = Sha1Hex(m_xex);
-                const auto& supported = m_manifest.supportedXex;
-                if (std::find(supported.begin(), supported.end(), sha1) == supported.end() && !m_options.anyGameVersion)
-                    Fail("This default.xex (SHA-1 " + sha1 + ") is not a version this build supports. reliberty needs "
-                        "Grand Theft Auto IV for Xbox 360 as on the disc, without title updates.");
             }
 
             void ExtractShaders()
@@ -275,7 +290,7 @@ namespace Builder
                 const fs::path stamp = m_work / "shaders.stamp";
                 if (!Stale(stamp, { m_xex, m_rpf, m_manifestPath }))
                     return;
-                Report("Extracting shaders");
+                Report(Step::ExtractShaders, "Extracting shaders");
                 fs::remove_all(shaders);
                 const std::string xexTool = BundleFile("xex_tool").string();
                 RunTool("xex_tool-rpf", { xexTool, "rpf-shaders", m_xex.string(), m_rpf.string(), shaders.string() });
@@ -289,7 +304,7 @@ namespace Builder
                 const fs::path stamp = m_work / "ppc.stamp";
                 if (Stale(stamp, { m_xex, m_manifestPath }))
                 {
-                    Report("Recompiling code");
+                    Report(Step::RecompileCode, "Recompiling code");
                     fs::remove_all(gen / "ppc");
                     fs::create_directories(gen / "ppc");
 
@@ -326,7 +341,7 @@ namespace Builder
                 const fs::path output = m_work / "gen" / "shader_cache.cpp";
                 if (!Stale(output, { m_work / "shaders.stamp", m_manifestPath }))
                     return;
-                Report("Recompiling shaders");
+                Report(Step::RecompileShaders, "Recompiling shaders");
                 const fs::path temporary = output.string() + ".tmp";
                 RunTool("XenosRecomp", { BundleFile("xenos_recomp").string(), (m_work / "shaders").string(), temporary.string(),
                     BundleFile("shader_common").string() });
@@ -365,7 +380,7 @@ namespace Builder
                     {
                         {
                             std::lock_guard lock(mutex);
-                            if (!error.empty())
+                            if (!error.empty() || Cancelled())
                                 return;
                         }
                         const fs::path& source = sources[index];
@@ -377,8 +392,10 @@ namespace Builder
                             const fs::path partial = object.string() + ".tmp";
                             const auto argv = Expand(m_manifest.compile, { { "bundle", m_bundle.string() }, { "gen", gen.string() },
                                 { "source", source.string() }, { "object", partial.string() } });
-                            const int code = RunProcess(argv, log);
+                            const int code = RunProcess(argv, log, {}, m_options.cancel);
                             std::lock_guard lock(mutex);
+                            if (Cancelled())
+                                return;
                             if (code != 0)
                             {
                                 if (error.empty())
@@ -389,24 +406,26 @@ namespace Builder
                             fs::rename(partial, object);
                         }
                         std::lock_guard lock(mutex);
-                        Report("Compiling", source.filename().string(), ++done, total);
+                        if (m_progress)
+                            m_progress(Progress{ Step::Compile, "Compiling", source.filename().string(), ++done, total });
                     }
                 };
 
-                const unsigned jobs = m_options.jobs != 0 ? m_options.jobs : std::max(1u, std::thread::hardware_concurrency() - 1);
-                Report("Compiling", {}, 0, total);
+                const unsigned jobs = m_options.jobs != 0 ? m_options.jobs : DefaultJobs();
+                Report(Step::Compile, "Compiling", {}, 0, total);
                 std::vector<std::thread> threads;
                 for (unsigned i = 0; i < std::min<size_t>(jobs, total); i++)
                     threads.emplace_back(worker);
                 for (auto& thread : threads)
                     thread.join();
+                CheckCancel();
                 if (!error.empty())
                     Fail(error);
             }
 
             void Link()
             {
-                Report("Linking");
+                Report(Step::Link, "Linking");
                 const fs::path linked = m_work / m_manifest.output;
                 fs::remove(linked);
                 const auto argv = Expand(m_manifest.link, { { "bundle", m_bundle.string() }, { "output", linked.string() } }, m_objects);
@@ -428,7 +447,7 @@ namespace Builder
 
                 if (m_options.gameFilesMode == GameFilesMode::Link)
                 {
-                    Report("Linking game files");
+                    Report(Step::PlaceGameFiles, "Linking game files");
                     std::error_code linkError;
                     fs::create_directory_symlink(m_gameFiles, target, linkError);
 #ifdef _WIN32
@@ -448,23 +467,39 @@ namespace Builder
                     return;
                 }
 
+                // Progress in MiB: the archives are a few large files.
                 std::vector<fs::path> files;
+                uint64_t total = 0;
                 for (const auto& entry : fs::recursive_directory_iterator(m_gameFiles))
                 {
                     if (entry.is_regular_file())
+                    {
                         files.push_back(entry.path());
+                        total += entry.file_size();
+                    }
                 }
                 const fs::path partial = m_output / "gamefiles.partial";
                 fs::remove_all(partial);
-                for (size_t i = 0; i < files.size(); i++)
+                std::vector<char> buffer(8 << 20);
+                uint64_t copied = 0;
+                for (const auto& file : files)
                 {
-                    const fs::path relative = fs::relative(files[i], m_gameFiles);
-                    Report("Copying game files", relative.generic_string(), i, files.size());
+                    const fs::path relative = fs::relative(file, m_gameFiles);
                     fs::create_directories((partial / relative).parent_path());
-                    fs::copy_file(files[i], partial / relative, fs::copy_options::overwrite_existing);
+                    std::ifstream in(file, std::ios::binary);
+                    std::ofstream out(partial / relative, std::ios::binary | std::ios::trunc);
+                    while (in)
+                    {
+                        Report(Step::PlaceGameFiles, "Copying game files", relative.generic_string(), copied >> 20, total >> 20);
+                        in.read(buffer.data(), std::streamsize(buffer.size()));
+                        out.write(buffer.data(), in.gcount());
+                        copied += uint64_t(in.gcount());
+                    }
+                    if (!out)
+                        Fail("Could not copy " + file.string() + " to " + (partial / relative).string() + " (disk full?).");
                 }
                 fs::rename(partial, target);
-                Report("Copying game files", {}, files.size(), files.size());
+                Report(Step::PlaceGameFiles, "Copying game files", {}, total >> 20, total >> 20);
             }
 
             const Options& m_options;
@@ -473,6 +508,33 @@ namespace Builder
             fs::path m_manifestPath, m_bundle, m_gameFiles, m_output, m_work, m_xex, m_rpf;
             std::vector<std::string> m_objects;
         };
+    }
+
+    std::string CheckGameFiles(const fs::path& bundle, const fs::path& gameFiles)
+    {
+        try
+        {
+            CheckGame(LoadManifest(bundle), gameFiles, false);
+            return {};
+        }
+        catch (const BuildError& error)
+        {
+            return error.message;
+        }
+        catch (const fs::filesystem_error& error)
+        {
+            return error.what();
+        }
+    }
+
+    unsigned DefaultJobs()
+    {
+        // ~320 MB at most per compile, with room for the rest of the system.
+        constexpr uint64_t perJob = 512ull << 20, reserve = 1ull << 30;
+        const uint64_t memory = PhysicalMemory();
+        const unsigned byMemory = memory > reserve + perJob ? unsigned((memory - reserve) / perJob) : 1;
+        const unsigned processors = std::thread::hardware_concurrency();
+        return std::max(1u, std::min(processors > 1 ? processors - 1 : 1, byMemory));
     }
 
     std::string Build(const Options& options, const ProgressCallback& progress)
