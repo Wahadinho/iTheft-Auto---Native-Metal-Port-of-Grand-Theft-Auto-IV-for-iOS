@@ -97,7 +97,7 @@ share the install folder.
 Needs only `podman`; everything else runs in a container.
 
 ```
-git clone --recursive <this repository> reliberty && cd reliberty
+git clone --recursive https://github.com/azhvibes/reliberty.git && cd reliberty
 # put your game files into gamefiles/ first
 tools/build/build.sh linux-x64-prod
 ```
