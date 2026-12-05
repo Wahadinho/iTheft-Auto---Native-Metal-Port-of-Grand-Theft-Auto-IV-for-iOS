@@ -106,7 +106,7 @@ and closes the builder), Open folder and the warning not to share the folder.
   build SDL.
 - Tests: `--start` builds at once; `--screenshots <folder>` draws offscreen with the software
   renderer (no window, no display needed, also over SSH on Windows), saves a PNG on each screen and
-  every 5 s while building, and quits when the build ends.
+  every 5 s while building, and quits when the build ends. It neither reads nor saves the form.
 
 Compiles at a time: processors - 1, and no more than (memory - 1 GB) / 512 MB. A compile of the
 generated code peaks at ~320 MB (measured on every file of the x64 build), so the processors are

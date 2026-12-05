@@ -250,7 +250,7 @@ namespace
 
     private:
         void ParseArguments(int argc, char** argv);
-        void LoadSettings();
+        void LoadSettings(bool saved);
         void SaveSettings() const;
         void ApplyScale();
         void Frame();
@@ -374,7 +374,11 @@ namespace
     bool App::Init(int argc, char** argv)
     {
         m_bundle = Builder::ExecutableDirectory();
-        LoadSettings();
+        // Test runs (--screenshots) neither read nor change the player's saved form.
+        bool test = false;
+        for (int i = 1; i < argc; i++)
+            test |= std::string_view(argv[i]) == "--screenshots";
+        LoadSettings(!test);
         ParseArguments(argc, argv);
         m_vulkanFuture = std::async(std::launch::async, VulkanCheck::Run);
 
@@ -465,12 +469,12 @@ namespace
         return path;
     }
 
-    void App::LoadSettings()
+    void App::LoadSettings(bool saved)
     {
         // Until the player picks one: Games/reliberty in their home folder.
         if (const char* home = SDL_GetUserFolder(SDL_FOLDER_HOME))
             m_output = PathString(StringPath(home) / "Games" / "reliberty");
-        const fs::path file = SettingsFile();
+        const fs::path file = saved ? SettingsFile() : fs::path();
         if (file.empty())
             return;
         std::ifstream in(file);
@@ -491,7 +495,7 @@ namespace
 
     void App::SaveSettings() const
     {
-        const fs::path file = SettingsFile();
+        const fs::path file = m_screenshots.empty() ? SettingsFile() : fs::path();
         if (file.empty())
             return;
         std::ofstream out(file, std::ios::trunc);

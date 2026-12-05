@@ -34,7 +34,9 @@ reliberty-builder (issue #72) depends on. There is no macOS preset and no Window
 `JOBS=<n>` sets the parallel jobs (default: all CPUs minus one, so the machine stays usable). `--shell` opens a shell in the container.
 The arm64 binaries need glibc 2.39 (Fedora 40+, Ubuntu 24.04+).
 
-The Windows exe links with an 8 MB stack. Of the three Xbox 360 views of physical memory
+The Windows exe links with an 8 MB stack. A prod exe is a window program (no console window, which
+started from Explorer or reliberty-builder took the focus from the fullscreen game); `ShowConsole =
+true` under `[System]` in `config.toml` opens one. Dev exes keep their console. Of the three Xbox 360 views of physical memory
 (`src/kernel/memory.cpp`), a real Windows install maps the two that start at physical 0
 (`0xA0000000` and `0xC0000000`) as views of one pagefile-backed section. The third
 (`0xE0000000` = physical `0x1000`) cannot be a section view, because view addresses and offsets are
