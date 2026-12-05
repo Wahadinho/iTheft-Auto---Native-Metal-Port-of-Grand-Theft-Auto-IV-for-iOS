@@ -548,6 +548,9 @@ static TextureDescriptorAllocator g_textureDescriptorAllocator;
 
 static std::unique_ptr<RenderPipelineLayout> g_pipelineLayout;
 static xxHashMap<std::unique_ptr<RenderPipeline>> g_pipelines;
+// Pipelines created on the render thread (a draw waits for each): count and time per stats window.
+static std::atomic<uint32_t> g_pipelineCreates, g_pipelinesTotal;
+static std::atomic<uint64_t> g_pipelineCreateNs, g_pipelineCreateMaxNs;
 
 #ifdef ASYNC_PSO_DEBUG
 static std::atomic<uint32_t> g_pipelinesCreatedInRenderThread;
@@ -3456,6 +3459,11 @@ void Video::Present()
             c.flushes / 300, c.framebufferChanges / 300, c.pipelineBinds / 300, c.vsUploads / 300, c.psUploads / 300, c.sharedUploads / 300,
             c.vsSwapBytes / 300 / 1024, c.psSwapBytes / 300 / 1024,
             c.vertexBinds / 300, c.indexBinds / 300);
+        if (const uint32_t creates = g_pipelineCreates.exchange(0))
+        {
+            LOGF_IMPL(Utility, "Video", "pipelines: {} created ({} total), {:.1f} ms creating, longest {:.1f} ms",
+                creates, g_pipelinesTotal.load(), g_pipelineCreateNs.exchange(0) / 1e6, g_pipelineCreateMaxNs.exchange(0) / 1e6);
+        }
         g_renderCounters = {};
         s_recordWaitMs = s_swapWaitMs = s_fenceWaitMs = s_presentThreadWaitMs = s_gpuMs = s_gpuMaxMs = 0;
         s_statFrames = 0;
@@ -4914,7 +4922,14 @@ static RenderPipeline* CreateGraphicsPipelineInRenderThread(PipelineState pipeli
     auto& pipeline = g_pipelines[hash];
     if (pipeline == nullptr)
     {
+        const auto createStart = std::chrono::steady_clock::now();
         pipeline = CreateGraphicsPipeline(pipelineState);
+        const uint64_t createNs = uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - createStart).count());
+        g_pipelineCreates++;
+        g_pipelinesTotal++;
+        g_pipelineCreateNs += createNs;
+        if (createNs > g_pipelineCreateMaxNs.load())
+            g_pipelineCreateMaxNs = createNs;
 
 #ifdef ASYNC_PSO_DEBUG
         bool loading = *SWA::SGlobals::ms_IsLoading;
