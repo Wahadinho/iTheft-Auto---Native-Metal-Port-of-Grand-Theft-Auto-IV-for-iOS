@@ -2207,3 +2207,31 @@ artwork from INITIAL_MAIN on (8000 each). `loadingscreens_ingame_360.dat` has on
 `--skip-intro` sets the durations of the screens before INITIAL_MAIN to 1 ms in the common.rpf
 overlay (`kernel/io/rpf_overlay.cpp`); the screens and their flags stay, so the state machine runs
 as before, only without waiting.
+
+## Pipeline compile stutter and the recorded pipeline list (2026-12-05, issue #88)
+
+Vulkan pipelines are made on the render thread at the first draw that needs one (key: the hash
+of `PipelineState`). A cold driver cache makes that a stutter on every new material. Measured on
+the walk-out route: Linux (RADV, Mesa cache off) 246 pipelines, 1.2 s, longest 24 ms; Windows
+(AMD's driver, RX 9060 XT, cold) 320 pipelines, 16.9 s on the render thread, longest 7.2 s for a
+single pipeline, frames up to 7.2 s. AMD's own cache (`%LOCALAPPDATA%\AMD\VkCache`) makes a
+second run fast, but only for what an earlier run already met, and a driver update drops it.
+
+Each pipeline made on the render thread is appended to `pipelines.bin` in the user folder: the
+vertex and pixel shader hashes (the shader cache keys), the vertex declaration's elements and the
+`PipelineState` with its pointers cleared (about 270 bytes each, header `RLPS`, version, size of
+`PipelineState`; a mismatch removes the file, a torn last record is cut off). At startup, before
+the guest runs, the records are turned back into states (shaders by hash, the declaration through
+the same deduplicating path as the guest's) and compiled on worker threads (half the hardware
+threads, at most 8). A draw takes a finished pipeline; one a worker is compiling is waited for;
+one no worker has started is compiled on the render thread as before. Results:
+
+- Linux, Mesa cache off: 246 compiled in 339 ms on 6 threads during startup, 0 ms on the render
+  thread, worst frame 185 ms -> 40 ms.
+- Windows, second exe name: 322 queued and done in 12 ms (the AMD cache had them: it does not key on the
+  executable name), 548 ms on the render thread for the pipelines the route had not met
+  before, worst frame 7176 ms -> 90 ms. The 4.1 s freeze of the recording run without compiles
+  around it did not come back either.
+
+Pipelines the list has never seen still compile on the render thread; a list shipped with the
+build would cover the first run too.

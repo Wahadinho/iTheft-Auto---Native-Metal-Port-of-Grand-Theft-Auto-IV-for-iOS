@@ -30,6 +30,7 @@
 #include <patches/gta4_bounds_store.h>
 #include <patches/gta4_test_switches.h>
 #include <user/config.h>
+#include <user/paths.h>
 #include <sdl_listener.h>
 #include <xxHashMap.h>
 #include <os/process.h>
@@ -548,6 +549,26 @@ static TextureDescriptorAllocator g_textureDescriptorAllocator;
 
 static std::unique_ptr<RenderPipelineLayout> g_pipelineLayout;
 static xxHashMap<std::unique_ptr<RenderPipeline>> g_pipelines;
+// Pipelines created on the render thread (a draw waits for each): count and time per stats window.
+static std::atomic<uint32_t> g_pipelineCreates, g_pipelinesTotal;
+static std::atomic<uint64_t> g_pipelineCreateNs, g_pipelineCreateMaxNs;
+static std::atomic<uint32_t> g_pipelinesPrecompiledUsed;
+
+// Pipelines earlier sessions created (pipelines.bin in the user folder), compiled at startup on
+// worker threads (issue #88). On a miss in g_pipelines the render thread takes a finished one,
+// waits for one a worker is compiling, and compiles a queued one itself.
+struct PrecompiledPipeline
+{
+    enum class Status : uint8_t { Queued, Compiling, Done, Taken };
+    PipelineState state;
+    XXH64_hash_t hash = 0;
+    std::unique_ptr<RenderPipeline> pipeline;
+    Status status = Status::Queued;
+};
+static std::mutex g_precompileMutex;
+static std::condition_variable g_precompileDone;
+static std::vector<PrecompiledPipeline> g_precompiled; // filled before the workers start, never resized
+static xxHashMap<size_t> g_precompiledIndex;           // pipeline hash -> g_precompiled index
 
 #ifdef ASYNC_PSO_DEBUG
 static std::atomic<uint32_t> g_pipelinesCreatedInRenderThread;
@@ -3456,6 +3477,11 @@ void Video::Present()
             c.flushes / 300, c.framebufferChanges / 300, c.pipelineBinds / 300, c.vsUploads / 300, c.psUploads / 300, c.sharedUploads / 300,
             c.vsSwapBytes / 300 / 1024, c.psSwapBytes / 300 / 1024,
             c.vertexBinds / 300, c.indexBinds / 300);
+        if (const uint32_t creates = g_pipelineCreates.exchange(0))
+        {
+            LOGF_IMPL(Utility, "Video", "pipelines: {} new ({} precompiled), {} total, {:.1f} ms on the render thread, longest {:.1f} ms",
+                creates, g_pipelinesPrecompiledUsed.exchange(0), g_pipelinesTotal.load(), g_pipelineCreateNs.exchange(0) / 1e6, g_pipelineCreateMaxNs.exchange(0) / 1e6);
+        }
         g_renderCounters = {};
         s_recordWaitMs = s_swapWaitMs = s_fenceWaitMs = s_presentThreadWaitMs = s_gpuMs = s_gpuMaxMs = 0;
         s_statFrames = 0;
@@ -3500,9 +3526,11 @@ void Video::Present()
     g_presentProfiler.Reset();
 }
 
+static void PrecompileRecordedPipelines();
+
 void Video::StartPipelinePrecompilation()
 {
-    g_shouldPrecompilePipelines = true;
+    PrecompileRecordedPipelines();
 }
 
 static void SetRootDescriptor(const UploadAllocation& allocation, size_t index)
@@ -4906,6 +4934,105 @@ static std::unique_ptr<RenderPipeline> CreateGraphicsPipeline(const PipelineStat
     return pipeline;
 }
 
+static std::unique_ptr<RenderPipeline> TakePrecompiledPipeline(XXH64_hash_t hash)
+{
+    std::unique_lock lock(g_precompileMutex);
+    const auto found = g_precompiledIndex.find(hash);
+    if (found == g_precompiledIndex.end())
+        return nullptr;
+
+    auto& entry = g_precompiled[found->second];
+    if (entry.status == PrecompiledPipeline::Status::Queued || entry.status == PrecompiledPipeline::Status::Taken)
+    {
+        entry.status = PrecompiledPipeline::Status::Taken; // the caller compiles it now
+        return nullptr;
+    }
+    g_precompileDone.wait(lock, [&] { return entry.status == PrecompiledPipeline::Status::Done; });
+    entry.status = PrecompiledPipeline::Status::Taken;
+    return std::move(entry.pipeline);
+}
+
+// pipelines.bin: a header, then one record per pipeline: vertex and pixel shader hashes (shader
+// cache entries; 0 = no pixel shader), the vertex declaration's elements with D3DDECL_END, and the
+// PipelineState with its pointers zeroed. A header that does not match this build starts over.
+struct PipelineFileHeader
+{
+    char magic[4] = { 'R', 'L', 'P', 'S' };
+    uint32_t version = 1;
+    uint32_t stateSize = sizeof(PipelineState);
+};
+static constexpr uint32_t kMaxRecordedElements = 64;
+static FILE* g_pipelineFile;
+static ankerl::unordered_dense::set<XXH64_hash_t> g_recordedPipelines; // record contents already in the file
+
+static std::filesystem::path GetPipelineFilePath()
+{
+    return GetUserPath() / "pipelines.bin";
+}
+
+static bool SerializePipeline(const PipelineState& state, std::vector<uint8_t>& out)
+{
+    const auto* vs = state.vertexShader;
+    const auto* ps = state.pixelShader;
+    const auto* decl = state.vertexDeclaration;
+    // Engine shaders and declarations without a cache entry cannot be rebuilt from a file.
+    if (vs == nullptr || vs->shaderCacheEntry == nullptr || (ps != nullptr && ps->shaderCacheEntry == nullptr) ||
+        decl == nullptr || decl->vertexElements == nullptr || decl->vertexElementCount == 0 || decl->vertexElementCount > kMaxRecordedElements)
+    {
+        return false;
+    }
+
+    PipelineState stripped = state;
+    stripped.vertexShader = nullptr;
+    stripped.pixelShader = nullptr;
+    stripped.vertexDeclaration = nullptr;
+    const uint64_t vsHash = vs->shaderCacheEntry->hash;
+    const uint64_t psHash = ps != nullptr ? ps->shaderCacheEntry->hash : 0;
+    const uint32_t elementCount = decl->vertexElementCount;
+
+    out.clear();
+    auto append = [&](const void* data, size_t size)
+    {
+        out.insert(out.end(), static_cast<const uint8_t*>(data), static_cast<const uint8_t*>(data) + size);
+    };
+    append(&vsHash, sizeof(vsHash));
+    append(&psHash, sizeof(psHash));
+    append(&elementCount, sizeof(elementCount));
+    append(decl->vertexElements.get(), elementCount * sizeof(GuestVertexElement));
+    append(&stripped, sizeof(stripped));
+    return true;
+}
+
+static void RecordPipeline(const PipelineState& state)
+{
+    thread_local std::vector<uint8_t> record;
+    if (!SerializePipeline(state, record) || !g_recordedPipelines.insert(XXH3_64bits(record.data(), record.size())).second)
+        return;
+
+    if (g_pipelineFile == nullptr)
+    {
+        static bool s_failed;
+        if (s_failed)
+            return;
+        std::error_code ec;
+        const auto path = GetPipelineFilePath();
+        const bool fresh = !std::filesystem::exists(path, ec) || std::filesystem::file_size(path, ec) == 0;
+        g_pipelineFile = fopen(path.string().c_str(), "ab");
+        if (g_pipelineFile == nullptr)
+        {
+            s_failed = true;
+            return;
+        }
+        if (fresh)
+        {
+            const PipelineFileHeader header;
+            fwrite(&header, sizeof(header), 1, g_pipelineFile);
+        }
+    }
+    fwrite(record.data(), record.size(), 1, g_pipelineFile);
+    fflush(g_pipelineFile);
+}
+
 static RenderPipeline* CreateGraphicsPipelineInRenderThread(PipelineState pipelineState)
 {
     SanitizePipelineState(pipelineState);
@@ -4914,7 +5041,23 @@ static RenderPipeline* CreateGraphicsPipelineInRenderThread(PipelineState pipeli
     auto& pipeline = g_pipelines[hash];
     if (pipeline == nullptr)
     {
-        pipeline = CreateGraphicsPipeline(pipelineState);
+        const auto createStart = std::chrono::steady_clock::now();
+        pipeline = TakePrecompiledPipeline(hash);
+        if (pipeline != nullptr)
+        {
+            g_pipelinesPrecompiledUsed++;
+        }
+        else
+        {
+            pipeline = CreateGraphicsPipeline(pipelineState);
+            RecordPipeline(pipelineState);
+        }
+        const uint64_t createNs = uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - createStart).count());
+        g_pipelineCreates++;
+        g_pipelinesTotal++;
+        g_pipelineCreateNs += createNs;
+        if (createNs > g_pipelineCreateMaxNs.load())
+            g_pipelineCreateMaxNs = createNs;
 
 #ifdef ASYNC_PSO_DEBUG
         bool loading = *SWA::SGlobals::ms_IsLoading;
@@ -5988,6 +6131,28 @@ static ShaderCacheEntry* FindShaderCacheEntry(XXH64_hash_t hash)
     return findResult != end && findResult->hash == hash ? findResult : nullptr;
 }
 
+// The one GuestShader of a cache entry, made on first use: by the game, or before it starts by
+// PrecompileRecordedPipelines.
+static GuestShader* GetGuestShader(ShaderCacheEntry* entry, ResourceType resourceType)
+{
+    if (entry->guestShader == nullptr)
+    {
+        auto shader = g_userHeap.AllocPhysical<GuestShader>(resourceType);
+
+        if (entry->hash == 0x85ED723035ECF535)
+            shader->shader = CREATE_SHADER(blend_color_alpha_ps);
+        else if (entry->hash == 0xB1086A4947A797DE)
+            shader->shader = CREATE_SHADER(csd_no_tex_vs);
+        else if (entry->hash == 0xB4CAFC034A37C8A8)
+            shader->shader = CREATE_SHADER(csd_vs);
+        else
+            shader->shaderCacheEntry = entry;
+
+        entry->guestShader = shader;
+    }
+    return entry->guestShader;
+}
+
 static GuestShader* CreateShader(const be<uint32_t>* function, ResourceType resourceType)
 {
     XXH64_hash_t hash = XXH3_64bits(function, function[1] + function[2]);
@@ -6034,27 +6199,7 @@ static GuestShader* CreateShader(const be<uint32_t>* function, ResourceType reso
         std::_Exit(1);
     }
     if (findResult != nullptr)
-    {
-        if (findResult->guestShader == nullptr)
-        {
-            shader = g_userHeap.AllocPhysical<GuestShader>(resourceType);
-
-            if (hash == 0x85ED723035ECF535)
-                shader->shader = CREATE_SHADER(blend_color_alpha_ps);
-            else if (hash == 0xB1086A4947A797DE)
-                shader->shader = CREATE_SHADER(csd_no_tex_vs);
-            else if (hash == 0xB4CAFC034A37C8A8)
-                shader->shader = CREATE_SHADER(csd_vs);
-            else
-                shader->shaderCacheEntry = findResult;
-
-            findResult->guestShader = shader;
-        }
-        else
-        {
-            shader = findResult->guestShader;
-        }
-    }
+        shader = GetGuestShader(findResult, resourceType);
 
     if (shader == nullptr)
         shader = g_userHeap.AllocPhysical<GuestShader>(resourceType);
@@ -6065,6 +6210,132 @@ static GuestShader* CreateShader(const be<uint32_t>* function, ResourceType reso
         g_csdShader = shader;
 
     return shader;
+}
+
+// Runs before the guest thread starts (main.cpp): rebuilds the recorded pipelines' shaders and
+// vertex declarations here, then compiles the pipelines on worker threads. The objects get an extra
+// reference, so the game never frees them and the pointers (part of the pipeline hash) stay valid.
+static void PrecompileRecordedPipelines()
+{
+    if (Debug::Get("NO_PIPELINE_PRECOMPILE") != nullptr)
+        return;
+
+    const auto path = GetPipelineFilePath();
+    std::ifstream file(path, std::ios::binary);
+    if (!file)
+        return;
+    std::vector<uint8_t> data((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    file.close();
+
+    const PipelineFileHeader expected;
+    if (data.size() < sizeof(expected) || memcmp(data.data(), &expected, sizeof(expected)) != 0)
+    {
+        LOGF_IMPL(Utility, "Video", "{}: not from this build, starting over", path.string());
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+        return;
+    }
+
+    size_t offset = sizeof(expected), skipped = 0;
+    std::vector<GuestVertexElement> elements;
+    while (offset < data.size())
+    {
+        uint64_t vsHash, psHash;
+        uint32_t elementCount;
+        const size_t fixed = sizeof(vsHash) + sizeof(psHash) + sizeof(elementCount);
+        if (data.size() - offset < fixed)
+            break;
+        memcpy(&vsHash, &data[offset], sizeof(vsHash));
+        memcpy(&psHash, &data[offset + 8], sizeof(psHash));
+        memcpy(&elementCount, &data[offset + 16], sizeof(elementCount));
+        if (elementCount == 0 || elementCount > kMaxRecordedElements ||
+            data.size() - offset - fixed < elementCount * sizeof(GuestVertexElement) + sizeof(PipelineState))
+        {
+            break; // torn by a crash while writing
+        }
+        const uint8_t* record = &data[offset];
+        const size_t recordSize = fixed + elementCount * sizeof(GuestVertexElement) + sizeof(PipelineState);
+        offset += recordSize;
+        g_recordedPipelines.insert(XXH3_64bits(record, recordSize));
+
+        ShaderCacheEntry* vsEntry = FindShaderCacheEntry(vsHash);
+        ShaderCacheEntry* psEntry = psHash != 0 ? FindShaderCacheEntry(psHash) : nullptr;
+        if (vsEntry == nullptr || (psHash != 0 && psEntry == nullptr))
+        {
+            skipped++;
+            continue;
+        }
+
+        PrecompiledPipeline entry;
+        memcpy(&entry.state, record + fixed + elementCount * sizeof(GuestVertexElement), sizeof(PipelineState));
+        entry.state.vertexShader = GetGuestShader(vsEntry, ResourceType::VertexShader);
+        entry.state.vertexShader->AddRef();
+        if (psEntry != nullptr)
+        {
+            entry.state.pixelShader = GetGuestShader(psEntry, ResourceType::PixelShader);
+            entry.state.pixelShader->AddRef();
+        }
+        elements.resize(elementCount);
+        memcpy(elements.data(), record + fixed, elementCount * sizeof(GuestVertexElement));
+        elements.back().stream = 0xFF; // D3DDECL_END, whatever the file says
+        elements.back().type = D3DDECLTYPE_UNUSED;
+        entry.state.vertexDeclaration = CreateVertexDeclarationWithoutAddRef(elements.data()); // adds a reference
+
+        entry.hash = XXH3_64bits(&entry.state, sizeof(entry.state));
+        if (g_precompiledIndex.emplace(entry.hash, g_precompiled.size()).second)
+            g_precompiled.push_back(std::move(entry));
+    }
+
+    if (offset != data.size())
+    {
+        // Cut off the torn record, so the next ones are appended after a whole one.
+        std::error_code ec;
+        std::filesystem::resize_file(path, offset, ec);
+    }
+
+    if (g_precompiled.empty())
+        return;
+
+    const uint32_t threads = std::clamp(std::thread::hardware_concurrency() / 2, 1u, 8u);
+    LOGF_IMPL(Utility, "Video", "precompiling {} recorded pipelines on {} threads ({} skipped: shaders not in this build)",
+        g_precompiled.size(), threads, skipped);
+
+    static std::atomic<size_t> s_next, s_compiled;
+    static std::atomic<uint32_t> s_running;
+    static const auto s_start = std::chrono::steady_clock::now();
+    s_running = threads;
+    for (uint32_t i = 0; i < threads; i++)
+    {
+        std::thread([]
+        {
+            while (true)
+            {
+                const size_t index = s_next++;
+                if (index >= g_precompiled.size())
+                    break;
+                auto& entry = g_precompiled[index];
+                {
+                    std::lock_guard lock(g_precompileMutex);
+                    if (entry.status != PrecompiledPipeline::Status::Queued)
+                        continue; // the render thread needed it first and compiled it itself
+                    entry.status = PrecompiledPipeline::Status::Compiling;
+                }
+                auto pipeline = CreateGraphicsPipeline(entry.state);
+                {
+                    std::lock_guard lock(g_precompileMutex);
+                    entry.pipeline = std::move(pipeline);
+                    entry.status = PrecompiledPipeline::Status::Done;
+                }
+                g_precompileDone.notify_all();
+                s_compiled++;
+            }
+            if (--s_running == 0)
+            {
+                LOGF_IMPL(Utility, "Video", "precompiled {} pipelines in {:.0f} ms", s_compiled.load(),
+                    std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - s_start).count());
+            }
+        }).detach();
+    }
 }
 
 static GuestShader* CreateVertexShader(const be<uint32_t>* function) 
