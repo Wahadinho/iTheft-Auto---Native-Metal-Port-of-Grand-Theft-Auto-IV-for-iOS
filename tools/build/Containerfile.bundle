@@ -1,0 +1,8 @@
+# Engine bundles for reliberty-builder (build.sh <preset> --bundle, issue #78): the x64 image plus
+# llvm-mingw's Linux-hosted clang/lld, which compiles the bundle's engine and is shipped in the
+# bundle, so the engine and the code compiled on the player's machine come from one compiler.
+# llvm-mingw also targets Linux; it is redistributable and needs only glibc 2.35, libstdc++, zlib
+# and zstd at run time.
+FROM localhost/reliberty-mingw:latest AS mingw
+FROM localhost/reliberty-x64:latest
+COPY --from=mingw /opt/llvm-mingw /opt/llvm-mingw

@@ -58,7 +58,17 @@ case "$OS-$ARCH" in
     *) echo "Unknown preset $PRESET" >&2; exit 1 ;;
 esac
 TARGET_BUILD="$BUILD/$PRESET"
-[ "$BUNDLE" = 1 ] && TARGET_BUILD="$BUILD/$PRESET-bundle"
+HOST_LINK_FLAGS=""
+if [ "$BUNDLE" = 1 ]; then
+    # The bundle is compiled with the clang it ships (llvm-mingw, Containerfile.bundle), host tools
+    # included, in build directories of its own. The host tools run on the player's machine:
+    # libstdc++ and libgcc are linked in.
+    TARGET_BUILD="$BUILD/$PRESET-bundle"
+    HOST_BUILD="$BUILD/host-tools-bundle"
+    HOST_BIN="$BUILD/host-bin-bundle"
+    HOST_LINK_FLAGS="-static-libstdc++ -static-libgcc"
+    export PATH="/opt/llvm-mingw/bin:$PATH"
+fi
 
 log() { printf '\n\033[1;36m==> %s\033[0m\n' "$*"; }
 newer() { [ ! -e "$1" ] || [ -n "$(find "${@:2}" -newer "$1" -print -quit 2>/dev/null)" ]; }
@@ -80,7 +90,8 @@ fi
 # ---------------------------------------------------------------------------
 log "Stage 1: host tools (XenonRecomp, XenosRecomp, xex_tool, file_to_c)"
 env -u PKG_CONFIG_LIBDIR cmake -S "$SRC/tools/hosttools" -B "$HOST_BUILD" -G Ninja \
-    -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ > /dev/null
+    -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+    -DCMAKE_EXE_LINKER_FLAGS="$HOST_LINK_FLAGS" > /dev/null
 env -u PKG_CONFIG_LIBDIR cmake --build "$HOST_BUILD" --target XenonRecomp XenosRecomp xex_tool file_to_c reliberty-builder -j "$JOBS"
 mkdir -p "$HOST_BIN" "$GEN"
 cp "$HOST_BUILD/XenonRecomp/XenonRecomp/XenonRecomp" "$HOST_BUILD/XenosRecomp/XenosRecomp/XenosRecomp" \
@@ -196,7 +207,7 @@ if [ "$BUNDLE" = 1 ]; then
     # reliberty_recomp is the placeholder: building it checks that its compile command works.
     cmake --build "$TARGET_BUILD" --target reliberty_engine reliberty_recomp -j "$JOBS"
     python3 -I "$SRC/tools/build/make_bundle.py" --build "$TARGET_BUILD" --out "$TARGET_BUILD/bundle" \
-        --preset "$PRESET" --host-bin "$HOST_BIN" --dxc "$DXC_DIR" --src "$SRC"
+        --preset "$PRESET" --host-bin "$HOST_BIN" --dxc "$DXC_DIR" --src "$SRC" --toolchain /opt/llvm-mingw
     log "Done: build/$PRESET-bundle/bundle"
     exit 0
 fi
