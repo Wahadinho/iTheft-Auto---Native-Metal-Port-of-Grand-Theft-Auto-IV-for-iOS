@@ -2215,8 +2215,7 @@ of `PipelineState`). A cold driver cache makes that a stutter on every new mater
 the walk-out route: Linux (RADV, Mesa cache off) 246 pipelines, 1.2 s, longest 24 ms; Windows
 (AMD's driver, RX 9060 XT, cold) 320 pipelines, 16.9 s on the render thread, longest 7.2 s for a
 single pipeline, frames up to 7.2 s. AMD's own cache (`%LOCALAPPDATA%\AMD\VkCache`) makes a
-second run fast, but only for what that run already met, and an update of the driver or the
-game drops it.
+second run fast, but only for what an earlier run already met, and a driver update drops it.
 
 Each pipeline made on the render thread is appended to `pipelines.bin` in the user folder: the
 vertex and pixel shader hashes (the shader cache keys), the vertex declaration's elements and the
@@ -2229,8 +2228,8 @@ one no worker has started is compiled on the render thread as before. Results:
 
 - Linux, Mesa cache off: 246 compiled in 339 ms on 6 threads during startup, 0 ms on the render
   thread, worst frame 185 ms -> 40 ms.
-- Windows, second exe name: 322 queued and done in 12 ms (the AMD cache had them; it is not per
-  executable after all), 548 ms on the render thread for the pipelines the route had not met
+- Windows, second exe name: 322 queued and done in 12 ms (the AMD cache had them: it does not key on the
+  executable name), 548 ms on the render thread for the pipelines the route had not met
   before, worst frame 7176 ms -> 90 ms. The 4.1 s freeze of the recording run without compiles
   around it did not come back either.
 
