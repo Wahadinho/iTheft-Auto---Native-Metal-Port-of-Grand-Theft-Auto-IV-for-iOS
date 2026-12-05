@@ -15,7 +15,11 @@
 //
 // CCamFpsWeapon (sniper scope / first-person aim), update sub_824F8D60, camera in r31: pitch +324,
 // heading +328, velocities +332 / +336; r26 points at the limits (pitch max +8 / min +12, heading max +16 / min +20).
-// At 0x824F92E8 both are final; the heading is applied to the ped right after.
+// At 0x824F92E8 both are final; the heading is applied to the ped right after. The field of view
+// is at +96 (degrees): the scope opens at r26 +24 (45, zoomed out), the zoom input multiplies or
+// divides it down to +28 (5; +32, 7.5, when sub_826745D8), and the stick's turn rate is scaled by
+// it. The look delta is scaled by tan(fov / 2) against the widest field of view, so a mouse count
+// or a gyro degree moves the same distance on screen at every zoom.
 //
 // The heading also chases the ped: each frame the camera aims at the heading from its last
 // position to the ped (adjusted by sub_824F41E8, which swings it behind a moving ped), as the
@@ -251,6 +255,16 @@ void GTA4_FpsWeaponLook(PPCRegister& r31, PPCRegister& r26)
     const uint32_t camera = r31.u32, limits = r26.u32;
     float heading = LoadFloat(camera + 328), pitchAngle = LoadFloat(camera + 324);
 
+    // Zoom: tan(fov / 2) against the widest field of view of this camera.
+    constexpr float kHalfDegree = std::numbers::pi_v<float> / 360.0f;
+    const float fov = LoadFloat(camera + 96);
+    const float widest = LoadFloat(limits + 24);
+    float zoom = 1.0f;
+    if (fov > 0.0f && fov < widest && widest < 180.0f)
+        zoom = std::tan(fov * kHalfDegree) / std::tan(widest * kHalfDegree);
+    yaw *= zoom;
+    pitch *= zoom;
+
     float extraHeading, extraPitch;
     s_track.Boost(camera, heading, pitchAngle, extraHeading, extraPitch);
     if (look || extraHeading != 0.0f || extraPitch != 0.0f)
@@ -262,9 +276,10 @@ void GTA4_FpsWeaponLook(PPCRegister& r31, PPCRegister& r26)
         StoreFloat(camera + 324, pitchAngle);
 
         if (LogEnabled())
-            LOGF_IMPL(Utility, "CameraLook", "fps cam=0x{:08X} heading={:.6f} pitch={:.6f} (d {:.6f} {:.6f}, stick extra {:.6f} {:.6f}, pitch {:.3f}..{:.3f}, heading {:.3f}..{:.3f})",
+            LOGF_IMPL(Utility, "CameraLook", "fps cam=0x{:08X} heading={:.6f} pitch={:.6f} (d {:.6f} {:.6f}, stick extra {:.6f} {:.6f}, pitch {:.3f}..{:.3f}, heading {:.3f}..{:.3f}, fov {:.3f} of {:.3f}/{:.3f}/{:.3f}, zoom {:.4f})",
                 camera, heading, pitchAngle, yaw, pitch, extraHeading, extraPitch,
-                LoadFloat(limits + 12), LoadFloat(limits + 8), LoadFloat(limits + 20), LoadFloat(limits + 16));
+                LoadFloat(limits + 12), LoadFloat(limits + 8), LoadFloat(limits + 20), LoadFloat(limits + 16),
+                fov, LoadFloat(limits + 24), LoadFloat(limits + 28), LoadFloat(limits + 32), zoom);
     }
     s_track.Set(camera, heading, pitchAngle);
 }
