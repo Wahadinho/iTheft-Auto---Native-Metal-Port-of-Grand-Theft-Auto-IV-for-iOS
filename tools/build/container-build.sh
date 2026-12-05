@@ -72,7 +72,7 @@ fi
 # (clang 18 before #80) is configured again from scratch.
 reset_if_other_compiler() {
     local found
-    found="$(grep -ho 'CMAKE_CXX_COMPILER_VERSION "[^"]*"' "$1"/CMakeFiles/*/CMakeCXXCompiler.cmake 2>/dev/null | head -1)"
+    found="$(grep -ho 'CMAKE_CXX_COMPILER_VERSION "[^"]*"' "$1"/CMakeFiles/*/CMakeCXXCompiler.cmake 2>/dev/null | head -1 || true)"
     if [ -n "$found" ] && [ "$found" != "CMAKE_CXX_COMPILER_VERSION \"$(clang++ -dumpversion)\"" ]; then
         echo "$1: configured with another compiler ($found), configuring again"
         rm -rf "$1/CMakeCache.txt" "$1/CMakeFiles"

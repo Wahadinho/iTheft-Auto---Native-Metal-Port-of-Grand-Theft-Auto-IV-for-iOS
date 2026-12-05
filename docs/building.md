@@ -46,6 +46,10 @@ gcc -shared -fPIC -O2 -o libreliberty_alias.so tools/wine/alias.c
 LD_PRELOAD=./libreliberty_alias.so wine reliberty.exe
 ```
 
+Headless tests of a Windows build go through `test/desktop/run-headless.sh` with
+`BIN=build/windows-x64-dev/dist/reliberty.exe`: it does the above in its private session and Wine
+prefix. Never start Wine's display drivers or a test KWin on the desktop's session.
+
 The RPF cipher is tiny-AES (AES-256-ECB, 16 passes; `src/kernel/aes_ecb.cpp`) on every platform:
 no OpenSSL to link or ship.
 
