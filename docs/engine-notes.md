@@ -2183,3 +2183,15 @@ artwork from INITIAL_MAIN on (8000 each). `loadingscreens_ingame_360.dat` has on
 `--skip-intro` sets the durations of the screens before INITIAL_MAIN to 1 ms in the common.rpf
 overlay (`kernel/io/rpf_overlay.cpp`); the screens and their flags stay, so the state machine runs
 as before, only without waiting.
+
+## Locked at 40 fps on Windows: two swap chain images (2026-12-05, issue #84)
+
+Real Windows (RX 9060 XT, 4K, 120 Hz, VSync on) dropped from 60 to exactly 40.00 fps at heavier
+spots and stayed there; Linux at the same spot (`1472.95 531.90 28.94 47.4`, in a car) holds 60
+with the GPU at 12.9 ms. AMD's Windows driver has no `VK_KHR_present_wait`, so there is no present
+thread and no display sync (no `[DisplaySync] mode` lines, and the `display_sync` live file does
+nothing), and `TripleBuffering = Auto` gave the swap chain **2** images. With FIFO at 120 Hz, a frame
+that misses two refreshes waits for the other image to leave the screen, and the frames settle at
+three refreshes (25 ms). The wait is counted in the frame stats' GPU time: 14.0 ms at 60, 19-21 ms
+at 40 with fewer draws (3714 -> 3336-3650). With `TripleBuffering = "On"` the same spot runs at
+16.66 ms with the GPU at 13.9 ms. `Auto` now means 3 images on Vulkan with or without present wait.
