@@ -60,15 +60,24 @@ esac
 TARGET_BUILD="$BUILD/$PRESET"
 HOST_LINK_FLAGS=""
 if [ "$BUNDLE" = 1 ]; then
-    # The bundle is compiled with the clang it ships (llvm-mingw, Containerfile.bundle), host tools
-    # included, in build directories of its own. The host tools run on the player's machine:
-    # libstdc++ and libgcc are linked in.
+    # The bundle ships the image's clang (llvm-mingw, /opt/llvm-mingw). Its host tools run on the
+    # player's machine: libstdc++ and libgcc are linked in, in build directories of their own.
     TARGET_BUILD="$BUILD/$PRESET-bundle"
     HOST_BUILD="$BUILD/host-tools-bundle"
     HOST_BIN="$BUILD/host-bin-bundle"
     HOST_LINK_FLAGS="-static-libstdc++ -static-libgcc"
-    export PATH="/opt/llvm-mingw/bin:$PATH"
 fi
+
+# CMake keeps the compiler it found in the build directory: one configured with another compiler
+# (clang 18 before #80) is configured again from scratch.
+reset_if_other_compiler() {
+    local found
+    found="$(grep -ho 'CMAKE_CXX_COMPILER_VERSION "[^"]*"' "$1"/CMakeFiles/*/CMakeCXXCompiler.cmake 2>/dev/null | head -1 || true)"
+    if [ -n "$found" ] && [ "$found" != "CMAKE_CXX_COMPILER_VERSION \"$(clang++ -dumpversion)\"" ]; then
+        echo "$1: configured with another compiler ($found), configuring again"
+        rm -rf "$1/CMakeCache.txt" "$1/CMakeFiles"
+    fi
+}
 
 log() { printf '\n\033[1;36m==> %s\033[0m\n' "$*"; }
 newer() { [ ! -e "$1" ] || [ -n "$(find "${@:2}" -newer "$1" -print -quit 2>/dev/null)" ]; }
@@ -89,6 +98,7 @@ fi
 # Stage 1: native code-generation tools.
 # ---------------------------------------------------------------------------
 log "Stage 1: host tools (XenonRecomp, XenosRecomp, xex_tool, file_to_c)"
+reset_if_other_compiler "$HOST_BUILD"
 env -u PKG_CONFIG_LIBDIR cmake -S "$SRC/tools/hosttools" -B "$HOST_BUILD" -G Ninja \
     -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
     -DCMAKE_EXE_LINKER_FLAGS="$HOST_LINK_FLAGS" > /dev/null
@@ -185,6 +195,7 @@ if [ "$OS" = windows ]; then
     CMAKE_EXTRA+=(-DVCPKG_APPLOCAL_DEPS=OFF)
 fi
 
+reset_if_other_compiler "$TARGET_BUILD"
 cmake -S "$SRC" -B "$TARGET_BUILD" -G Ninja \
     -DCMAKE_BUILD_TYPE="$BUILD_TYPE" \
     -DCMAKE_INTERPROCEDURAL_OPTIMIZATION="$LTO" \

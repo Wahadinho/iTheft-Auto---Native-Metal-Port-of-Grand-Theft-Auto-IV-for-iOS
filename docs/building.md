@@ -1,8 +1,16 @@
 # Building
 
-Everything builds inside podman containers (`tools/build/Containerfile`: Ubuntu 24.04, LLVM 18,
-amd64 host tools plus arm64 target libraries; `Containerfile.x64` adds the amd64 libraries). The
-host only needs podman; the images are built on first use (a few GB, ~15 minutes).
+Everything builds inside podman containers (`tools/build/Containerfile`: Ubuntu 24.04, amd64 host
+tools plus arm64 target libraries; `Containerfile.x64` adds the amd64 libraries). The host only
+needs podman; the images are built on first use (a few GB, ~15 minutes). They are tagged with a
+hash of their Containerfiles (`localhost/reliberty-cross:<hash>`), so changing a Containerfile
+builds a new image and other branches keep theirs; remove old tags with `podman rmi`.
+
+Every preset is compiled with one LLVM: [llvm-mingw](https://github.com/mstorsjo/llvm-mingw)'s
+Linux-hosted release (LLVM 23.1.5, in `/opt/llvm-mingw`, first in `PATH`). It targets Linux x64,
+Linux arm64 and Windows x64, may be redistributed, and is the compiler reliberty-builder ships
+([builder.md](builder.md)). A build directory configured with another compiler is configured
+again from scratch.
 
 ```
 tools/build/build.sh [preset] [--shell]
@@ -18,9 +26,8 @@ tools/build/build.sh [preset] [--shell]
 | `windows-x64-prod` | Release + LTO | off | `build/windows-x64-prod/dist/reliberty.exe` |
 
 `dev` keeps debug tools. `prod` is the build for playing: Release, LTO, debug tools compiled out.
-Linux is the primary target. Windows x64 is cross-compiled with [llvm-mingw](https://github.com/mstorsjo/llvm-mingw)
-(clang, lld, mingw-w64 with UCRT, libc++; `tools/build/Containerfile.mingw`, image
-`localhost/reliberty-mingw`). Everything is linked statically: the exe needs only system DLLs and
+Linux is the primary target. Windows x64 is cross-compiled with llvm-mingw's
+mingw-w64 (UCRT) and libc++ in the cross image. Everything is linked statically: the exe needs only system DLLs and
 `vulkan-1.dll`. Unlike the MSVC CRT and the Windows SDK, the toolchain may be redistributed, which
 reliberty-builder (issue #72) depends on. There is no macOS preset and no Windows ARM preset.
 
@@ -38,6 +45,10 @@ views under Wine are mapped by `tools/wine/alias.c`:
 gcc -shared -fPIC -O2 -o libreliberty_alias.so tools/wine/alias.c
 LD_PRELOAD=./libreliberty_alias.so wine reliberty.exe
 ```
+
+Headless tests of a Windows build go through `test/desktop/run-headless.sh` with
+`BIN=build/windows-x64-dev/dist/reliberty.exe`: it does the above in its private session and Wine
+prefix. Never start Wine's display drivers or a test KWin on the desktop's session.
 
 The RPF cipher is tiny-AES (AES-256-ECB, 16 passes; `src/kernel/aes_ecb.cpp`) on every platform:
 no OpenSSL to link or ship.
