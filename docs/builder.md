@@ -69,12 +69,15 @@ cross-compiled on Linux like the game:
   code includes (`-M`). llvm-mingw is self-contained, so there is no `sysroot/`.
 - The builder starts tools with `CreateProcessW`. A command line past Windows' 32767-character
   limit (the link) goes to clang as a response file next to its log. `gamefiles` in the output
-  is a symbolic link where Windows allows one (developer mode), else a directory junction.
+  is a symbolic link where Windows allows one (developer mode, or the builder run as
+  administrator), else a directory junction. Windows does not let an elevated process follow a
+  junction a normal user made ("untrusted mount point"), so a game started as administrator does
+  not find its files through it; started normally, it does.
   Game files on another drive than the output work too: XenonRecomp's config needs relative
   paths, so `default.xex` is copied into the work folder then.
 
-A prod bundle is 295 MB (94 MB as a zip). Under Wine on an 8-core laptop the builder takes
-about 3 minutes.
+A prod bundle is 295 MB (94 MB as a zip). The builder takes about 2 minutes on Windows (16
+threads, RX 9060 XT HTPC) and about 3 minutes under Wine on an 8-core laptop.
 
 The player needs Windows 10 1903 or newer (the UTF-8 code page; the game needs 1803 for its
 memory views) and a Vulkan driver.
