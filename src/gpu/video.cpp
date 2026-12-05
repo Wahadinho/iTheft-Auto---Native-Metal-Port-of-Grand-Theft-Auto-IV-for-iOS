@@ -2251,8 +2251,10 @@ bool Video::CreateHostDevice(const char *sdlVideoDriver, bool graphicsApiRetry)
     case ETripleBuffering::Auto:
         switch (g_backend) {
         case Backend::VULKAN:
-            // Defaulting to 3 is fine if presentWait as supported, as the maximum frame latency allowed is only 1.
-            bufferCount = g_device->getCapabilities().presentWait ? 3 : 2;
+            // 3 with or without present wait. Without it (AMD's Windows driver) there is no present
+            // thread, and with 2 images a frame that misses two refreshes at 120 Hz waits for the
+            // other image to leave the screen: the game locked at exactly 40 fps (issue #84).
+            bufferCount = 3;
             break;
         case Backend::D3D12:
             // Defaulting to 3 is fine on D3D12 thanks to flip discard model.
