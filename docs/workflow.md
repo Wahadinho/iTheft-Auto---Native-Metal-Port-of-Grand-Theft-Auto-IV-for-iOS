@@ -1,8 +1,8 @@
 # Development workflow
 
-Work happens on branches and reaches `main` through pull requests on the forge
-(Forgejo, `https://github.com/azhvibes/reliberty`). The maintainer merges; agents and
-contributors never push to `main` and never merge.
+Work happens on branches and reaches `main` through pull requests on GitHub
+([azhvibes/reliberty](https://github.com/azhvibes/reliberty)). The maintainer merges; contributors
+and agents never push to `main` and never merge.
 
 ## Read first
 
@@ -16,32 +16,29 @@ contributors never push to `main` and never merge.
 
 ## Starting an issue
 
-API base: `https://api.github.com/repos/azhvibes/reliberty`, authenticated with an
-access token (`Authorization: token $TOKEN`).
+Issues carry a suggested order and a complexity label; their bodies list the relevant files and
+dependencies on other issues. Read the issue and its discussion on GitHub (or
+`gh issue view <n> --comments`), then branch from an up-to-date `main`: in your fork if you are
+not a maintainer, in the repository itself if you are.
 
 ```sh
-API=https://api.github.com/repos/azhvibes/reliberty
-curl -s -H "Authorization: token $TOKEN" $API/issues/<n>            # the issue
-curl -s -H "Authorization: token $TOKEN" $API/issues/<n>/comments   # its discussion
 git fetch origin
 git switch -c fix/<n>-<short-slug> origin/main    # feat/<n>-... for features
 ```
 
-Issues carry a suggested order and a complexity label; their bodies list the relevant files and
-dependencies on other issues.
-
 ## While working
 
 - Commit as often as useful on your branch and push it (`git push -u origin <branch>`).
-- Open the PR early and keep pushing to it:
+- Open the PR early and keep pushing to it, with `Closes #<n>` in its description:
 
   ```sh
-  curl -s -X POST -H "Authorization: token $TOKEN" -H "Content-Type: application/json" $API/pulls \
-    -d '{"head": "<branch>", "base": "main", "title": "<title>", "body": "Closes #<n>\n\n<what and why>"}'
+  gh pr create --base main --title "<title>" --body "Closes #<n>
+
+  <what and why>"
   ```
 
-- Post findings and test results as comments (`POST $API/issues/<n>/comments` with
-  `{"body": "..."}`; PRs are issues too, by their number).
+- Post findings and test results as comments on the issue or the PR
+  (`gh issue comment <n>`, `gh pr comment <n>`).
 - Durable findings (causes, game internals, debug recipes) also go into `docs/engine-notes.md`
   or `docs/debugging.md` within the PR.
 - Changes to submodules are kept as patches in `tools/patches/`: edit the submodule, then

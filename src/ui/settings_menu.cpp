@@ -22,8 +22,8 @@ namespace
 {
     std::atomic<bool> g_open{ false };
 
-    enum Tab { kGraphics, kKeymap, kMouse, kCheats, kTabCount };
-    constexpr const char* kTabNames[] = { "Graphics", "Keymap", "Mouse & gyro", "Cheats" };
+    enum Tab { kGraphics, kKeymap, kMouse, kExtras, kTabCount };
+    constexpr const char* kTabNames[] = { "Graphics", "Keymap", "Mouse & gyro", "Extras" };
     int g_tab = kGraphics;
     std::atomic<int> g_selectTab{ -1 }; // a tab to switch to (LB/RB, Q/E, ShowTab)
 
@@ -736,10 +736,17 @@ namespace
         ImGui::EndDisabled();
     }
 
-    // Cheats
+    // Extras
 
-    void DrawCheats()
+    void DrawExtras()
     {
+        ImGuiMenu::Heading("Startup");
+        if (bool v = Config::SkipIntro; Toggle("Skip intro", &v, "(faster startup: no legal screen and logos; from the next start)"))
+        {
+            Config::SkipIntro = v;
+            Changed("skip intro", v ? "on" : "off");
+        }
+
         ImGuiMenu::Heading("Cheats menu");
         if (bool v = Config::CheatsMenu; Toggle("Cheats menu", &v, "(teleport, god mode, time, weather, weapons, vehicles)"))
         {
@@ -917,7 +924,7 @@ void SettingsMenu::Draw()
                     case kGraphics: DrawGraphics(); break;
                     case kKeymap:   DrawKeymap(); break;
                     case kMouse:    DrawMouse(); break;
-                    case kCheats:   DrawCheats(); break;
+                    case kExtras:   DrawExtras(); break;
                     }
                 }
                 ImGui::EndChild();
