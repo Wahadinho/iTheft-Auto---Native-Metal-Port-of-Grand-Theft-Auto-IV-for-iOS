@@ -3,7 +3,9 @@
 # the desktop, no sound), takes a screenshot after <seconds> and stops.
 #
 # Usage: test/desktop/run-headless.sh <seconds> <screenshot.ppm> [ENV=VALUE ...]
-#   BIN=<binary>       default: build/linux-x64-dev/dist/reliberty
+#   BIN=<binary>       default: build/linux-x64-dev/dist/reliberty. A Windows build (*.exe) runs
+#                      under Wine, in the same private session, with a prefix of its own
+#                      (build/run-x64/wine) and tools/wine/alias.c preloaded (docs/building.md)
 #   REPLAY=<name|file> input recording from test/replays (e.g. walk-out2)
 #   SETUP=<name|file>  setup from test/setups run at gameplay start, before the replay
 #                      (e.g. dukes-night-rain)
@@ -46,13 +48,22 @@ BIN="${BIN:-$ROOT/build/linux-x64-dev/dist/reliberty}"
 RUN="$ROOT/build/run-x64"
 LOG="$RUN/reliberty.log"
 
-if pgrep -x reliberty >/dev/null && [ "${FORCE:-0}" != 1 ]; then
+if pgrep -x 'reliberty|reliberty.exe' >/dev/null && [ "${FORCE:-0}" != 1 ]; then
     echo "reliberty is already running (yours?); not touching it. FORCE=1 stops it." >&2
     exit 1
 fi
-pkill -9 -x reliberty 2>/dev/null; pkill -f 'kwin_wayland.*--virtual.*reliberty-test' 2>/dev/null; sleep 0.5
+pkill -9 -x 'reliberty|reliberty.exe' 2>/dev/null; pkill -f 'kwin_wayland.*--virtual.*reliberty-test' 2>/dev/null; sleep 0.5
 mkdir -p "$RUN"
-cp "$BIN" "$RUN/reliberty"
+GAME_CMD=(./reliberty)
+case "$BIN" in
+    *.exe)
+        cp "$BIN" "$RUN/reliberty.exe"
+        [ "$RUN/libreliberty_alias.so" -nt "$ROOT/tools/wine/alias.c" ] ||
+            gcc -shared -fPIC -O2 -o "$RUN/libreliberty_alias.so" "$ROOT/tools/wine/alias.c" || exit 1
+        export WINEPREFIX="$RUN/wine" WINEDEBUG=-all
+        GAME_CMD=(env LD_PRELOAD="$RUN/libreliberty_alias.so" wine ./reliberty.exe) ;;
+    *) cp "$BIN" "$RUN/reliberty" ;;
+esac
 touch "$RUN/portable.txt"
 PROFILE="${PROFILE:-$ROOT/test/profile}"
 rm -rf "$RUN/save" && cp -r "$PROFILE/save" "$RUN/save" && cp "$PROFILE/profile_settings.bin" "$RUN/"
@@ -72,16 +83,19 @@ fi
 cd "$RUN"
 SIZE="${SIZE:-1280x720}"
 # No lock screen: it follows the desktop's session, and would cover the screen in SCREEN=1 shots.
+# A new Wine prefix takes a while: made before the timed run, still in this private session.
+[ -z "${WINEPREFIX:-}" ] || [ -d "$WINEPREFIX/drive_c" ] || env -u DISPLAY -u WAYLAND_DISPLAY wineboot -i > "$RUN/wineboot.log" 2>&1
 kwin_wayland --no-lockscreen --virtual --width "${SIZE%x*}" --height "${SIZE#*x}" --socket reliberty-test > "$RUN/kwin.log" 2>&1 &
 KWIN=$!
 sleep 1.5
 env -u DISPLAY WAYLAND_DISPLAY=reliberty-test SDL_VIDEODRIVER=wayland SDL_AUDIODRIVER=dummy \
     RELIBERTY_GAMEFILES="${RELIBERTY_GAMEFILES:-$ROOT/gamefiles}" \
     RELIBERTY_LOCATIONS="${RELIBERTY_LOCATIONS:-$ROOT/test/locations.txt}" \
-    "${REPLAY_ENV[@]}" "$@" ./reliberty $([ "${INTRO:-0}" = 1 ] || echo --skip-intro) > "$LOG" 2>&1 &
+    "${REPLAY_ENV[@]}" "$@" "${GAME_CMD[@]}" $([ "${INTRO:-0}" = 1 ] || echo --skip-intro) > "$LOG" 2>&1 &
 GAME=$!
 sleep "$SECS"
 eval "${PRESHOT:-true}"
 "$ROOT/test/desktop/shot.sh" "$SHOT"
-kill -9 $GAME 2>/dev/null; kill $KWIN 2>/dev/null; sleep 0.5; kill -9 $KWIN 2>/dev/null
+kill -9 $GAME 2>/dev/null; [ -z "${WINEPREFIX:-}" ] || wineserver -k 2>/dev/null
+kill $KWIN 2>/dev/null; sleep 0.5; kill -9 $KWIN 2>/dev/null
 grep "swap #\|\[Crash\] signal\|Game files" "$LOG" | tail -3 | cut -c1-300

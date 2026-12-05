@@ -499,7 +499,7 @@ int main(int argc, char *argv[])
     }
     LOGN_WARNING("Start Guest Thread");
     LOGN_WARNING(modulePath.string());
-    // Video::StartPipelinePrecompilation();
+    Video::StartPipelinePrecompilation();
 
     GuestThread::Start({ entry, 0, 0, 0 });
 

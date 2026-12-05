@@ -1,5 +1,6 @@
-# reliberty build environment: x86_64 host tools + arm64 (aarch64) target libraries.
-# Ubuntu 24.04 + LLVM 18 matches upstream CI; glibc 2.39 runs on Fedora 40+ (ArmadaOS).
+# reliberty build environment: x86_64 host tools + arm64 (aarch64) target libraries, and the one
+# LLVM every preset uses (llvm-mingw: Linux x64/arm64 and Windows x64; reliberty-builder ships it).
+# Ubuntu 24.04: glibc 2.39 runs on Fedora 40+ (ArmadaOS).
 FROM docker.io/library/ubuntu:24.04
 
 ENV DEBIAN_FRONTEND=noninteractive
@@ -10,18 +11,30 @@ RUN sed -i '/^Types:/a Architectures: amd64' /etc/apt/sources.list.d/ubuntu.sour
         > /etc/apt/sources.list.d/ubuntu-ports.sources && \
     dpkg --add-architecture arm64 && apt-get update
 
+# Every install runs apt-get update itself: a cached update layer goes stale while a changed
+# install step after it asks for package versions the mirrors no longer have.
 # Host (x86_64) build tools.
-RUN apt-get install -y --no-install-recommends \
-        build-essential clang-18 lld-18 llvm-18 llvm-18-dev libclang-rt-18-dev \
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        build-essential \
         cmake ninja-build git curl ca-certificates zip unzip tar xz-utils \
         pkg-config autoconf automake autoconf-archive libtool make python3 perl nasm \
-        libwayland-bin wayland-protocols file && \
-    ln -sf /usr/bin/clang-18 /usr/bin/clang && ln -sf /usr/bin/clang++-18 /usr/bin/clang++ && \
-    ln -sf /usr/bin/ld.lld-18 /usr/bin/ld.lld && ln -sf /usr/bin/lld-18 /usr/bin/lld && \
-    for t in llvm-ar llvm-ranlib llvm-nm llvm-strip llvm-objcopy llvm-readelf; do ln -sf /usr/bin/$t-18 /usr/bin/$t; done
+        libwayland-bin wayland-protocols file
+
+# LLVM: llvm-mingw's Linux-hosted release (clang, lld and the LLVM tools; it targets Linux as well as
+# Windows and may be redistributed). First in PATH: `clang`, `llvm-ar` etc. are these.
+ARG LLVM_MINGW_VERSION=20261104
+ARG LLVM_MINGW_SHA=919380403de87dca3c581c2053230cd298af5e891286628ba0613b7fed370926
+RUN curl -fL --retry 3 -o /tmp/llvm-mingw.tar.xz \
+        "https://github.com/mstorsjo/llvm-mingw/releases/download/${LLVM_MINGW_VERSION}/llvm-mingw-${LLVM_MINGW_VERSION}-ucrt-ubuntu-22.04-x86_64.tar.xz" \
+    && echo "${LLVM_MINGW_SHA}  /tmp/llvm-mingw.tar.xz" | sha256sum -c - \
+    && mkdir -p /opt/llvm-mingw \
+    && tar -xJf /tmp/llvm-mingw.tar.xz -C /opt/llvm-mingw --strip-components=1 \
+    && rm /tmp/llvm-mingw.tar.xz
+ENV PATH=/opt/llvm-mingw/bin:$PATH
+RUN clang++ --version && ld.lld --version
 
 # Target (arm64) libraries / headers.
-RUN apt-get install -y --no-install-recommends \
+RUN apt-get update && apt-get install -y --no-install-recommends \
         libc6-dev:arm64 libstdc++-13-dev:arm64 libgcc-13-dev:arm64 linux-libc-dev:arm64 \
         libgtk-3-dev:arm64 libglib2.0-dev:arm64 libx11-dev:arm64 libxext-dev:arm64 \
         libxrandr-dev:arm64 libxcursor-dev:arm64 libxi-dev:arm64 libxinerama-dev:arm64 \
@@ -49,4 +62,4 @@ WORKDIR /src
 
 # tools/build/rpf_extract.py (shader extraction from the player's common.rpf) decrypts the
 # archive table of contents with AES.
-RUN apt-get install -y --no-install-recommends python3-cryptography
+RUN apt-get update && apt-get install -y --no-install-recommends python3-cryptography

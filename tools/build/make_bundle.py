@@ -13,6 +13,13 @@ with build-tree paths replaced by placeholders:
   {objects}  all object files       {output}   the executable
 
 Paths the rewriting does not know stop the script, so a change to the build is noticed here.
+
+With --toolchain (issue #78) the bundle also ships the compiler the engine was built with, and a
+sysroot from the build image holding exactly what compiling the generated code and linking the
+game read from the system: the headers clang reports for the generated code's includes (-M) and
+the files lld opens for the engine's link (--verbose; --trace leaves out linker scripts such as
+libc.so). Both commands then use the bundled clang
+with --sysroot, and the player needs no compiler or development packages.
 """
 import argparse
 import json
@@ -29,6 +36,7 @@ parser.add_argument("--preset", required=True)
 parser.add_argument("--host-bin", required=True, help="XenonRecomp, XenosRecomp, xex_tool, reliberty-builder")
 parser.add_argument("--dxc", required=True, help="XenosRecomp's dxc-bin directory")
 parser.add_argument("--src", required=True, help="the repository")
+parser.add_argument("--toolchain", help="the LLVM to ship (llvm-mingw's Linux-hosted one); the build used it")
 args = parser.parse_args()
 
 build = os.path.abspath(args.build)
@@ -70,7 +78,19 @@ includes = {
     os.path.join(src, "tools/XenonRecomp/thirdparty/simde"): "{bundle}/include/simde",
 }
 compile_args = shlex.split(probe[0]["command"])
-compile_command = [os.path.basename(compile_args[0])]
+toolchain = os.path.abspath(args.toolchain) if args.toolchain else None
+
+
+def compiler(path):
+    """The compiler in a command template: the bundled one, or the name to look up in PATH."""
+    if not toolchain:
+        return [os.path.basename(path)]
+    if not path.startswith(toolchain + "/bin/"):
+        fail(f"{path} is not the toolchain's compiler ({toolchain})")
+    return ["{bundle}/toolchain/bin/" + os.path.basename(path), "--sysroot={bundle}/sysroot"]
+
+
+compile_command = compiler(compile_args[0])
 i = 1
 while i < len(compile_args):
     arg = compile_args[i]
@@ -101,7 +121,7 @@ if link_args[:2] == [":", "&&"]:
     link_args = link_args[2:]
 if link_args[-2:] == ["&&", ":"]:
     link_args = link_args[:-2]
-link_command = [os.path.basename(link_args[0])]
+link_command = compiler(link_args[0])
 libraries = {}
 i = 1
 while i < len(link_args):
@@ -145,6 +165,61 @@ while i < len(link_args):
     i += 1
 if "{objects}" not in link_command:
     fail("reliberty_recomp is not in the link command")
+
+# --- Toolchain and sysroot.
+if toolchain:
+    for name in ("clang-23", "lld", "llvm-ar"):
+        copy(os.path.join(toolchain, "bin", name), os.path.join("toolchain/bin", name))
+    for link, target in (("clang", "clang-23"), ("clang++", "clang-23"), ("ld.lld", "lld")):
+        os.symlink(target, os.path.join(out, "toolchain/bin", link))
+    for name in ("libLLVM.so.23.1", "libclang-cpp.so.23.1"):
+        copy(os.path.join(toolchain, "lib", name), os.path.join("toolchain/lib", name))
+    resource = os.path.join(toolchain, "lib/clang/23/include")
+    for root, _, files in os.walk(resource):
+        for name in files:
+            path = os.path.join(root, name)
+            copy(path, os.path.join("toolchain/lib/clang/23/include", os.path.relpath(path, resource)))
+
+    system = set()
+    work = os.path.join(build, "bundle-sysroot")
+    os.makedirs(work, exist_ok=True)
+
+    # Headers: what the generated code's includes pull in, with the generated code's flags.
+    probe_source = os.path.join(work, "includes.cpp")
+    open(probe_source, "w").write('#include <ppc/ppc_context.h>\n#include <shader/shader_cache.h>\n#include <cmath>\n')
+    flags = [a for a in compile_command[2:] if a not in ("-c", "{source}", "-o", "{object}")]
+    # The engine's <ppc/...> headers stand in for the generated ones (the same includes).
+    flags = [a.replace("{gen}", os.path.join(build, "src/engine-ppc")).replace("{bundle}", out) for a in flags if not a.startswith("--sysroot")]
+    deps = subprocess.run(compile_args[:1] + flags + ["-M", probe_source], check=True, capture_output=True, text=True).stdout
+    for token in deps.replace("\\\n", " ").split():
+        if token.startswith(("/usr/", "/lib")):
+            system.add(token)
+
+    # Libraries, linker scripts and startup files: what lld opens for the engine's link (--verbose
+    # prints each; unresolved guest functions are ignored: the generated code is not there).
+    trace_command = [a for a in link_args]
+    trace_command[trace_command.index("-o") + 1] = os.path.join(work, "trace-probe")
+    trace_command = [a for a in trace_command
+                     if os.path.basename(a) not in ("libreliberty_recomp.a", "reliberty.cpp.o")]
+    trace_command += ["-Wl,--verbose", "-Wl,--unresolved-symbols=ignore-all", "-Wl,--noinhibit-exec"]
+    trace = subprocess.run(trace_command, cwd=build, capture_output=True, text=True)
+    for line in (trace.stdout + trace.stderr).splitlines():
+        path = line.split("ld.lld: ", 1)[-1].strip() if line.startswith("ld.lld: ") else ""
+        if path.startswith(("/usr/", "/lib")) and os.path.isfile(path):
+            system.add(os.path.normpath(path))
+    if not any(os.path.basename(p) == "libc.so" for p in system):
+        fail("the link trace did not list libc.so:\n" + trace.stdout[-2000:] + trace.stderr[-2000:])
+
+    # clang looks for GCC's installation (C++ headers, startup files) by its crtbegin*.o.
+    gcc = subprocess.run(compile_args[:1] + ["-print-libgcc-file-name"], check=True, capture_output=True, text=True).stdout.strip()
+    gcc_dir = os.path.dirname(gcc)
+    for name in os.listdir(gcc_dir):
+        if name.startswith("crt") and name.endswith(".o"):
+            system.add(os.path.join(gcc_dir, name))
+
+    for path in sorted(system):
+        copy(os.path.realpath(path), os.path.join("sysroot", path.lstrip("/")))
+    print(f"make_bundle.py: sysroot: {len(system)} files")
 
 # --- Tools, recomp configuration, the engine's ppc_config.h (the ABI check).
 host_bin = os.path.abspath(args.host_bin)

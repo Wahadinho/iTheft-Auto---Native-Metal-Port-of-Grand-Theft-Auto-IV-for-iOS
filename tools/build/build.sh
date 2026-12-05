@@ -56,18 +56,23 @@ else
     }
 fi
 
-CROSS_IMAGE=localhost/reliberty-cross:latest
-X64_IMAGE=localhost/reliberty-x64:latest
-MINGW_IMAGE=localhost/reliberty-mingw:latest
+# Images are tagged with a hash of their Containerfiles (the x64 image's covers the cross image it
+# is built on): a changed Containerfile builds a new image rather than using a stale one, and a
+# branch with older Containerfiles keeps its own. Old tags stay until removed (`podman rmi`).
+image_tag() { cat "$@" | sha256sum | cut -c1-12; }
+CROSS_IMAGE=localhost/reliberty-cross:$(image_tag "$ROOT/tools/build/Containerfile")
+X64_IMAGE=localhost/reliberty-x64:$(image_tag "$ROOT/tools/build/Containerfile" "$ROOT/tools/build/Containerfile.x64")
 podman image exists "$CROSS_IMAGE" || podman build -t "$CROSS_IMAGE" -f "$ROOT/tools/build/Containerfile" "$ROOT/tools/build"
 IMAGE="$CROSS_IMAGE"
 case "$PRESET" in
-    linux-arm64-*) ;;
-    windows-*)
-        podman image exists "$MINGW_IMAGE" || podman build -t "$MINGW_IMAGE" -f "$ROOT/tools/build/Containerfile.mingw" "$ROOT/tools/build"
-        IMAGE="$MINGW_IMAGE" ;;
+    linux-arm64-*|windows-*)
+        if [ "$BUNDLE" = 1 ]; then
+            echo "--bundle: only the linux-x64 presets so far (issue #72)" >&2
+            exit 1
+        fi ;;
     *)
-        podman image exists "$X64_IMAGE" || podman build -t "$X64_IMAGE" -f "$ROOT/tools/build/Containerfile.x64" "$ROOT/tools/build"
+        podman image exists "$X64_IMAGE" || podman build --build-arg CROSS_IMAGE="$CROSS_IMAGE" -t "$X64_IMAGE" \
+            -f "$ROOT/tools/build/Containerfile.x64" "$ROOT/tools/build"
         IMAGE="$X64_IMAGE" ;;
 esac
 

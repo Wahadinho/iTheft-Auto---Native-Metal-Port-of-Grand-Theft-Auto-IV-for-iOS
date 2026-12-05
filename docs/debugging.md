@@ -40,6 +40,7 @@ XENOS_FRAME_SUMMARY = true
 | `BOUNDS_NO_CHILD_GUARD` | do not skip a second destroy of the same 0xC0 collision bound (the `[BoundsStore] bound ... destroyed twice` path; A/B for issue #21) |
 | `BOUNDS_NO_CLEAR_ARRAY` | keep the freed child array pointer in the BoundsStore slot (old behaviour; the patched path clears slot+48 after the destroy, so a repeated unload cannot walk the freed array; A/B for issue #21) |
 | `NO_TRAFFIC[=all]` | no moving cars or pedestrians (the game's density multipliers forced to 0 every frame), so recorded drives replay the same way; parked cars stay unless `all`. Live: `no_traffic` (content `all` for parked cars too) |
+| `NO_PIPELINE_PRECOMPILE` | do not compile the pipelines recorded in `pipelines.bin` (user folder) at startup: every pipeline is compiled on the render thread at its first draw (old behaviour, A/B for issue #88). New pipelines are still recorded. The `pipelines:` line of the frame stats shows how many were new, how many came precompiled, and the time compiling took on the render thread |
 | `XENOS_NO_TEXTURE_EVICTION` | keep every fetched texture cached forever (old behaviour; overflows the 32768-entry descriptor table after ~20 minutes) |
 | `XENOS_QUAD_QUARTER` | old quad-list / triangle-fan index count (only the first quarter of every quad list drawn), A/B |
 | `XENOS_KEEP_BOUND_TEXTURES` | old texture binding cache: slots unchanged since an earlier frame stay null (reflections black while still), A/B |
@@ -83,7 +84,7 @@ XENOS_FRAME_SUMMARY = true
 | `KEWAIT_TIMEOUT_SUCCESS` | `KeWaitForSingleObject` reports a timed-out wait as `STATUS_SUCCESS` (old behaviour, A/B for issue #32); the first 20 timeouts are logged either way |
 | `XMA_TRACE`, `XMA_DUMP`, `AUDIO_DUMP=<file>` | audio decoder tracing and dumps |
 | `FUNC_TRACE` | guest function call counters (slow) |
-| `DISPLAY_SYNC_LOG` | one `[DisplaySync] shown at <ms> of the refresh` line per frame that reached the screen (present wait), with the phase estimate; the 5 s `[DisplaySync] mode ...` summary (frames by refreshes on screen, hold, late) is always logged |
+| `DISPLAY_SYNC_LOG` | one `[DisplaySync] shown at <ms> of the refresh` line per frame that reached the screen (present wait), with the phase estimate; the 5 s `[DisplaySync] mode ...` summary (frames by refreshes on screen, hold, late) is always logged. With vblank events instead of present wait (Windows, `phase ... (vblank events)`) there are no shown times and the summary counts refreshes between releases (`released for`) |
 
 `grep -rn 'Debug::Get("' src` lists them all.
 
