@@ -65,11 +65,12 @@ X64_IMAGE=localhost/reliberty-x64:$(image_tag "$ROOT/tools/build/Containerfile" 
 podman image exists "$CROSS_IMAGE" || podman build -t "$CROSS_IMAGE" -f "$ROOT/tools/build/Containerfile" "$ROOT/tools/build"
 IMAGE="$CROSS_IMAGE"
 case "$PRESET" in
-    linux-arm64-*|windows-*)
+    linux-arm64-*)
         if [ "$BUNDLE" = 1 ]; then
-            echo "--bundle: only the linux-x64 presets so far (issue #72)" >&2
+            echo "--bundle: not for linux-arm64 yet (issue #72)" >&2
             exit 1
         fi ;;
+    windows-*) ;;
     *)
         podman image exists "$X64_IMAGE" || podman build --build-arg CROSS_IMAGE="$CROSS_IMAGE" -t "$X64_IMAGE" \
             -f "$ROOT/tools/build/Containerfile.x64" "$ROOT/tools/build"

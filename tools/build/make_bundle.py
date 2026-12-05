@@ -20,6 +20,11 @@ game read from the system: the headers clang reports for the generated code's in
 the files lld opens for the engine's link (--verbose; --trace leaves out linker scripts such as
 libc.so). Both commands then use the bundled clang
 with --sysroot, and the player needs no compiler or development packages.
+
+A Windows bundle (issue #90) ships llvm-mingw's Windows-hosted release of the same version
+(--windows-toolchain) instead: it is self-contained (mingw-w64 headers and libraries, libc++), so
+there is no sysroot. Of its headers only those the generated code includes (-M) are kept; the
+x86_64 libraries are kept whole.
 """
 import argparse
 import json
@@ -37,6 +42,7 @@ parser.add_argument("--host-bin", required=True, help="XenonRecomp, XenosRecomp,
 parser.add_argument("--dxc", required=True, help="XenosRecomp's dxc-bin directory")
 parser.add_argument("--src", required=True, help="the repository")
 parser.add_argument("--toolchain", help="the LLVM to ship (llvm-mingw's Linux-hosted one); the build used it")
+parser.add_argument("--windows-toolchain", help="llvm-mingw's Windows-hosted release of the same version (Windows presets)")
 args = parser.parse_args()
 
 build = os.path.abspath(args.build)
@@ -76,6 +82,7 @@ includes = {
     os.path.join(src, "recomp"): "{bundle}/include/recomp",
     os.path.join(src, "recomp/shader"): "{bundle}/include/recomp/shader",
     os.path.join(src, "tools/XenonRecomp/thirdparty/simde"): "{bundle}/include/simde",
+    os.path.join(src, "toolchains/mingw-compat"): "{bundle}/include/mingw-compat",
 }
 compile_args = shlex.split(probe[0]["command"])
 toolchain = os.path.abspath(args.toolchain) if args.toolchain else None
@@ -87,6 +94,9 @@ def compiler(path):
         return [os.path.basename(path)]
     if not path.startswith(toolchain + "/bin/"):
         fail(f"{path} is not the toolchain's compiler ({toolchain})")
+    if windows:
+        # llvm-mingw's x86_64-w64-mingw32-clang++ wrapper; its toolchain is its own sysroot.
+        return ["{bundle}/toolchain/bin/" + os.path.basename(path) + ".exe"]
     return ["{bundle}/toolchain/bin/" + os.path.basename(path), "--sysroot={bundle}/sysroot"]
 
 
@@ -100,11 +110,15 @@ while i < len(compile_args):
     if arg in ("-MD", "-MMD"):
         i += 1
         continue
-    if arg.startswith("-I"):
-        path = os.path.normpath(arg[2:])
+    if arg.startswith("-I") or (arg == "-isystem" and i + 1 < len(compile_args)):
+        flag = "-I" if arg.startswith("-I") else "-isystem"
+        path = os.path.normpath(arg[2:] if flag == "-I" else compile_args[i + 1])
         if path not in includes:
             fail(f"unknown include directory in the compile command: {path}")
-        arg = "-I" + includes[path]
+        if flag == "-isystem":
+            compile_command.append(flag)
+            i += 1
+        arg = (flag if flag == "-I" else "") + includes[path]
     elif src in arg or build in arg:
         fail(f"build-tree path in the compile command: {arg}")
     compile_command.append(arg)
@@ -112,6 +126,8 @@ while i < len(compile_args):
 compile_command += ["-c", "{source}", "-o", "{object}"]
 copy(os.path.join(src, "recomp/shader/shader_cache.h"), "include/recomp/shader/shader_cache.h")
 copy_headers(os.path.join(src, "tools/XenonRecomp/thirdparty/simde"), "include/simde")
+if windows:
+    copy_headers(os.path.join(src, "toolchains/mingw-compat"), "include/mingw-compat")
 
 # --- Link template: the executable's command; archives from the build tree go into lib/.
 commands = subprocess.run(["ninja", "-C", build, "-t", "commands", "src/" + ("reliberty.exe" if windows else "reliberty")],
@@ -128,6 +144,14 @@ while i < len(link_args):
     arg = link_args[i]
     nxt = link_args[i + 1] if i + 1 < len(link_args) else ""
     if arg == "-Xlinker" and nxt.startswith("--dependency-file="):
+        i += 2
+        continue
+    if arg.startswith("-Wl,--out-implib,"):
+        # CMake's import library for a Windows executable: nothing links against the game.
+        i += 1
+        continue
+    if arg == "-isystem":
+        # A compile flag (CMAKE_CXX_FLAGS reaches the link too); nothing for the linker.
         i += 2
         continue
     if arg == "-o":
@@ -167,7 +191,58 @@ if "{objects}" not in link_command:
     fail("reliberty_recomp is not in the link command")
 
 # --- Toolchain and sysroot.
-if toolchain:
+if toolchain and windows:
+    windows_toolchain = os.path.abspath(args.windows_toolchain or fail("a Windows bundle needs --windows-toolchain"))
+    shipped = set()
+    # clang (the wrapper sets the target and calls clang-23), lld, the DLLs they load, and the
+    # target's configuration (-rtlib, -stdlib, -fuse-ld).
+    for name in ("clang-23.exe", "x86_64-w64-mingw32-clang++.exe", "x86_64-w64-mingw32-clang.exe", "ld.lld.exe",
+                 "libLLVM-23.dll", "libclang-cpp.dll", "libc++.dll", "libunwind.dll",
+                 "mingw32-common.cfg", "x86_64-w64-windows-gnu.cfg", "x86_64-pc-windows-gnu.cfg"):
+        shipped.add("bin/" + name)
+
+    def ship_tree(relative):
+        for root, _, files in os.walk(os.path.join(windows_toolchain, relative)):
+            for name in files:
+                shipped.add(os.path.relpath(os.path.join(root, name), windows_toolchain))
+
+    ship_tree("lib/clang/23/include")
+    ship_tree("x86_64-w64-mingw32/lib")
+    shipped.add("lib/clang/23/lib/windows/libclang_rt.builtins-x86_64.a")
+    shipped.add("LICENSE.TXT")
+
+    # Headers: what the generated code's includes pull in (the Linux-hosted toolchain's headers
+    # are the same files at the same places).
+    work = os.path.join(build, "bundle-sysroot")
+    os.makedirs(work, exist_ok=True)
+    probe_source = os.path.join(work, "includes.cpp")
+    open(probe_source, "w").write('#include <ppc/ppc_context.h>\n#include <shader/shader_cache.h>\n#include <cmath>\n')
+    flags = [a for a in compile_command[1:] if a not in ("-c", "{source}", "-o", "{object}")]
+    flags = [a.replace("{gen}", os.path.join(build, "src/engine-ppc")).replace("{bundle}", out) for a in flags]
+    deps = subprocess.run(compile_args[:1] + flags + ["-M", probe_source], check=True, capture_output=True, text=True).stdout
+    headers = 0
+    for token in deps.replace("\\\n", " ").split():
+        path = os.path.normpath(token)
+        if path.startswith(toolchain + "/") and not path.startswith(toolchain + "/lib/clang/"):
+            relative = os.path.relpath(path, toolchain)
+            # The Linux-hosted release reaches the shared headers through
+            # x86_64-w64-mingw32/include -> generic-w64-mingw32/include; the Windows one has
+            # them in include/.
+            for prefix in ("x86_64-w64-mingw32/include/", "generic-w64-mingw32/include/"):
+                if relative.startswith(prefix):
+                    relative = "include/" + relative[len(prefix):]
+            shipped.add(relative)
+            headers += 1
+    if headers == 0:
+        fail("the generated code's includes listed no toolchain headers:\n" + deps[-2000:])
+
+    for relative in sorted(shipped):
+        source = os.path.join(windows_toolchain, relative)
+        if not os.path.isfile(source):
+            fail(f"not in the Windows-hosted toolchain: {relative}")
+        copy(source, os.path.join("toolchain", relative))
+    print(f"make_bundle.py: Windows toolchain: {len(shipped)} files ({headers} headers)")
+elif toolchain:
     for name in ("clang-23", "lld", "llvm-ar"):
         copy(os.path.join(toolchain, "bin", name), os.path.join("toolchain/bin", name))
     for link, target in (("clang", "clang-23"), ("clang++", "clang-23"), ("ld.lld", "lld")):
@@ -228,8 +303,13 @@ for tool in ("XenonRecomp", "XenosRecomp", "xex_tool"):
     copy(os.path.join(host_bin, tool + exe), os.path.join("tools", tool + exe))
 copy(os.path.join(host_bin, "reliberty-builder" + exe), "reliberty-builder" + exe)
 dxc = os.path.abspath(args.dxc)
-for name in ("libdxcompiler.so", "libdxil.so"):
-    copy(os.path.join(dxc, "lib/x64", name), os.path.join("tools/lib", name))
+if windows:
+    # Next to XenosRecomp.exe, where Windows looks for the DLLs it imports.
+    for name in ("dxcompiler.dll", "dxil.dll"):
+        copy(os.path.join(dxc, "bin/x64", name), os.path.join("tools", name))
+else:
+    for name in ("libdxcompiler.so", "libdxil.so"):
+        copy(os.path.join(dxc, "lib/x64", name), os.path.join("tools/lib", name))
 copy(os.path.join(src, "recomp/config/gta4.toml"), "recomp/gta4.toml")
 copy(os.path.join(src, "recomp/config/gta4_switch_tables.toml"), "recomp/gta4_switch_tables.toml")
 copy(os.path.join(src, "tools/XenonRecomp/XenonUtils/ppc_context.h"), "recomp/ppc_context.h")
@@ -264,7 +344,7 @@ command = {toml_array(link_command)}
 xenon_recomp = "tools/XenonRecomp{exe}"
 xenos_recomp = "tools/XenosRecomp{exe}"
 xex_tool = "tools/xex_tool{exe}"
-tool_libraries = "tools/lib"
+tool_libraries = "{'tools' if windows else 'tools/lib'}"
 recomp_config = "recomp/gta4.toml"
 switch_tables = "recomp/gta4_switch_tables.toml"
 context_template = "recomp/ppc_context.h"

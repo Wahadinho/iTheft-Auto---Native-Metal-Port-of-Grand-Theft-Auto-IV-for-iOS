@@ -34,12 +34,16 @@ reliberty-builder (issue #72) depends on. There is no macOS preset and no Window
 `JOBS=<n>` sets the parallel jobs (default: all CPUs minus one, so the machine stays usable). `--shell` opens a shell in the container.
 The arm64 binaries need glibc 2.39 (Fedora 40+, Ubuntu 24.04+).
 
-The Windows exe links with an 8 MB stack. On a real Windows install the three physical memory views
-use AWE (`AllocateUserPhysicalPages`), which needs the "Lock pages in memory" privilege. Under Wine
-the same views are mapped with the Linux `memfd` path, because Wine does not implement AWE. A log
-line at startup reports whether `A=C` and `A+4KiB=E`. Graphics are Vulkan. `wine reliberty.exe` on the Linux host uses the host GPU through
-winevulkan. Wine's syscall dispatch rejects a raw `syscall` from the exe, so the physical
-views under Wine are mapped by `tools/wine/alias.c`:
+The Windows exe links with an 8 MB stack. Of the three Xbox 360 views of physical memory
+(`src/kernel/memory.cpp`), a real Windows install maps the two that start at physical 0
+(`0xA0000000` and `0xC0000000`) as views of one pagefile-backed section. The third
+(`0xE0000000` = physical `0x1000`) cannot be a section view, because view addresses and offsets are
+64 KB aligned, and AWE cannot map a page twice; GTA IV never touches it (issue #82), so it stays
+unmapped and an access is logged. No privileges are needed. Under Wine all three views are mapped
+with the Linux `memfd` path. A log line at startup reports which views alias. Graphics are Vulkan.
+`wine reliberty.exe` on the Linux host uses the host GPU through winevulkan. Wine's syscall
+dispatch rejects a raw `syscall` from the exe, so the physical views under Wine are mapped by
+`tools/wine/alias.c`:
 
 ```
 gcc -shared -fPIC -O2 -o libreliberty_alias.so tools/wine/alias.c
