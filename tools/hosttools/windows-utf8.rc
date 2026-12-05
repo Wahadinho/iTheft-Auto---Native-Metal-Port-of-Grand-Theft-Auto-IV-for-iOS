@@ -1,0 +1,4 @@
+// The host tools of the Windows engine bundle (issue #90) run on the player's machine: with this
+// manifest their narrow strings and argv are UTF-8, so paths with any characters reach them intact,
+// and long paths work.
+1 24 "windows-utf8.manifest"

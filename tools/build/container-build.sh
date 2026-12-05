@@ -107,6 +107,22 @@ mkdir -p "$HOST_BIN" "$GEN"
 cp "$HOST_BUILD/XenonRecomp/XenonRecomp/XenonRecomp" "$HOST_BUILD/XenosRecomp/XenosRecomp/XenosRecomp" \
     "$HOST_BUILD/xex_tool" "$HOST_BUILD/file_to_c/file_to_c" "$HOST_BUILD/builder/reliberty-builder" "$HOST_BIN/"
 
+# The tools of a Windows bundle run on the player's Windows machine: cross-compiled (issue #90).
+BUNDLE_BIN="$HOST_BIN"
+if [ "$BUNDLE" = 1 ] && [ "$OS" = windows ]; then
+    log "Stage 1: Windows host tools for the bundle"
+    WIN_HOST_BUILD="$BUILD/host-tools-windows"
+    BUNDLE_BIN="$BUILD/host-bin-windows"
+    reset_if_other_compiler "$WIN_HOST_BUILD"
+    env -u PKG_CONFIG_LIBDIR cmake -S "$SRC/tools/hosttools" -B "$WIN_HOST_BUILD" -G Ninja \
+        -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE="$SRC/toolchains/windows-mingw.cmake" \
+        -DXENOS_RECOMP_DXIL=OFF > /dev/null
+    env -u PKG_CONFIG_LIBDIR cmake --build "$WIN_HOST_BUILD" --target XenonRecomp XenosRecomp xex_tool reliberty-builder -j "$JOBS"
+    mkdir -p "$BUNDLE_BIN"
+    cp "$WIN_HOST_BUILD/XenonRecomp/XenonRecomp/XenonRecomp.exe" "$WIN_HOST_BUILD/XenosRecomp/XenosRecomp/XenosRecomp.exe" \
+        "$WIN_HOST_BUILD/xex_tool.exe" "$WIN_HOST_BUILD/builder/reliberty-builder.exe" "$BUNDLE_BIN/"
+fi
+
 # Stages 1a and 1b read the game files; the engine bundle is built without them.
 if [ "$BUNDLE" = 0 ]; then
 
@@ -218,7 +234,8 @@ if [ "$BUNDLE" = 1 ]; then
     # reliberty_recomp is the placeholder: building it checks that its compile command works.
     cmake --build "$TARGET_BUILD" --target reliberty_engine reliberty_recomp -j "$JOBS"
     python3 -I "$SRC/tools/build/make_bundle.py" --build "$TARGET_BUILD" --out "$TARGET_BUILD/bundle" \
-        --preset "$PRESET" --host-bin "$HOST_BIN" --dxc "$DXC_DIR" --src "$SRC" --toolchain /opt/llvm-mingw
+        --preset "$PRESET" --host-bin "$BUNDLE_BIN" --dxc "$DXC_DIR" --src "$SRC" --toolchain /opt/llvm-mingw \
+        $([ "$OS" = windows ] && echo --windows-toolchain /opt/llvm-mingw-win)
     log "Done: build/$PRESET-bundle/bundle"
     exit 0
 fi

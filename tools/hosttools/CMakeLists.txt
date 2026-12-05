@@ -8,6 +8,12 @@ set(CMAKE_CXX_STANDARD 20)
 set(BUILD_SHARED_LIBS OFF)
 add_compile_options(-O3)
 
+if(WIN32)
+    # Cross-compiled for the Windows engine bundle: XenonRecomp's fmt 11.0.2 calls malloc and
+    # free in format.h without including <cstdlib>, which libc++ on mingw does not pull in.
+    add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:SHELL:-include cstdlib>")
+endif()
+
 # Same order as tools/CMakeLists.txt so the shared thirdparty targets resolve identically.
 add_subdirectory("${RELIBERTY_ROOT}/tools/file_to_c" file_to_c)
 add_subdirectory("${RELIBERTY_ROOT}/tools/XenonRecomp" XenonRecomp)
@@ -24,3 +30,10 @@ target_include_directories(xex_tool PRIVATE
 target_link_libraries(xex_tool PRIVATE XenonUtils)
 
 add_subdirectory("${RELIBERTY_ROOT}/tools/builder" builder)
+
+# Cross-compiled for the Windows engine bundle (container-build.sh --bundle): UTF-8 code page.
+if(WIN32)
+    foreach(tool XenonRecomp XenosRecomp xex_tool reliberty-builder)
+        target_sources(${tool} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/windows-utf8.rc")
+    endforeach()
+endif()

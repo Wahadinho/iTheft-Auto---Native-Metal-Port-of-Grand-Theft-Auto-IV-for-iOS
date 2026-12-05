@@ -1,15 +1,32 @@
+diff --git a/XenosRecomp/dxc_compiler.cpp b/XenosRecomp/dxc_compiler.cpp
+index 7c4b433..63c2196 100644
+--- a/XenosRecomp/dxc_compiler.cpp
++++ b/XenosRecomp/dxc_compiler.cpp
+@@ -1,5 +1,11 @@
+ #include "dxc_compiler.h"
+ 
++#ifdef __MINGW32__
++// mingw-w64 makes __uuidof a template that needs a __CRT_UUID_DECL per interface; dxcapi.h only
++// declares MSVC's __declspec(uuid), which clang's own __uuidof (-fms-extensions) reads.
++#undef __uuidof
++#endif
++
+ DxcCompiler::DxcCompiler()
+ {
+     HRESULT hr = DxcCreateInstance(CLSID_DxcCompiler, IID_PPV_ARGS(&dxcCompiler));
 diff --git a/XenosRecomp/main.cpp b/XenosRecomp/main.cpp
-index a8b87a6..49f757b 100644
+index a8b87a6..74bfc60 100644
 --- a/XenosRecomp/main.cpp
 +++ b/XenosRecomp/main.cpp
-@@ -1,5 +1,6 @@
+@@ -1,5 +1,7 @@
++#include <atomic>
  #include <deque>
  #include <mutex>
 +#include <regex>
  #include <thread>
  
  #include "shader.h"
-@@ -36,20 +37,69 @@ struct RecompiledShader
+@@ -36,20 +38,69 @@ struct RecompiledShader
      std::vector<uint8_t> spirv;
      std::vector<uint8_t> air;
      uint32_t specConstantsMask = 0;
@@ -81,7 +98,7 @@ index a8b87a6..49f757b 100644
      assert(shader.dxil != nullptr);
      assert(*(reinterpret_cast<uint32_t *>(shader.dxil->GetBufferPointer()) + 1) != 0 && "DXIL was not signed properly!");
  #endif
-@@ -59,7 +109,14 @@ void recompileShader(RecompiledShader& shader, const std::string_view include, s
+@@ -59,7 +110,14 @@ void recompileShader(RecompiledShader& shader, const std::string_view include, s
  #endif
  
      IDxcBlob* spirv = dxcCompiler.compile(recompiler.out, recompiler.isPixelShader, false, true);
@@ -97,7 +114,7 @@ index a8b87a6..49f757b 100644
  
      bool result = smolv::Encode(spirv->GetBufferPointer(), spirv->GetBufferSize(), shader.spirv, smolv::kEncodeFlagStripDebugInfo);
      assert(result);
-@@ -185,7 +242,7 @@ int main(int argc, char** argv)
+@@ -185,7 +243,7 @@ int main(int argc, char** argv)
                          shaderHash = shaderQueue.front();
                          shaderQueue.pop_front();
                      }
@@ -106,7 +123,7 @@ index a8b87a6..49f757b 100644
                  }
              });
          }
-@@ -204,8 +261,15 @@ int main(int argc, char** argv)
+@@ -204,8 +262,15 @@ int main(int argc, char** argv)
          std::vector<uint8_t> spirv;
          std::vector<uint8_t> air;
  
@@ -122,7 +139,7 @@ index a8b87a6..49f757b 100644
              const std::string& fullFilename = shaderFilenames[hash];
              std::string filename = fullFilename;
              size_t shaderPos = filename.find("shader");
-@@ -281,7 +345,8 @@ int main(int argc, char** argv)
+@@ -281,7 +346,8 @@ int main(int argc, char** argv)
  
          f.println("const size_t g_spirvCacheCompressedSize = {};", spirvCompressed.size());
          f.println("const size_t g_spirvCacheDecompressedSize = {};", spirv.size());

@@ -220,11 +220,29 @@ namespace Builder
 
             Environment ToolEnvironment() const
             {
+#ifdef _WIN32
+                // dxcompiler.dll and dxil.dll are next to XenosRecomp.exe, where Windows looks first.
+                return {};
+#else
                 // XenosRecomp loads dxcompiler from the bundle.
                 std::string libraries = BundleFile("tool_libraries").string();
                 if (const char* existing = getenv("LD_LIBRARY_PATH"); existing != nullptr && *existing != '\0')
                     libraries += ":" + std::string(existing);
                 return { { "LD_LIBRARY_PATH", libraries } };
+#endif
+            }
+
+            // `file` relative to `directory`, for XenonRecomp's config (it appends the paths to the
+            // config's directory). A file on another drive has no relative path: it is copied in.
+            std::string RelativeTo(const fs::path& file, const fs::path& directory)
+            {
+                fs::path relative = fs::relative(file, directory);
+                if (relative.empty())
+                {
+                    fs::copy_file(file, directory / file.filename(), fs::copy_options::update_existing);
+                    relative = file.filename();
+                }
+                return relative.generic_string();
             }
 
             void RunTool(const std::string& name, const std::vector<std::string>& argv)
@@ -283,11 +301,11 @@ namespace Builder
                     {
                         auto starts = [&](const char* key) { return line.rfind(key, 0) == 0; };
                         if (starts("file_path ="))
-                            line = "file_path = \"" + fs::relative(m_xex, gen).generic_string() + "\"";
+                            line = "file_path = \"" + RelativeTo(m_xex, gen) + "\"";
                         else if (starts("out_directory_path ="))
                             line = "out_directory_path = \"ppc\"";
                         else if (starts("switch_table_file_path ="))
-                            line = "switch_table_file_path = \"" + fs::relative(BundleFile("switch_tables"), gen).generic_string() + "\"";
+                            line = "switch_table_file_path = \"" + RelativeTo(BundleFile("switch_tables"), gen) + "\"";
                         rewritten += line + "\n";
                     }
                     std::ofstream(gen / "recomp.toml", std::ios::trunc) << rewritten;
@@ -411,7 +429,22 @@ namespace Builder
                 if (m_options.gameFilesMode == GameFilesMode::Link)
                 {
                     Report("Linking game files");
-                    fs::create_directory_symlink(m_gameFiles, target);
+                    std::error_code linkError;
+                    fs::create_directory_symlink(m_gameFiles, target, linkError);
+#ifdef _WIN32
+                    // A symbolic link needs developer mode or administrator rights; a directory
+                    // junction needs neither (local drives only).
+                    if (linkError)
+                    {
+                        const fs::path log = m_work / "logs" / "junction.log";
+                        fs::remove(log);
+                        if (RunProcess({ "cmd.exe", "/d", "/c", "mklink", "/J", target.string(), m_gameFiles.string() }, log) == 0)
+                            linkError.clear();
+                    }
+#endif
+                    if (linkError)
+                        Fail("Could not link " + target.string() + " to the game files (" + linkError.message() +
+                            "). Copy them instead (--copy-game-files).");
                     return;
                 }
 

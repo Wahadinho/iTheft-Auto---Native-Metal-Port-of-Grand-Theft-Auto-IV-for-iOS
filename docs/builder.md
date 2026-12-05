@@ -11,8 +11,8 @@ pieces; the plan and its phases are in issue #72.
 tools/build/build.sh linux-x64-prod --bundle
 ```
 
-builds without game files into `build/linux-x64-prod-bundle/bundle/` (Linux x64 presets only so
-far):
+builds without game files into `build/linux-x64-prod-bundle/bundle/` (the Linux x64 and Windows
+x64 presets; see "Windows" below for what differs there):
 
 ```
 reliberty-builder        the builder (CLI for now)
@@ -52,6 +52,33 @@ How it is made (`container-build.sh --bundle`, `tools/build/make_bundle.py`):
 - The engine is compiled against `recomp/config/ppc_config.h` (see building.md); the builder
   refuses generated code whose `ppc_config.h` differs.
 
+## Windows
+
+`tools/build/build.sh windows-x64-prod --bundle` makes the same bundle for Windows x64 (issue #90),
+cross-compiled on Linux like the game:
+
+- The engine is the `windows-x64` build (llvm-mingw, static).
+- XenonRecomp, XenosRecomp, xex_tool and reliberty-builder are cross-compiled for Windows too
+  (`build/host-tools-windows`), with a manifest that makes their code page UTF-8
+  (`tools/hosttools/windows-utf8.rc`), so player paths with any characters reach them intact.
+  XenosRecomp's `dxcompiler.dll` and `dxil.dll` are next to it in `tools/`.
+- `toolchain/` is llvm-mingw's Windows-hosted release of the same version (in the image at
+  `/opt/llvm-mingw-win`): `clang-23.exe` with its DLLs and the `x86_64-w64-mingw32-clang++.exe`
+  wrapper the templates call, `ld.lld.exe`, the target's `.cfg` files, the clang resource headers,
+  the x86_64 mingw-w64 libraries, and of the mingw-w64 and libc++ headers those the generated
+  code includes (`-M`). llvm-mingw is self-contained, so there is no `sysroot/`.
+- The builder starts tools with `CreateProcessW`. A command line past Windows' 32767-character
+  limit (the link) goes to clang as a response file next to its log. `gamefiles` in the output
+  is a symbolic link where Windows allows one (developer mode), else a directory junction.
+  Game files on another drive than the output work too: XenonRecomp's config needs relative
+  paths, so `default.xex` is copied into the work folder then.
+
+A prod bundle is 295 MB (94 MB as a zip). Under Wine on an 8-core laptop the builder takes
+about 3 minutes.
+
+The player needs Windows 10 1903 or newer (the UTF-8 code page; the game needs 1803 for its
+memory views) and a Vulkan driver.
+
 ## Building the game
 
 ```
@@ -66,7 +93,7 @@ Steps (`tools/builder/builder.cpp`; each tool's output goes to `.reliberty-build
 3. Code: XenonRecomp with the bundle's `gta4.toml` (paths rewritten), then the ABI check.
 4. Shaders: XenosRecomp to `shader_cache.cpp`.
 5. Compile the generated files in parallel (`--jobs`, default processors - 1), largest first.
-6. Link with the bundle's archives into `<output>/reliberty`.
+6. Link with the bundle's archives into `<output>/reliberty` (`reliberty.exe` on Windows).
 7. `<output>/gamefiles`: a link to the game files (default), a copy (`--copy-game-files`), or
    nothing (`--no-game-files`).
 
@@ -75,7 +102,5 @@ Steps whose inputs have not changed are skipped when `--keep-work` kept `.relibe
 ## Not yet (issue #72)
 
 - Linux arm64 bundles.
-- Windows: the builder's process code is POSIX only; a Windows bundle needs Windows builds of the
-  host tools and the builder, and llvm-mingw's Windows-hosted toolchain.
 - Release archives from CI.
 - The GUI.
