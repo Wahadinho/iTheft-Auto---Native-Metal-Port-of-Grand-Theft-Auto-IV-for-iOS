@@ -12,7 +12,7 @@ tools/build/build.sh linux-x64-prod --bundle
 ```
 
 builds without game files into `build/linux-x64-prod-bundle/bundle/` (Linux x64 presets only so
-far; image `localhost/reliberty-bundle`, `tools/build/Containerfile.bundle`):
+far):
 
 ```
 reliberty-builder        the builder (CLI for now)
@@ -42,10 +42,9 @@ How it is made (`container-build.sh --bundle`, `tools/build/make_bundle.py`):
   know stops it, so a build change that the bundle would miss is noticed there.
 - The generated code is compiled without LTO; the engine keeps its (Thin)LTO, which the final
   link applies.
-- The bundle's engine and host tools are compiled with the clang it ships (llvm-mingw 20261104,
-  LLVM 23.1.5, which also targets Linux and is redistributable), so the engine and the code compiled
-  on the player's machine come from the same compiler. Normal builds still use the image's clang 18.
-  The host tools link libstdc++ and libgcc statically.
+- The bundle ships the clang every preset is built with (llvm-mingw 20261104, LLVM 23.1.5; see
+  building.md), so the engine and the code compiled on the player's machine come from the same
+  compiler. The bundle's host tools link libstdc++ and libgcc statically.
 - The sysroot is what was used, not a distribution: the headers clang reports (`-M`) for the
   generated code's includes, the files lld opens (`--verbose`) when linking the engine, and GCC's
   `crt*.o` (clang finds GCC's installation, and with it the C++ headers, by them). Both command
