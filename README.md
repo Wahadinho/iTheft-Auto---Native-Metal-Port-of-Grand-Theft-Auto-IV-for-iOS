@@ -1,6 +1,9 @@
-<p align="center"><img src="docs/logo/reliberty-icon.svg" width="128" alt="reliberty"></p>
-
-# reliberty
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/logo/reliberty-logo-dark.svg">
+    <img src="docs/logo/reliberty-logo-light.svg" width="600" alt="reliberty">
+  </picture>
+</p>
 
 A native PC port of **Grand Theft Auto IV** (Xbox 360) for **Linux** (x86_64 and arm64) and
 **Windows** (x64), made by static recompilation: the game's PowerPC code is translated ahead of
@@ -21,8 +24,6 @@ Known limits:
 
 - 60 fps is the ceiling: the game's audio thread paces the simulation
   ([engine notes](docs/engine-notes.md#frame-rate-locked-to-60-2026-11-27)).
-- On Adreno GPUs with Mesa's Turnip driver, GPU page faults can make objects flicker for a frame
-  and occasionally hang the GPU ([Mesa issue 15792](https://gitlab.freedesktop.org/mesa/mesa/-/issues/15792)).
 - Only the disc version of GTA IV is supported (see
   [`recomp/config/supported-xex.txt`](recomp/config/supported-xex.txt)), not the Episodes from
   Liberty City.
