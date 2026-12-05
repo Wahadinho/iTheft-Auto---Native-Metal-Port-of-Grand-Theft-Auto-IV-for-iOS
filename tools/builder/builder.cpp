@@ -11,6 +11,12 @@
 #include <thread>
 #include <vector>
 
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#endif
+
 #include <TinySHA1.hpp>
 #include <toml++/toml.hpp>
 
@@ -171,6 +177,30 @@ namespace Builder
         void Touch(const fs::path& path)
         {
             std::ofstream(path, std::ios::trunc).close();
+        }
+
+        // A symbolic link or (Windows) a directory junction, which std::filesystem may not report
+        // as a link.
+        bool IsLink(const fs::path& path)
+        {
+#ifdef _WIN32
+            const DWORD attributes = GetFileAttributesW(path.wstring().c_str());
+            return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+#else
+            std::error_code ec;
+            return fs::is_symlink(fs::symlink_status(path, ec));
+#endif
+        }
+
+        // Removes the link itself, never what it points to.
+        void RemoveLink(const fs::path& path)
+        {
+#ifdef _WIN32
+            if (!RemoveDirectoryW(path.wstring().c_str()) && !DeleteFileW(path.wstring().c_str()))
+                Fail("Could not remove the link " + path.string() + " (error " + std::to_string(GetLastError()) + ").");
+#else
+            fs::remove(path);
+#endif
         }
 
         // The checks of CheckGameFiles(); Fail()s with what is wrong.
@@ -437,13 +467,29 @@ namespace Builder
             void PlaceGameFiles()
             {
                 const fs::path target = m_output / "gamefiles";
-                std::error_code ec;
-                if (m_options.gameFilesMode == GameFilesMode::None || fs::equivalent(target, m_gameFiles, ec))
+                if (m_options.gameFilesMode == GameFilesMode::None)
                     return;
-                if (fs::is_symlink(target))
-                    fs::remove(target);
+                // What a previous build left there is kept when it is what was asked for, and
+                // replaced when it is not: a link by a copy, a copy by a link, a link to other files.
+                std::error_code ec;
+                const bool link = IsLink(target);
+                const bool same = fs::equivalent(target, m_gameFiles, ec);
+                if (same && !link)
+                    return; // the game files are <output>/gamefiles themselves
+                if (link)
+                {
+                    if (same && m_options.gameFilesMode == GameFilesMode::Link)
+                        return;
+                    RemoveLink(target);
+                }
                 else if (fs::exists(target))
-                    Fail(target.string() + " already exists; remove it or choose another output folder.");
+                {
+                    if (m_options.gameFilesMode == GameFilesMode::Copy)
+                        return; // a copy (gamefiles.partial is renamed only when complete)
+                    // Not a link and not the game files: a copy of them, made by an earlier build.
+                    Report(Step::PlaceGameFiles, "Removing the copied game files");
+                    fs::remove_all(target);
+                }
 
                 if (m_options.gameFilesMode == GameFilesMode::Link)
                 {
