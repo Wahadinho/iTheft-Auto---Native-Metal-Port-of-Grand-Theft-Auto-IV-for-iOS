@@ -11,7 +11,8 @@ pieces; the plan and its phases are in issue #72.
 tools/build/build.sh linux-x64-prod --bundle
 ```
 
-builds without game files into `build/linux-x64-prod-bundle/bundle/`:
+builds without game files into `build/linux-x64-prod-bundle/bundle/` (Linux x64 presets only so
+far; image `localhost/reliberty-bundle`, `tools/build/Containerfile.bundle`):
 
 ```
 reliberty-builder        the builder (CLI for now)
@@ -21,7 +22,13 @@ include/                 what the generated code includes: ppc/ppc_config.h, sim
 recomp/                  gta4.toml, gta4_switch_tables.toml, XenonRecomp's ppc_context.h template,
                          XenosRecomp's shader_common.h
 tools/                   XenonRecomp, XenosRecomp, xex_tool; lib/ dxcompiler for XenosRecomp
+toolchain/               clang and lld (llvm-mingw's Linux-hosted LLVM 23), their resource headers
+sysroot/                 the system headers and libraries compiling and linking read (Ubuntu 24.04)
 ```
+
+The player needs nothing installed: on Linux, glibc 2.38 or newer (the game needs it anyway), and
+zlib, zstd and libstdc++, which every desktop distribution has (the bundled clang and dxcompiler
+use them). A prod bundle is 279 MB (71 MB as a zstd tar), a dev bundle 366 MB.
 
 How it is made (`container-build.sh --bundle`, `tools/build/make_bundle.py`):
 
@@ -35,6 +42,14 @@ How it is made (`container-build.sh --bundle`, `tools/build/make_bundle.py`):
   know stops it, so a build change that the bundle would miss is noticed there.
 - The generated code is compiled without LTO; the engine keeps its (Thin)LTO, which the final
   link applies.
+- The bundle's engine and host tools are compiled with the clang it ships (llvm-mingw 20261104,
+  LLVM 23.1.5, which also targets Linux and is redistributable), so the engine and the code compiled
+  on the player's machine come from the same compiler. Normal builds still use the image's clang 18.
+  The host tools link libstdc++ and libgcc statically.
+- The sysroot is what was used, not a distribution: the headers clang reports (`-M`) for the
+  generated code's includes, the files lld opens (`--verbose`) when linking the engine, and GCC's
+  `crt*.o` (clang finds GCC's installation, and with it the C++ headers, by them). Both command
+  templates run `{bundle}/toolchain/bin/clang++ --sysroot={bundle}/sysroot`.
 - The engine is compiled against `recomp/config/ppc_config.h` (see building.md); the builder
   refuses generated code whose `ppc_config.h` differs.
 
@@ -60,9 +75,8 @@ Steps whose inputs have not changed are skipped when `--keep-work` kept `.relibe
 
 ## Not yet (issue #72)
 
-- A bundled toolchain: the builder runs `clang++` (with lld) from `PATH`, and links against the
-  system's X11/glib development libraries. Phase 3 ships clang, lld and a sysroot.
-- The host tools in the bundle are linked against the build image's glibc and libstdc++.
+- Linux arm64 bundles.
 - Windows: the builder's process code is POSIX only; a Windows bundle needs Windows builds of the
-  host tools and the builder.
+  host tools and the builder, and llvm-mingw's Windows-hosted toolchain.
+- Release archives from CI.
 - The GUI.

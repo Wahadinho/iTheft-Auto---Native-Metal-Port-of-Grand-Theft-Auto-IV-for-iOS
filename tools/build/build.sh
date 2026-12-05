@@ -59,9 +59,18 @@ fi
 CROSS_IMAGE=localhost/reliberty-cross:latest
 X64_IMAGE=localhost/reliberty-x64:latest
 MINGW_IMAGE=localhost/reliberty-mingw:latest
+BUNDLE_IMAGE=localhost/reliberty-bundle:latest
 podman image exists "$CROSS_IMAGE" || podman build -t "$CROSS_IMAGE" -f "$ROOT/tools/build/Containerfile" "$ROOT/tools/build"
 IMAGE="$CROSS_IMAGE"
-case "$PRESET" in
+case "$BUNDLE-$PRESET" in
+    1-linux-x64-*)
+        podman image exists "$X64_IMAGE" || podman build -t "$X64_IMAGE" -f "$ROOT/tools/build/Containerfile.x64" "$ROOT/tools/build"
+        podman image exists "$MINGW_IMAGE" || podman build -t "$MINGW_IMAGE" -f "$ROOT/tools/build/Containerfile.mingw" "$ROOT/tools/build"
+        podman image exists "$BUNDLE_IMAGE" || podman build -t "$BUNDLE_IMAGE" -f "$ROOT/tools/build/Containerfile.bundle" "$ROOT/tools/build"
+        IMAGE="$BUNDLE_IMAGE" ;;
+    1-*) echo "--bundle: only the linux-x64 presets so far (issue #72)" >&2; exit 1 ;;
+esac
+[ "$BUNDLE" = 1 ] || case "$PRESET" in
     linux-arm64-*) ;;
     windows-*)
         podman image exists "$MINGW_IMAGE" || podman build -t "$MINGW_IMAGE" -f "$ROOT/tools/build/Containerfile.mingw" "$ROOT/tools/build"
