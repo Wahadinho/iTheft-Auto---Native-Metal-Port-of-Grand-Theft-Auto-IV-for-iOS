@@ -1,65 +1,130 @@
+<p align="center"><img src="docs/logo/reliberty-icon.svg" width="128" alt="reliberty"></p>
+
 # reliberty
 
-A native Linux port of **Grand Theft Auto IV** (Xbox 360) by static recompilation: the game's
-PowerPC code is translated to C++ and its Xenos GPU shaders to SPIR-V, and the console's kernel,
-GPU and audio hardware are emulated around them. Runs on x86_64 and aarch64 Linux (developed on a Retroid Pocket 6, Adreno 740 / Turnip).
-A Windows x64 build is cross-compiled from the same tree and uses the same Vulkan renderer.
+A native PC port of **Grand Theft Auto IV** (Xbox 360) for **Linux** (x86_64 and arm64) and
+**Windows** (x64), made by static recompilation: the game's PowerPC code is translated ahead of
+time to C++ and its Xenos GPU shaders to SPIR-V, and the console's kernel, GPU and audio hardware
+are reimplemented around them. It renders with Vulkan, from handhelds (Retroid Pocket 6, Adreno 740)
+to desktop GPUs at 4K.
 
-reliberty grew out of [LibertyRecomp](https://github.com/OZORDI/LibertyRecomp) (itself built on the
-UnleashedRecomp/MarathonRecomp work) and is now an independent project: a GPU command processor
-and Xenos-to-Vulkan bridge, XMA audio hardware, display gamma, and many fixes, with the Sonic-era
-installer, menus and assets removed. See [NOTICE](NOTICE) and [docs/engine-notes.md](docs/engine-notes.md).
+reliberty contains **no game code or data**. You build the game yourself from your own copy of the
+Xbox 360 disc; [reliberty-builder](#getting-started) does that in a few minutes.
 
-**Status:** the game boots, loads saves and plays; rendering is close to the console but not
-finished, and there are known GPU faults on Turnip (see the engine notes).
+## Status
 
-## You need your own copy of the game
+The game is playable: it boots, plays, loads and writes saves, and runs at its full 60 fps on
+desktop GPUs. Rendering matches the console closely, with modern options on top (higher
+resolutions, anti-aliasing, filtered shadows).
 
-This repository contains **no game code or data**, and no binaries are published: a reliberty
-binary contains code recompiled from your `default.xex`, so it is only for you.
+Known limits:
 
-Put the contents of your GTA IV Xbox 360 disc into [`gamefiles/`](gamefiles/README.md).
+- 60 fps is the ceiling: the game's audio thread paces the simulation
+  ([engine notes](docs/engine-notes.md#frame-rate-locked-to-60-2026-11-27)).
+- On Adreno GPUs with Mesa's Turnip driver, GPU page faults can make objects flicker for a frame
+  and occasionally hang the GPU ([Mesa issue 15792](https://gitlab.freedesktop.org/mesa/mesa/-/issues/15792)).
+- Only the disc version of GTA IV is supported (see
+  [`recomp/config/supported-xex.txt`](recomp/config/supported-xex.txt)), not the Episodes from
+  Liberty City.
+- Release bundles exist for Linux x64 and Windows x64; on Linux arm64, build from source.
 
-## Building
+## Features
 
-Needs only `podman` (everything else runs in a container):
+**Graphics**
+
+- Render resolution from the console's 1280x720 up to 3840x2160, any window size and aspect ratio
+  (16:9 with bars, or stretched), sharp or smooth scaling.
+- Anti-aliasing: the game's own edge blend fed from scene depth, temporal anti-aliasing, or both.
+- Filtered (soft-edged) sun shadows, with a shadow map that follows the render resolution.
+- Anisotropic filtering up to 16x.
+- The console's display gamma and tone mapping, as on a TV.
+- VSync, triple buffering and frame pacing locked to the display; 30 or 60 fps limit; FPS counter.
+- No shader compile stutter on repeat: pipelines the game has used are recorded and compiled at
+  startup on worker threads.
+
+**Controls**
+
+- Controllers through SDL3, with the console's layouts.
+- Keyboard and mouse: 1:1 mouse look and freely rebindable keys and buttons for every action.
+- Native gyro aiming for controllers with a gyro (DualSense, DualShock 4, Switch Pro, ...), with the
+  stick for big turns; the sniper scope's mouse and gyro sensitivity follow the zoom.
+
+**In the game**
+
+- **Pause > Game > PC settings**: a full-screen menu for everything above (tabs Graphics, Keymap,
+  Mouse & gyro, Extras), usable with a pad, keyboard or mouse. Changes apply at once and are saved.
+- **Pause > Game > Exit to Linux / Windows**; closing the window or SIGTERM exit just as cleanly, and
+  a save being written is allowed to finish first.
+- Skip the legal screen and logos at boot (about 16 s faster to the game).
+- An optional [cheats menu](#cheats-menu): teleport bookmarks, god mode, wanted level, time and
+  weather, weapons, vehicles.
+- Adjustable menu size for small screens.
+- Portable mode: settings and saves next to the game instead of the user folder.
+
+**For players and developers**
+
+- [reliberty-builder](docs/builder.md): a small window that checks your game files and builds the
+  game on your machine with a bundled compiler; nothing else to install.
+- Everything builds in containers with one LLVM toolchain, for every target from one Linux host.
+- Development builds come with traces, frame captures, input recording and replay, and live
+  switches ([docs/debugging.md](docs/debugging.md)).
+
+## Getting started
+
+You need your own copy of GTA IV for the Xbox 360: the contents of the disc (extract the ISO of a
+copy you own, e.g. with `extract-xiso`). See [`gamefiles/README.md`](gamefiles/README.md) for the
+layout.
+
+### With reliberty-builder (Linux x64, Windows x64)
+
+1. Download the engine bundle for your system from the releases and unpack it.
+2. Start `reliberty-builder` (`reliberty-builder.exe` on Windows).
+3. Choose the folder with the game files and an install folder, then **Build**. It takes about
+   2-3 minutes on a recent 8-core machine and needs about 3 GB (plus the game files, if you copy
+   them).
+4. **Play**.
+
+Linux needs glibc 2.38 or newer, Windows needs Windows 10 1903 or newer, and both a Vulkan 1.2
+GPU. `reliberty-builder-cli` does the same from the command line. Details:
+[docs/builder.md](docs/builder.md).
+
+The built game contains code recompiled from your `default.xex`, so it is for you only: don't
+share the install folder.
+
+### From source
+
+Needs only `podman`; everything else runs in a container.
 
 ```
 git clone --recursive <this repository> reliberty && cd reliberty
-# copy your game into gamefiles/ first
-tools/build/build.sh linux-x64-prod   # or linux-x64-dev, linux-arm64-prod, linux-arm64-dev,
-                                 # windows-x64-prod, windows-x64-dev
+# put your game files into gamefiles/ first
+tools/build/build.sh linux-x64-prod
 ```
-
-The binary is `build/<preset>/dist/reliberty` (`reliberty.exe` for the Windows presets). See [docs/building.md](docs/building.md).
 
 | Preset | For |
 |---|---|
 | `linux-x64-prod`, `linux-arm64-prod`, `windows-x64-prod` | playing: optimised, debug tools compiled out |
-| `linux-x64-dev`, `linux-arm64-dev`, `windows-x64-dev` | development: debug info, traces, screenshots, live A/B switches ([docs/debugging.md](docs/debugging.md)) |
+| `linux-x64-dev`, `linux-arm64-dev`, `windows-x64-dev` | development: debug info, traces, captures, live switches |
+
+The game is `build/<preset>/dist/reliberty` (`reliberty.exe` for Windows). `--bundle` builds an
+engine bundle for reliberty-builder instead. See [docs/building.md](docs/building.md).
 
 ## Running
 
-```
-build/linux-x64-prod/dist/reliberty
-```
-
 The game files are looked up in `--gamefiles <folder>`, `$RELIBERTY_GAMEFILES`, `gamefiles/` next
-to the binary, then `~/.local/share/reliberty/gamefiles`. Settings are in
-`~/.config/reliberty/config.toml`, saves in `~/.local/share/reliberty/` (a `portable.txt` next to
-the binary keeps both beside it instead).
+to the executable, then `gamefiles/` in the saves folder.
 
-`--skip-intro` (or `SkipIntro = true` under `[System]` in `config.toml`) skips the legal screen
-and the logos at boot (about 16 s): the game goes straight to loading the save.
+| | Linux | Windows |
+|---|---|---|
+| Settings (`config.toml`) | `~/.config/reliberty/` | `%APPDATA%\reliberty\` |
+| Saves, bookmarks | `~/.local/share/reliberty/` | `%LOCALAPPDATA%\reliberty\` |
 
-To quit, use **Pause > Game > Exit to Linux** (reliberty adds it to the game's menu), close the window
-or send SIGTERM. Each exits cleanly: a save being written is allowed to finish first.
+A `portable.txt` next to the executable keeps both in that folder instead.
 
-**Pause > Game > Graphics** (also added to the game's menu) changes the display settings during
-play: display mode, render resolution, aspect ratio, VSync, frame limit and anisotropic filtering.
-Changes apply at once and are saved to `config.toml`.
+`--skip-intro` (or **Skip intro** in PC settings > Extras, `SkipIntro = true` under `[System]`)
+goes straight from the start to loading the save.
 
-Settings worth knowing (`config.toml`):
+Most settings are in the PC settings menu. A few more are only in `config.toml`:
 
 | Setting | Default | |
 |---|---|---|
@@ -67,57 +132,52 @@ Settings worth knowing (`config.toml`):
 | `[Graphics] DisplayGammaRamp` | `true` | apply the gamma ramp the game programs for the TV, as on the console |
 | `[Graphics] DisplayGammaType` | `2` | the TV the game is told about: 1 sRGB, 2 BT.709 (HDTV), 3 power 2.22 |
 | `[Graphics] AdrenoGmemRendering` | `false` | let Turnip use tiled (GMEM) rendering; direct rendering is faster here |
-| `[Video] ResolutionScale` | `1` | internal resolution: 1 = the 360's 1280x720, 1.5 = 1920x1080, 2 = 2560x1440, 3 = 3840x2160 |
-| `[Video] AspectRatio` | `Fit` | `Fit` keeps the game's 16:9 with black bars on other screen shapes, `Stretch` fills the window |
-| `[Video] SmoothScaling` | `true` | bilinear scaling of the image to the window (nearest when `false`; 1:1 is always exact) |
-| `[Video] AnisotropicFiltering` | `16` | 0 = the filtering the game asks for, else 2-16 |
-| `[Video] Fullscreen`, `VSync`, `FPS`, `Brightness` | | `FPS` 15-60 (the game runs at most at 60) |
-| `[Audio] MasterVolume`, `MusicVolume`, `EffectsVolume` | | |
+| `[Video] TripleBuffering` | `Auto` | `On`, `Off` or `Auto` |
+| `[Gyro] GyroStickSpeed` | `3` | how much faster the stick turns the aiming camera while gyro aim is on |
+| `[System] ShowConsole` | `false` | a console window for the log (Windows) |
 
 ## Cheats menu
 
-An optional menu for testing and for fun, drawn over the game. **It is off by default.** To turn
-it on, add this to `config.toml` (the game writes the file on its first start; add the section
-at the end if it isn't there yet):
-
-```toml
-[Cheats]
-CheatsMenu = true
-```
-
-Then **F5** opens and closes the menu during play (`CheatsMenuKey = "F8"` in the same section
-picks another key, by its SDL name). While it is open the game gets no input: the menu takes the
-mouse, keyboard (arrows, Enter, Esc) and pad (D-pad or left stick, A to select, LB/RB for the tabs,
-B or Back to close). The game keeps running behind it.
+An optional menu for testing and for fun, drawn over the game. It is off by default: turn it on
+in **PC settings > Extras** (or `CheatsMenu = true` under `[Cheats]`). Then **F5** (changeable in the
+same place) opens and closes it during play. While it is open the game keeps running but gets no
+input: the menu takes the mouse, keyboard (arrows, Enter, Esc) and pad (D-pad or left stick, A to
+select, LB/RB for the tabs, B or Back to close).
 
 | Tab | |
 |---|---|
-| Teleport | save the current position as a bookmark (with the camera's view angle, on foot), go back to one, delete it |
-| Misc | god mode, wanted level (set it up or down, lock it, or never get any stars), time of day (stopped or running), weather |
+| Teleport | save the current position as a bookmark, go back to one, delete it |
+| Misc | god mode, wanted level (up, down, locked, or never), time of day (stopped or running), weather |
 | Weapons | max ammo, infinite ammo, equip any weapon |
 | Vehicles | spawn any vehicle (and get in), indestructible cars |
 
 Toggles are off again at every start. Cheats can break missions (a teleport can fail one) and
 forced time or weather can end up in a save, so keep a save without them.
 
-Bookmarks are named after the date and time they were saved, such as `2026-12-01 14:05` (then
-`2026-12-01 14:05 #2` for a second one in the same minute), and kept in `bookmarks.txt` in the
-folder with the saves (`~/.local/share/reliberty/` on Linux, next to the binary in portable mode),
-one per line: the name, a tab,
-then x, y, z, heading and the view angle. To report a problem at a place, quote the bookmark's
-name or line.
+Bookmarks are named after the date and time they were saved (`2026-12-01 14:05`) and kept in
+`bookmarks.txt` in the saves folder, one per line: the name, a tab, then x, y, z, heading and the
+view angle. To report a problem at a place, quote the bookmark's line.
 
-## Testing
+## Documentation
 
-[`test/`](test/README.md) has input recordings and scripts that run a build headless on the
-desktop or on a handheld over ssh, take screenshots and count GPU faults.
+| | |
+|---|---|
+| [docs/building.md](docs/building.md) | toolchain, presets, containers, what the build generates |
+| [docs/builder.md](docs/builder.md) | engine bundles and reliberty-builder |
+| [docs/debugging.md](docs/debugging.md) | debug switches, live triggers, captures, frame dumps |
+| [docs/engine-notes.md](docs/engine-notes.md) | what was found inside the game and the console, and why the code looks the way it does |
+| [test/README.md](test/README.md) | headless runs, input replays, device tests |
+| [docs/workflow.md](docs/workflow.md) | how to contribute: issues, branches, pull requests, testing |
 
-## Contributing
+## Credits
 
-Changes go through pull requests; [docs/workflow.md](docs/workflow.md) describes how to pick up an
-issue, which docs to read first, and how changes are tested.
+reliberty started from [LibertyRecomp](https://github.com/OZORDI/LibertyRecomp), which builds on
+hedge-dev's [XenonRecomp](https://github.com/hedge-dev/XenonRecomp) and
+[XenosRecomp](https://github.com/hedge-dev/XenosRecomp) and the UnleashedRecomp and MarathonRecomp
+projects. [Xenia](https://xenia.jp) was the reference for much of the console's hardware.
+Third-party components and their licenses are listed in [NOTICE](NOTICE).
 
 ## License
 
 GPL-3.0, see [COPYING](COPYING). Grand Theft Auto IV is a trademark of Take-Two Interactive; this
-project is not affiliated with or endorsed by Take-Two or Rockstar Games.
+project is not affiliated with or endorsed by Take-Two Interactive or Rockstar Games.
