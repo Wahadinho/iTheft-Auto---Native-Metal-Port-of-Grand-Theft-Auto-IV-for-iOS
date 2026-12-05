@@ -9,7 +9,8 @@
 // or longer (stutter at a steady 60 fps). Here the vblank runs at a whole number of refreshes
 // (59.94 Hz on a 119.88 Hz display), its phase is locked to the refreshes measured through
 // present wait, and each present is released at the same point of the refresh cycle, so every
-// frame stays up for the same number of refreshes.
+// frame stays up for the same number of refreshes. Without present wait (AMD's Windows driver)
+// the refreshes come from the OS's vblank events instead (StartVblankEvents).
 //
 // Modes (live file `display_sync`: off | rate | full, default full):
 //   off   the old 60.000 Hz vblank, presents go out at once
@@ -32,4 +33,14 @@ namespace DisplaySync
     void AfterPresent(uint64_t presentId, std::function<int(uint64_t)> poll);
     // The swap chain was recreated: pending present ids are dropped.
     void Reset();
+
+    // Windows, for a swap chain without present wait: take the refresh phase and rate from the
+    // vblank events of `window`'s display (D3DKMTWaitForVerticalBlankEvent). True when they
+    // run; then presents go through BeforePresent as with present wait, but not AfterPresent.
+    // Elsewhere always false.
+    bool StartVblankEvents(void* window);
+
+    // Sleeps until `ns` (steady_clock); on Windows with a high resolution timer (~0.1 ms instead
+    // of the 1 ms tick).
+    void WaitUntil(int64_t ns);
 }
