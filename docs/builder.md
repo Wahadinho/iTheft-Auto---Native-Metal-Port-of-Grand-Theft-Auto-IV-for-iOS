@@ -139,4 +139,5 @@ Steps whose inputs have not changed are skipped when `.reliberty-build` is still
 ## Not yet (issue #72)
 
 - Linux arm64 bundles.
-- Release archives from CI.
+- Publishing releases: CI builds the x64 and Windows bundles as downloadable archives
+  ([building.md](building.md#aarch64-machines-and-ci)), but nothing attaches them to a release yet.

@@ -1,0 +1,62 @@
+# Engine bundles for reliberty-builder (docs/builder.md), built on the self-hosted arm64 runner
+# (label k3s; Docker-in-Docker, no podman). The x64 and Windows bundles are cross-built there
+# (tools/build/container-build.sh); linux-arm64 bundles are not built yet (issue #72).
+#
+# The runner is self-hosted and the repository public: never add pull_request triggers here.
+name: Builder bundles
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      clean:
+        description: Delete the previous build directories first
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# One runner, ~3 GB of memory: one build at a time, the newest push wins.
+concurrency:
+  group: bundles-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  bundle:
+    runs-on: [self-hosted, k3s]
+    timeout-minutes: 720
+    strategy:
+      max-parallel: 1
+      fail-fast: false
+      matrix:
+        preset: [linux-x64-prod, windows-x64-prod]
+    env:
+      # Compiles at a time; see "Memory" in docs/building.md.
+      JOBS: 2
+      CONTAINER_ENGINE: docker
+      BUNDLE_ARCHIVE: 1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          # The runner keeps its work directory (and Docker its images) between jobs: build/
+          # carries over, and an unchanged engine is not compiled again, unless clean is set.
+          clean: false
+
+      - name: Clean
+        if: inputs.clean
+        run: rm -rf build
+
+      - name: Build the bundle
+        run: tools/build/build.sh ${{ matrix.preset }} --bundle
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: reliberty-builder-${{ matrix.preset }}
+          path: build/${{ matrix.preset }}-bundle/reliberty-builder-*
+          # Already compressed.
+          compression-level: 0
+          if-no-files-found: error
