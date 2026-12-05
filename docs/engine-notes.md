@@ -2183,3 +2183,27 @@ artwork from INITIAL_MAIN on (8000 each). `loadingscreens_ingame_360.dat` has on
 `--skip-intro` sets the durations of the screens before INITIAL_MAIN to 1 ms in the common.rpf
 overlay (`kernel/io/rpf_overlay.cpp`); the screens and their flags stay, so the state machine runs
 as before, only without waiting.
+
+## Physical memory views on Windows (2026-12-05, issue #82)
+
+The Xbox 360 sees its 512 MB of physical memory at `0xA0000000` (physical 0), `0xC0000000`
+(physical 0) and `0xE0000000` (physical `0x1000`). Our kernel hands out only `0xA0000000`
+addresses (`MmAllocatePhysicalMemoryEx`, `XAllocMem` with the physical flag) and the GPU reads
+through the same view (`GpuToGuest`), so the other two views matter only where game code makes
+pointers in them itself.
+
+- **Measured** (linux-x64-dev, `walk-out2` replay from boot to gameplay, 80 s): `0xC0000000` and
+  up mapped `PROT_NONE`, a SIGSEGV handler logging each first touch of a 64 KB granule and the
+  view re-armed every 2 s. C: ~3200 touches, steadily, from code around
+  `0x829DD678`/`0x829DCE38`/`0x829DD654` (guest LR). E: none.
+  The `0xE0000000` constants in the recompiled code are top-3-bit masks and view-bit inserts
+  (`rlwinm ..,0,0,2`, `rlwimi ..,29,0,2`); the bits they insert are never E at runtime.
+- **AWE cannot alias.** `MapUserPhysicalPages` of pages already mapped elsewhere fails with
+  error 487 on Windows 10/11 (a minimal test program does the same), so the old AWE layout fell
+  back to one plain allocation, A and C stopped aliasing, and the game hung on the loading screen
+  in an endless wait on `0x83137B80` (caller `0x82169458`).
+- **Layout now:** one pagefile-backed section (`CreateFileMappingW`) mapped at A and C with
+  `MapViewOfFile3` into a split placeholder; both start at section offset 0, which the 64 KB view
+  granularity allows. E stays a placeholder (no access); a vectored exception handler logs any
+  access to it before the crash. No "Lock pages in memory" privilege. Wine keeps the memfd path
+  (all three views exact).
