@@ -1340,6 +1340,12 @@ functor copied from `obj+576 +72`, the member earlier sessions logged as freed (
   `+324`, heading `+328` (wrapped), velocities `+332` / `+336`; r26 points at the limits, applied as
   `max(min(x, max), min)` with max / min at `+8` / `+12` (pitch) and `+16` / `+20` (heading). Both
   are final at `0x824F92E8`, before the heading is applied to the ped.
+- **Scope zoom** (`CCamFpsWeapon`): the field of view is at `+96` (degrees). The scope opens at
+  r26 `+24` (45); the zoom input multiplies or divides it, clamped to `+28` (5, sniper rifle) or
+  `+32` (7.5, when `sub_826745D8`). The game scales the stick's turn rate by it linearly; the hook
+  scales the mouse / gyro delta by `tan(fov / 2) / tan(45 / 2)`, so the same mouse motion moves the
+  same distance on screen at every zoom (0.105 at 5 degrees). Measured headless with `AUTOLOOK`
+  0.3 rad/s: 0.0050 rad per frame at 45 degrees, 0.00052 at 5 degrees, following the zoom both ways.
 - **Stick speed while gyro aiming**: the aiming cameras' stick turn is slow (it is meant for whole
   aiming with the stick). With gyro aim on, the hooks scale the game's own turn since their last
   update by `[Gyro] GyroStickSpeed` (3): measured 0.544 rad without, 1.6 rad with, same stick replay.
@@ -1621,6 +1627,30 @@ gamescope without limiter): 0-3 of 300 frames off per 5 s, windows where the gam
 aside; the user found it smooth. The host frame limiter is no longer used at 60 (the vblank does
 it). Live file `display_sync` (off | rate | full) and switch `DISPLAY_SYNC_LOG` in
 `docs/debugging.md`.
+
+### Windows without present wait: vblank events (2026-12-05, issue #86)
+
+AMD's Windows driver (RX 9060 XT, 32.0.31044.16) has no `VK_KHR_present_wait`, so none of the
+above ran on Windows: the vblank was the free 60.000 Hz timer and presents went straight to a
+FIFO swap chain. At 4K 120 Hz at 60 fps (bookmark `2026-12-05 03:44`, in a car, GPU 13.9 ms) the
+frames were p50 16.7, p95 ~19.4 ms against a flat 16.67 on Linux.
+
+Without present wait the refreshes now come from the OS: a thread (time-critical priority) calls
+`D3DKMTWaitForVerticalBlankEvent` (gdi32, resolved at run time; the adapter and vidpn source
+opened with `D3DKMTOpenAdapterFromGdiDisplayName` from the window's monitor, reopened when the
+window moves to another display or a wait fails) and feeds each vblank time to the refresh
+measurement and the phase filter that the shown times feed with present wait. The present thread
+then runs as with present wait (release points, slack, vblank delay). The phase is the vblank
+itself rather than a shown time; with the release 1 ms after it, the frame flips (or DWM
+composites it) at the next refresh. There are no shown times, so the 5 s summary counts the
+refreshes between releases (`released for 0/1/2/3/4+ refreshes`, `phase ... (vblank events)`).
+The release hold and the vblank thread sleep on a high resolution waitable timer on Windows:
+`Sleep` and the standard library's sleeps wake on the 1 ms tick (`timeBeginPeriod(1)`) at best.
+
+Result on the real Windows host at that bookmark: frames p50 16.7, p95 16.9-17.0, p99 17.1-17.3
+(GPU 13.8-14.1 ms); 298-300 of 300 frames released 2 refreshes apart per 5 s, late ones only
+on loads and streaming hitches. The vblank events measured 119.998 Hz; the phase drifts slowly
+(~0.05 ms per 5 s) and the filter follows it.
 
 ## Script commands from the host (2026-11-28, issue #51)
 
@@ -2207,3 +2237,43 @@ pointers in them itself.
   granularity allows. E stays a placeholder (no access); a vectored exception handler logs any
   access to it before the crash. No "Lock pages in memory" privilege. Wine keeps the memfd path
   (all three views exact).
+
+## Locked at 40 fps on Windows: two swap chain images (2026-12-05, issue #84)
+
+Real Windows (RX 9060 XT, 4K, 120 Hz, VSync on) dropped from 60 to exactly 40.00 fps at heavier
+spots and stayed there; Linux at the same spot (`1472.95 531.90 28.94 47.4`, in a car) holds 60
+with the GPU at 12.9 ms. AMD's Windows driver has no `VK_KHR_present_wait`, so there is no present
+thread and no display sync (no `[DisplaySync] mode` lines, and the `display_sync` live file does
+nothing), and `TripleBuffering = Auto` gave the swap chain **2** images. With FIFO at 120 Hz, a frame
+that misses two refreshes waits for the other image to leave the screen, and the frames settle at
+three refreshes (25 ms). The wait is counted in the frame stats' GPU time: 14.0 ms at 60, 19-21 ms
+at 40 with fewer draws (3714 -> 3336-3650). With `TripleBuffering = "On"` the same spot runs at
+16.66 ms with the GPU at 13.9 ms. `Auto` now means 3 images on Vulkan with or without present wait.
+
+## Pipeline compile stutter and the recorded pipeline list (2026-12-05, issue #88)
+
+Vulkan pipelines are made on the render thread at the first draw that needs one (key: the hash
+of `PipelineState`). A cold driver cache makes that a stutter on every new material. Measured on
+the walk-out route: Linux (RADV, Mesa cache off) 246 pipelines, 1.2 s, longest 24 ms; Windows
+(AMD's driver, RX 9060 XT, cold) 320 pipelines, 16.9 s on the render thread, longest 7.2 s for a
+single pipeline, frames up to 7.2 s. AMD's own cache (`%LOCALAPPDATA%\AMD\VkCache`) makes a
+second run fast, but only for what an earlier run already met, and a driver update drops it.
+
+Each pipeline made on the render thread is appended to `pipelines.bin` in the user folder: the
+vertex and pixel shader hashes (the shader cache keys), the vertex declaration's elements and the
+`PipelineState` with its pointers cleared (about 270 bytes each, header `RLPS`, version, size of
+`PipelineState`; a mismatch removes the file, a torn last record is cut off). At startup, before
+the guest runs, the records are turned back into states (shaders by hash, the declaration through
+the same deduplicating path as the guest's) and compiled on worker threads (half the hardware
+threads, at most 8). A draw takes a finished pipeline; one a worker is compiling is waited for;
+one no worker has started is compiled on the render thread as before. Results:
+
+- Linux, Mesa cache off: 246 compiled in 339 ms on 6 threads during startup, 0 ms on the render
+  thread, worst frame 185 ms -> 40 ms.
+- Windows, second exe name: 322 queued and done in 12 ms (the AMD cache had them: it does not key on the
+  executable name), 548 ms on the render thread for the pipelines the route had not met
+  before, worst frame 7176 ms -> 90 ms. The 4.1 s freeze of the recording run without compiles
+  around it did not come back either.
+
+Pipelines the list has never seen still compile on the render thread; a list shipped with the
+build would cover the first run too.
