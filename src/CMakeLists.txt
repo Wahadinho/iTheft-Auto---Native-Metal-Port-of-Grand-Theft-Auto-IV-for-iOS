@@ -291,3 +291,10 @@ target_include_directories(reliberty_engine PRIVATE
 # for reliberty-builder's (tools/build/make-bundle.sh).
 add_executable(reliberty reliberty.cpp)
 target_link_libraries(reliberty PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,reliberty_engine>" reliberty_recomp)
+# The Windows prod exe is a window program: started from Explorer or reliberty-builder's Play, a
+# console program gets a console window of its own, which took the focus from the fullscreen game
+# (no input or sound until Alt+Tab). ShowConsole in config.toml opens one when wanted. Dev builds
+# keep theirs for the log.
+if (WIN32 AND NOT RELIBERTY_DEBUG_TOOLS)
+    set_target_properties(reliberty PROPERTIES WIN32_EXECUTABLE TRUE)
+endif()

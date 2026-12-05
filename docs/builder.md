@@ -15,7 +15,8 @@ builds without game files into `build/linux-x64-prod-bundle/bundle/` (the Linux 
 x64 presets; see "Windows" below for what differs there):
 
 ```
-reliberty-builder        the builder (CLI for now)
+reliberty-builder        the builder's window (issue #92)
+reliberty-builder-cli    the same builder on the command line
 manifest.toml            compile and link command templates, supported default.xex SHA-1s, file paths
 lib/                     libreliberty_engine.a and every archive the game links
 include/                 what the generated code includes: ppc/ppc_config.h, simde, shader_cache.h
@@ -58,7 +59,7 @@ How it is made (`container-build.sh --bundle`, `tools/build/make_bundle.py`):
 cross-compiled on Linux like the game:
 
 - The engine is the `windows-x64` build (llvm-mingw, static).
-- XenonRecomp, XenosRecomp, xex_tool and reliberty-builder are cross-compiled for Windows too
+- XenonRecomp, XenosRecomp, xex_tool and both builders are cross-compiled for Windows too
   (`build/host-tools-windows`), with a manifest that makes their code page UTF-8
   (`tools/hosttools/windows-utf8.rc`), so player paths with any characters reach them intact.
   XenosRecomp's `dxcompiler.dll` and `dxil.dll` are next to it in `tools/`.
@@ -82,10 +83,42 @@ threads, RX 9060 XT HTPC) and about 3 minutes under Wine on an 8-core laptop.
 The player needs Windows 10 1903 or newer (the UTF-8 code page; the game needs 1803 for its
 memory views) and a Vulkan driver.
 
+## The window
+
+`reliberty-builder` (`tools/builder/gui/`) is what players start: SDL3 and Dear ImGui drawn with
+SDL_Renderer, so it needs no particular GPU support (Direct3D, OpenGL or software, whatever SDL
+finds). One screen holds the game folder and the install folder (label, path and Browse in one
+row each), Copy or Link for the game files, the compile threads (auto, or 1 to the processor
+threads) and Build. Under them one box lists the checks, each one line with the details on hover:
+a supported `default.xex` (checked as soon as the folder is chosen), free space against 3 GB plus
+the game files when they are copied, a warning when a `reliberty` executable is already there,
+and the processor, threads, memory and best Vulkan 1.2 GPU (no GPU is only a warning). The window
+opens as tall as that form (about 510 lines at 100%), so it fits 1280x720 handhelds. Building
+shows the steps, an overall bar, the compiled files (when there is room) and Cancel, which stops
+the running tools (a process group on Linux, a job object on Windows). The work folder stays
+after a cancel or a failure, so the next build continues where it stopped. The last screen has Play (starts the game detached
+and closes the builder), Open folder and the warning not to share the folder.
+
+- The form's values are kept in SDL's preference folder (`reliberty/builder/settings.ini` under
+  `~/.local/share` or `%APPDATA%`); the install folder starts as `Games/reliberty` in the home
+  folder. `--game-files`, `--output`, `--copy-game-files` and `--bundle` fill the form in.
+- The logo and icon are `docs/logo` rasterized at run time with nanosvg (`gui/nanosvg`, zlib
+  license) at the display's scale; `svg_to_ico` makes the Windows exe's icon at build time. The
+  font is imgui's Roboto Medium. Both are compiled in with `#embed`.
+- The window is built only for bundles (`RELIBERTY_BUILDER_GUI`), so the game's host tools do not
+  build SDL.
+- Tests: `--start` builds at once; `--screenshots <folder>` draws offscreen with the software
+  renderer (no window, no display needed, also over SSH on Windows), saves a PNG on each screen and
+  every 5 s while building, and quits when the build ends. It neither reads nor saves the form.
+
+Compiles at a time: processors - 1, and no more than (memory - 1 GB) / 512 MB. A compile of the
+generated code peaks at ~320 MB (measured on every file of the x64 build), so the processors are
+the limit almost everywhere (a Raspberry Pi 5 with 8 GB: 3).
+
 ## Building the game
 
 ```
-reliberty-builder --game-files <disc contents> --output <folder>
+reliberty-builder-cli --game-files <disc contents> --output <folder>
 ```
 
 Steps (`tools/builder/builder.cpp`; each tool's output goes to `.reliberty-build/logs/`):
@@ -95,15 +128,15 @@ Steps (`tools/builder/builder.cpp`; each tool's output goes to `.reliberty-build
 2. Shaders: `xex_tool rpf-shaders` and `xex_tool shaders`.
 3. Code: XenonRecomp with the bundle's `gta4.toml` (paths rewritten), then the ABI check.
 4. Shaders: XenosRecomp to `shader_cache.cpp`.
-5. Compile the generated files in parallel (`--jobs`, default processors - 1), largest first.
+5. Compile the generated files in parallel (`--jobs`; default above), largest first.
 6. Link with the bundle's archives into `<output>/reliberty` (`reliberty.exe` on Windows).
 7. `<output>/gamefiles`: a link to the game files (default), a copy (`--copy-game-files`), or
    nothing (`--no-game-files`).
 
-Steps whose inputs have not changed are skipped when `--keep-work` kept `.reliberty-build`.
+Steps whose inputs have not changed are skipped when `.reliberty-build` is still there: kept with
+`--keep-work`, or left by a build that failed or was cancelled.
 
 ## Not yet (issue #72)
 
 - Linux arm64 bundles.
 - Release archives from CI.
-- The GUI.

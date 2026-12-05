@@ -6012,67 +6012,11 @@ GUEST_FUNCTION_HOOK(__imp__NetDll_XNetXnAddrToInAddr, NetDll_XNetXnAddrToInAddr)
 GUEST_FUNCTION_HOOK(__imp__NetDll_XNetGetConnectStatus, NetDll_XNetGetConnectStatus);
 GUEST_FUNCTION_HOOK(__imp__NetDll_XNetUnregisterInAddr, NetDll_XNetUnregisterInAddr);
 
-// #region agent log
-// Frees in the small-object pool the aborts keep landing in. Keyed by address so a free
-// hours earlier is still there when the pointer is used. Reuse drops the entry.
-static constexpr uint32_t kAgentPoolLo = 0xA4E00000u;
-static constexpr uint32_t kAgentPoolHi = 0xA5000000u;
-struct AgentPoolFree { uint32_t lr; uint32_t stack0; };
-static std::mutex g_agentPoolMu;
-static std::unordered_map<uint32_t, AgentPoolFree> g_agentPoolFrees;
-struct AgentMemFill { uint32_t guest; uint32_t size; uint32_t lr; };
-static AgentMemFill g_agentFills[16];
-static std::atomic<uint32_t> g_agentFillSeq{ 0 };
-
-static void AgentPoolFreed(uint32_t ptr, uint32_t lr, uint32_t stack0)
-{
-    if (ptr < kAgentPoolLo || ptr >= kAgentPoolHi) return;
-    std::lock_guard<std::mutex> lock(g_agentPoolMu);
-    g_agentPoolFrees[ptr] = { lr, stack0 };
-}
-
-static void AgentPoolReused(uint32_t ptr)
-{
-    if (ptr < kAgentPoolLo || ptr >= kAgentPoolHi) return;
-    std::lock_guard<std::mutex> lock(g_agentPoolMu);
-    g_agentPoolFrees.erase(ptr);
-}
-
-void AgentNoteMemset(uint32_t guest, uint32_t size, uint32_t lr)
-{
-    const uint64_t end = uint64_t(guest) + size;
-    if (end <= kAgentPoolLo || guest >= kAgentPoolHi) return;
-    const uint32_t i = g_agentFillSeq.fetch_add(1);
-    g_agentFills[i % 16] = { guest, size, lr };
-}
-
-static void AgentCrashLog(const std::string& line)
-{
-    if (FILE* f = std::fopen(".cursor/debug-571f5a.log", "a"))
-    {
-        std::fputs(line.c_str(), f);
-        std::fclose(f);
-    }
-    // The crash happens in the HTPC process, which cannot see the path above.
-    if (const char* home = std::getenv("HOME"))
-    {
-        char path[512];
-        std::snprintf(path, sizeof path, "%s/.local/share/reliberty/debug/crash-571f5a.ndjson", home);
-        if (FILE* f = std::fopen(path, "a"))
-        {
-            std::fputs(line.c_str(), f);
-            std::fclose(f);
-        }
-    }
-}
-// #endregion
-
 extern "C" void PPCUnresolvedIndirectCall(PPCContext& ctx, uint8_t* base, uint32_t target)
 {
     // Diagnostics for a call/jump through a pointer to an address with no recompiled function:
     // either a missed function boundary (target looks like code) or a corrupt object/vtable.
     const uint32_t r3 = ctx.r3.u32;
-    // #region agent log
     // A target outside the executable is not a missed function. It is a null object (the zero
     // page) or a first word that is not a vtable, as in sub_828E5A18 where *this was a pointer
     // to floats and slot +12 was 0xFFC00000. Remember each site and continue.
@@ -6107,19 +6051,9 @@ extern "C" void PPCUnresolvedIndirectCall(PPCContext& ctx, uint8_t* base, uint32
                 ? ByteSwap(*reinterpret_cast<uint32_t*>(base + r3)) : 0;
             LOGF_IMPL(Utility, "PPCUnresolvedIndirectCall", "skip unresolved lr=0x{:08X} target=0x{:08X} r3=0x{:08X} word0=0x{:08X} stack{}",
                 lr, target, r3, word0, stack);
-            const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-                std::chrono::system_clock::now().time_since_epoch()).count();
-            char line[512];
-            std::snprintf(line, sizeof line,
-                "{\"sessionId\":\"571f5a\",\"hypothesisId\":\"M\",\"location\":\"imports.cpp:PPCUnresolvedIndirectCall\","
-                "\"message\":\"skipped call outside the executable\",\"data\":{\"lr\":\"0x%08X\",\"target\":\"0x%08X\","
-                "\"r3\":\"0x%08X\",\"word0\":\"0x%08X\",\"stack\":\"%s\"},\"timestamp\":%lld}\n",
-                lr, target, r3, word0, stack.c_str(), static_cast<long long>(ms));
-            AgentCrashLog(line);
         }
         return;
     }
-    // #endregion
     uint32_t vtable = 0;
     if (r3 >= 0x10000 && r3 < 0xFFFF0000)
         vtable = ByteSwap(*reinterpret_cast<uint32_t*>(base + r3));
@@ -6138,148 +6072,21 @@ extern "C" void PPCUnresolvedIndirectCall(PPCContext& ctx, uint8_t* base, uint32
     LOGF_IMPL(Utility, "PPCUnresolvedIndirectCall", "target=0x{:08X} lr=0x{:08X} r3=0x{:08X} r4=0x{:08X} vtable=0x{:08X}{}",
         target, uint32_t(ctx.lr), r3, ctx.r4.u32, vtable, entries);
 
-    // #region agent log
     {
-        auto guest32 = [&](uint32_t addr) -> uint32_t {
-            if (addr < 0x10000 || addr > 0xDFFFFFFCu) return 0;
-            return ByteSwap(*reinterpret_cast<uint32_t*>(base + addr));
-        };
         std::string stack;
         uint32_t sp = ctx.r1.u32;
         for (int i = 0; i < 6; i++)
         {
             if ((sp & 3) || sp < 0x10000 || sp > 0xDFFFFFFCu) break;
-            const uint32_t next = guest32(sp);
+            const uint32_t next = ByteSwap(*reinterpret_cast<uint32_t*>(base + sp));
             if (next <= sp || (next & 3) || next > 0xDFFFFFFCu) break;
-            stack += fmt::format(" 0x{:08X}", guest32(next - 8));
+            stack += fmt::format(" 0x{:08X}", ByteSwap(*reinterpret_cast<uint32_t*>(base + next - 8)));
             sp = next;
         }
-        const uint32_t global = guest32(0x82F9F230);
-        const uint32_t obj = r3 - 576;
-        const uint32_t at0 = guest32(obj);
-        const uint32_t at576 = guest32(obj + 576);
-        const uint32_t child = guest32(global + 644);
-        LOGF_IMPL(Utility, "PPCUnresolvedIndirectCall", "stack{} global=0x{:08X} obj=0x{:08X} at0=0x{:08X} at576=0x{:08X} child=0x{:08X}",
-            stack, global, obj, at0, at576, child);
-        uint32_t freeLr = 0, freeStack = 0, childFreeLr = 0, freeAt = 0;
-        {
-            std::lock_guard<std::mutex> lock(g_agentPoolMu);
-            if (auto it = g_agentPoolFrees.find(r3); it != g_agentPoolFrees.end())
-            {
-                freeAt = r3;
-                freeLr = it->second.lr;
-                freeStack = it->second.stack0;
-            }
-            if (auto it = g_agentPoolFrees.find(child); it != g_agentPoolFrees.end())
-                childFreeLr = it->second.lr;
-            if (freeLr == 0)
-            {
-                for (const auto& entry : g_agentPoolFrees)
-                {
-                    if (entry.first < r3 && r3 - entry.first <= 0x40 && entry.first >= freeAt)
-                    {
-                        freeAt = entry.first;
-                        freeLr = entry.second.lr;
-                        freeStack = entry.second.stack0;
-                    }
-                }
-            }
-        }
-        const uint32_t fillSeq = g_agentFillSeq.load();
-        LOGF_IMPL(Utility, "PPCUnresolvedIndirectCall", "pool free of r3 at=0x{:08X} lr=0x{:08X} stack0=0x{:08X} childFree=0x{:08X} fills={}",
-            freeAt, freeLr, freeStack, childFreeLr, fillSeq);
-        std::string fills;
-        const uint32_t fillCount = fillSeq < 16 ? fillSeq : 16;
-        const uint32_t fillBase = fillSeq > 16 ? fillSeq - 16 : 0;
-        for (uint32_t n = 0; n < fillCount; n++)
-        {
-            const AgentMemFill& f = g_agentFills[(fillBase + n) % 16];
-            fills += fmt::format(" 0x{:08X}+0x{:X}@0x{:08X}", f.guest, f.size, f.lr);
-        }
-        if (!fills.empty())
-            LOGF_IMPL(Utility, "PPCUnresolvedIndirectCall", "0xDD memsets{}", fills);
-        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-            std::chrono::system_clock::now().time_since_epoch()).count();
-        char line[768];
-        std::snprintf(line, sizeof line,
-            "{\"sessionId\":\"571f5a\",\"hypothesisId\":\"H\",\"location\":\"imports.cpp:PPCUnresolvedIndirectCall\","
-            "\"message\":\"indirect call through freed vtable\",\"data\":{\"target\":\"0x%08X\",\"lr\":\"0x%08X\","
-            "\"r3\":\"0x%08X\",\"r4\":\"0x%08X\",\"vtable\":\"0x%08X\",\"global\":\"0x%08X\",\"obj\":\"0x%08X\","
-            "\"at0\":\"0x%08X\",\"at576\":\"0x%08X\",\"child\":\"0x%08X\",\"freeAt\":\"0x%08X\","
-            "\"freeLr\":\"0x%08X\",\"childFreeLr\":\"0x%08X\",\"fills\":%u,\"stack\":\"%s\"},\"timestamp\":%lld}\n",
-            target, uint32_t(ctx.lr), r3, ctx.r4.u32, vtable, global, obj, at0, at576, child,
-            freeAt, freeLr, childFreeLr, fillSeq, stack.c_str(), static_cast<long long>(ms));
-        AgentCrashLog(line);
+        LOGF_IMPL(Utility, "PPCUnresolvedIndirectCall", "stack{}", stack);
     }
-    // #endregion
     std::fflush(stdout);
     std::abort();
-}
-
-// operator delete. The crash in sub_827504B8 reads a vtable of 0xDDDDDDDD from the singleton
-// allocated at global 0x82F9F230 (800 bytes, embedded object at +576). Log a free of that block.
-PPC_FUNC_IMPL(__imp__sub_8218BE78);
-PPC_FUNC(sub_8218BE78)
-{
-    // #region agent log
-    const uint32_t ptr = ctx.r3.u32;
-    const uint32_t caller = uint32_t(ctx.lr);
-    if (ptr >= 0x10000 && ptr < 0xE0000000u)
-    {
-        const uint32_t global = ByteSwap(*reinterpret_cast<uint32_t*>(base + 0x82F9F230));
-        uint32_t childSlot = 0;
-        if (global >= 0x10000 && global < 0xE0000000u - 648)
-        {
-            static const uint32_t kSlots[] = { 580, 588, 596, 604, 644 };
-            for (uint32_t off : kSlots)
-            {
-                const uint32_t slot = ByteSwap(*reinterpret_cast<uint32_t*>(base + global + off));
-                if (slot != 0 && ptr == slot)
-                {
-                    childSlot = off;
-                    break;
-                }
-            }
-        }
-        if (ptr >= kAgentPoolLo && ptr < kAgentPoolHi)
-        {
-            uint32_t stack0 = 0;
-            const uint32_t sp = ctx.r1.u32;
-            if (!(sp & 3) && sp >= 0x10000 && sp <= 0xDFFFFFFCu)
-            {
-                const uint32_t next = ByteSwap(*reinterpret_cast<uint32_t*>(base + sp));
-                if (next > sp && !(next & 3) && next <= 0xDFFFFFFCu)
-                    stack0 = ByteSwap(*reinterpret_cast<uint32_t*>(base + next - 8));
-            }
-            AgentPoolFreed(ptr, caller, stack0);
-        }
-        if ((global != 0 && ptr >= global && ptr < global + 800) || childSlot != 0)
-        {
-            std::string stack;
-            uint32_t sp = ctx.r1.u32;
-            for (int i = 0; i < 4; i++)
-            {
-                if ((sp & 3) || sp < 0x10000 || sp > 0xDFFFFFFCu) break;
-                const uint32_t next = ByteSwap(*reinterpret_cast<uint32_t*>(base + sp));
-                if (next <= sp || (next & 3) || next > 0xDFFFFFFCu) break;
-                stack += fmt::format(" 0x{:08X}", ByteSwap(*reinterpret_cast<uint32_t*>(base + next - 8)));
-                sp = next;
-            }
-            LOGF_IMPL(Utility, "GuestFree", "ptr=0x{:08X} global=0x{:08X} slot=+{} lr=0x{:08X} stack{}",
-                ptr, global, childSlot, caller, stack);
-            const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-                std::chrono::system_clock::now().time_since_epoch()).count();
-            char line[512];
-            std::snprintf(line, sizeof line,
-                "{\"sessionId\":\"571f5a\",\"hypothesisId\":\"G\",\"location\":\"imports.cpp:sub_8218BE78\","
-                "\"message\":\"free of tracked object\",\"data\":{\"ptr\":\"0x%08X\",\"global\":\"0x%08X\","
-                "\"slot\":%u,\"lr\":\"0x%08X\",\"stack\":\"%s\"},\"timestamp\":%lld}\n",
-                ptr, global, childSlot, caller, stack.c_str(), static_cast<long long>(ms));
-            AgentCrashLog(line);
-        }
-    }
-    // #endregion
-    __imp__sub_8218BE78(ctx, base);
 }
 
 // Diagnostics: RAGE's per-thread allocator entry (operator new). TLS+1676 holds the current
@@ -6294,9 +6101,6 @@ PPC_FUNC(sub_8218BE28)
     const uint32_t callerLr = uint32_t(ctx.lr);
     __imp__sub_8218BE28(ctx, base);
     const uint32_t result = ctx.r3.u32;
-    // #region agent log
-    AgentPoolReused(result);
-    // #endregion
 
     const bool inHeap = (result >= 0x20000 && result < 0x7FC00000) || result >= 0xA0000000;
     if (!inHeap && result != 0)
@@ -6321,7 +6125,6 @@ PPC_FUNC(sub_8218BE28)
 PPC_FUNC_IMPL(__imp__sub_827DA068);
 PPC_FUNC(sub_827DA068)
 {
-    // #region agent log
     const uint32_t ptr = ctx.r4.u32;
     if (ptr >= 0x10010 && ptr < 0xE0000000u)
     {
@@ -6345,20 +6148,10 @@ PPC_FUNC(sub_827DA068)
                 }
                 LOGF_IMPL(Utility, "GuestFree", "skip bad header ptr=0x{:08X} self=0x{:08X} size=0x{:08X} lr=0x{:08X} stack{}",
                     ptr, self, size, uint32_t(ctx.lr), stack);
-                const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-                    std::chrono::system_clock::now().time_since_epoch()).count();
-                char line[512];
-                std::snprintf(line, sizeof line,
-                    "{\"sessionId\":\"571f5a\",\"hypothesisId\":\"K\",\"location\":\"imports.cpp:sub_827DA068\","
-                    "\"message\":\"skipped free with a bad heap header\",\"data\":{\"ptr\":\"0x%08X\","
-                    "\"self\":\"0x%08X\",\"size\":\"0x%08X\",\"lr\":\"0x%08X\",\"stack\":\"%s\"},\"timestamp\":%lld}\n",
-                    ptr, self, size, uint32_t(ctx.lr), stack.c_str(), static_cast<long long>(ms));
-                AgentCrashLog(line);
             }
             return;
         }
     }
-    // #endregion
     __imp__sub_827DA068(ctx, base);
 }
 
@@ -6370,7 +6163,6 @@ PPC_FUNC_IMPL(__imp__sub_828E29E8);
 PPC_FUNC(sub_828E29E8)
 {
     const uint32_t obj = ctx.r3.u32;
-    // #region agent log
     if (obj >= 0x10000 && obj < 0xE0000000u - 68)
     {
         uint32_t* const at56 = reinterpret_cast<uint32_t*>(base + obj + 56);
@@ -6386,20 +6178,9 @@ PPC_FUNC(sub_828E29E8)
             {
                 LOGF_IMPL(Utility, "GuestList", "clamp runaway count obj=0x{:08X} at56=0x{:08X} at64=0x{:08X} lr=0x{:08X}",
                     obj, count56, count64, uint32_t(ctx.lr));
-                const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-                    std::chrono::system_clock::now().time_since_epoch()).count();
-                char line[384];
-                std::snprintf(line, sizeof line,
-                    "{\"sessionId\":\"571f5a\",\"hypothesisId\":\"N\",\"location\":\"imports.cpp:sub_828E29E8\","
-                    "\"message\":\"clamped list count that the 16-bit scan cannot finish\","
-                    "\"data\":{\"obj\":\"0x%08X\",\"at56\":\"0x%08X\",\"at64\":\"0x%08X\",\"lr\":\"0x%08X\"},"
-                    "\"timestamp\":%lld}\n",
-                    obj, count56, count64, uint32_t(ctx.lr), static_cast<long long>(ms));
-                AgentCrashLog(line);
             }
         }
     }
-    // #endregion
     __imp__sub_828E29E8(ctx, base);
 }
 
