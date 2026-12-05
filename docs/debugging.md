@@ -83,7 +83,7 @@ XENOS_FRAME_SUMMARY = true
 | `KEWAIT_TIMEOUT_SUCCESS` | `KeWaitForSingleObject` reports a timed-out wait as `STATUS_SUCCESS` (old behaviour, A/B for issue #32); the first 20 timeouts are logged either way |
 | `XMA_TRACE`, `XMA_DUMP`, `AUDIO_DUMP=<file>` | audio decoder tracing and dumps |
 | `FUNC_TRACE` | guest function call counters (slow) |
-| `DISPLAY_SYNC_LOG` | one `[DisplaySync] shown at <ms> of the refresh` line per frame that reached the screen (present wait), with the phase estimate; the 5 s `[DisplaySync] mode ...` summary (frames by refreshes on screen, hold, late) is always logged |
+| `DISPLAY_SYNC_LOG` | one `[DisplaySync] shown at <ms> of the refresh` line per frame that reached the screen (present wait), with the phase estimate; the 5 s `[DisplaySync] mode ...` summary (frames by refreshes on screen, hold, late) is always logged. With vblank events instead of present wait (Windows, `phase ... (vblank events)`) there are no shown times and the summary counts refreshes between releases (`released for`) |
 
 `grep -rn 'Debug::Get("' src` lists them all.
 
