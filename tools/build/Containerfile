@@ -61,6 +61,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         libdbus-1-dev:arm64 libudev-dev:arm64 libdrm-dev:arm64 libgbm-dev:arm64 \
         libssl-dev:arm64 zlib1g-dev:arm64 \
         libc6:arm64 libstdc++6:arm64 qemu-user-static
+# The amd64 C and C++ runtimes for x86_64 dxc under qemu on an aarch64 host (installed already on an
+# x86_64 one).
+RUN apt-get update && apt-get install -y --no-install-recommends libc6:amd64 libstdc++6:amd64
 
 # toolchains/linux-clang.cmake selects lld via CMAKE_LINKER_TYPE, which needs CMake >= 3.29
 # (Ubuntu 24.04 ships 3.28). Install an official Kitware build; download to /tmp.
