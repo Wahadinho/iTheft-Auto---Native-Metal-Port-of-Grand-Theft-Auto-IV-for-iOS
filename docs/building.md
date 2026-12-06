@@ -9,6 +9,7 @@ builds a new image and other branches keep theirs; remove old tags with `podman 
 `RELIBERTY_IMAGE_REGISTRY` set (CI: `ghcr.io/azhvibes`), a missing image is first pulled from
 `<registry>/reliberty-cross:<hash>-<amd64|arm64>` (`reliberty-x64` likewise; the images differ per
 machine architecture), and `RELIBERTY_IMAGE_PUSH=1` pushes one built locally.
+`RELIBERTY_PRUNE_IMAGES=1` (CI) removes the images' other tags (~5 GB each).
 
 Every preset is compiled with one LLVM: [llvm-mingw](https://github.com/mstorsjo/llvm-mingw)'s
 Linux-hosted release (LLVM 23.1.5, in `/opt/llvm-mingw`, first in `PATH`). It targets Linux x64,

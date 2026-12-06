@@ -109,6 +109,16 @@ case "$PRESET" in
         IMAGE="$X64_IMAGE" ;;
 esac
 
+# RELIBERTY_PRUNE_IMAGES=1 (CI): remove the other tags of both images, left by older Containerfiles.
+if [ "${RELIBERTY_PRUNE_IMAGES:-0}" = 1 ]; then
+    for current in "$CROSS_IMAGE" "$X64_IMAGE"; do
+        name="${current#localhost/}"; name="${name%%:*}"
+        "$ENGINE" images --format '{{.Repository}}:{{.Tag}}' |
+            grep -E "(^|/)$name:" | grep -v -F -e "$current" -e "$(remote_image "$current")" |
+            xargs -r "$ENGINE" rmi > /dev/null || true
+    done
+fi
+
 # The host's AppArmor "curl" profile (if any) only lets curl write to places like /tmp, so the
 # vcpkg download cache is mounted at /tmp/vcpkg-downloads inside the container.
 mkdir -p "$ROOT/build/.home" "$ROOT/build/.vcpkg-downloads"

@@ -43,6 +43,8 @@ jobs:
       BUNDLE_ARCHIVE: 1
       RELIBERTY_IMAGE_REGISTRY: ghcr.io/azhvibes
       RELIBERTY_IMAGE_PUSH: 1
+      # ~5 GB per image and Containerfile version on the runner.
+      RELIBERTY_PRUNE_IMAGES: 1
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
