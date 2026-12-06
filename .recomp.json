@@ -12,5 +12,5 @@
   "approach": "Static recompilation: PowerPC code to C++, Xenos shaders to SPIR-V, native Vulkan renderer",
   "maintainers": [{ "name": "Azhvibes2137", "link": "https://github.com/Azhvibes2137" }],
   "help": ["Mac port", "Testing, reporting problems", "Support for more versions of the game"],
-  "notes": "Playable start to finish at the full 60 FPS on desktop-class GPUs, with a native Vulkan renderer, texture and shadow filtering, TAA, PC inputs (keyboard, mouse, gyro), an in-game cheats menu and more. Only the disc version of GTA IV is supported (the sha1 is its default.xex), not the Episodes from Liberty City."
+  "notes": "Playable at the full 60 FPS on desktop-class GPUs, with a native Vulkan renderer, texture and shadow filtering, TAA, PC inputs (keyboard, mouse, gyro), an in-game cheats menu and more. Only the disc version of GTA IV is supported (the sha1 is its default.xex), not the Episodes from Liberty City."
 }
