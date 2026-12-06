@@ -7,7 +7,7 @@ name: Builder bundles
 
 on:
   push:
-    branches: [main]
+    branches: [main, feat/ci-bundles]  # TEMPORARY: test on the runner before merging
     tags: ["v*"]
   workflow_dispatch:
     inputs:
