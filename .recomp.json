@@ -4,14 +4,13 @@
   "wikidata": "Q94797",
   "system": "Xbox 360",
   "type": "recomp",
-  "original": { "region": "USA", "revision": "0.0.0.5" },
+  "original": { "region": "USA", "sha1": "7649d7680434e0cf3c0e1ca7da1348ec0b650e3a" },
   "project": "Reliberty",
   "status": "playable",
   "targets": ["Windows", "Linux"],
-  "toolchain": "Xenonrecomp",
-  "approach": "Static recompilation with native Vulkan renderer",
-  "maintainers": [{ "name": "Azhvibes2137" }],
-  "links": [],
+  "toolchain": ["XenonRecomp", "XenosRecomp"],
+  "approach": "Static recompilation: PowerPC code to C++, Xenos shaders to SPIR-V, native Vulkan renderer",
+  "maintainers": [{ "name": "Azhvibes2137", "link": "https://github.com/Azhvibes2137" }],
   "help": ["Mac port", "Testing, reporting problems", "Support for more versions of the game"],
-  "notes": "The game is fully playable at locked 60 FPS on desktop-class GPUs complete with native Vulkan renderer, texture and shadow filtering, TAA, PC inputs (keyboard, mouse, gyro), in-game cheats menu and more."
+  "notes": "Playable start to finish at the full 60 FPS on desktop-class GPUs, with a native Vulkan renderer, texture and shadow filtering, TAA, PC inputs (keyboard, mouse, gyro), an in-game cheats menu and more. Only the disc version of GTA IV is supported (the sha1 is its default.xex), not the Episodes from Liberty City."
 }
