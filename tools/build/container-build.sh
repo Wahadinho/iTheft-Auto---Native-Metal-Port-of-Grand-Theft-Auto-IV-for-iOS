@@ -300,6 +300,28 @@ if [ "$BUNDLE" = 1 ]; then
         $([ "$OS" = windows ] && echo --windows-toolchain /opt/llvm-mingw-win) \
         $([ "$OS" = linux ] && [ -d /opt/llvm-mingw-linux-x64 ] && echo --ship-toolchain /opt/llvm-mingw-linux-x64) \
         $([ "${BUNDLE_ARCHIVE:-0}" = 1 ] && echo --archive)
+    # The release file: one AppImage (Linux) or the self-extracting exe (Windows); docs/builder.md.
+    if [ "${BUNDLE_ARCHIVE:-0}" = 1 ]; then
+        VERSION="$(sed -n 's/^commit = "\(.*\)"$/\1/p' "$TARGET_BUILD/bundle/manifest.toml")"
+        rm -f "$TARGET_BUILD"/reliberty-builder-*.AppImage "$TARGET_BUILD"/reliberty-builder-*.exe
+        if [ "$OS" = linux ]; then
+            log "Packing the AppImage"
+            "$SRC/tools/build/make_appimage.sh" "$TARGET_BUILD/bundle" x86_64 "$HOST_BIN/svg_to_ico" \
+                "$TARGET_BUILD/reliberty-builder-$VERSION-linux-x86_64.AppImage"
+        else
+            # The window with the bundle as a resource (tools/builder/gui/payload.cpp unpacks it):
+            # ustar (a path too long for it stops tar) compressed with zstd.
+            log "Packing the self-extracting exe"
+            (cd "$TARGET_BUILD/bundle" && tar --format=ustar --owner=0 --group=0 -cf - .) |
+                zstd -12 -T0 -q -f -o "$TARGET_BUILD/bundle.tar.zst"
+            ship_cmake -S "$SRC/tools/hosttools" -B "$SHIP_BUILD" \
+                -DRELIBERTY_BUILDER_PAYLOAD="$TARGET_BUILD/bundle.tar.zst" > /dev/null
+            ship_cmake --build "$SHIP_BUILD" --target reliberty-builder-packed -j "$JOBS"
+            cp "$SHIP_BUILD/builder/reliberty-builder-packed.exe" \
+                "$TARGET_BUILD/reliberty-builder-$VERSION-windows-x64.exe"
+            echo "Self-extracting exe: $(( $(stat -c %s "$TARGET_BUILD/reliberty-builder-$VERSION-windows-x64.exe") / 1000000 )) MB"
+        fi
+    fi
     log "Done: build/$PRESET-bundle/bundle"
     exit 0
 fi

@@ -18,7 +18,9 @@
 #
 # Environment: JOBS (parallel jobs, default: number of CPUs - 1); CONTAINER_ENGINE (podman, or
 # docker as on the CI runner; default: podman if installed); BUNDLE_ARCHIVE=1 (--bundle: also
-# pack it for download, build/<preset>-bundle/reliberty-builder-*.tar.gz or .zip).
+# pack it for download: build/<preset>-bundle/reliberty-builder-*.tar.gz or .zip, and the release
+# file, an .AppImage or the self-extracting .exe); RELIBERTY_VERSION (the version in those names
+# and in the bundle's manifest; default: the commit).
 # Output: build/<preset>/dist/reliberty (reliberty.exe for the Windows presets).
 set -euo pipefail
 
@@ -146,6 +148,7 @@ echo "reliberty: preset $PRESET, game files from ${GAMEFILES:-<none>}"
     -e HOME=/src/build/.home \
     -e JOBS="${JOBS:-$(( $(nproc) > 1 ? $(nproc) - 1 : 1 ))}" \
     -e BUNDLE_ARCHIVE="${BUNDLE_ARCHIVE:-0}" \
+    -e RELIBERTY_VERSION="${RELIBERTY_VERSION:-}" \
     "${MOUNTS[@]}" \
     -w /src \
     "$IMAGE" "${CMD[@]}"

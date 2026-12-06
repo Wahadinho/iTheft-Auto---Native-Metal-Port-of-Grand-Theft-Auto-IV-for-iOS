@@ -3,8 +3,8 @@
 Everything builds inside podman containers (`tools/build/Containerfile`: Ubuntu 24.04, host tools
 for the machine's architecture plus arm64 target libraries; `Containerfile.x64` adds the amd64
 libraries). The host only needs podman (or docker: `CONTAINER_ENGINE=docker`, the default when
-podman is missing); the images are built on first use (a few GB, ~15 minutes). They are tagged with a
-hash of their Containerfiles (`localhost/reliberty-cross:<hash>`), so changing a Containerfile
+podman is missing); the images are built on first use (a few GB, ~15 minutes). They are tagged
+with a hash of their Containerfiles (`localhost/reliberty-cross:<hash>`), so changing a Containerfile
 builds a new image and other branches keep theirs; remove old tags with `podman rmi`. With
 `RELIBERTY_IMAGE_REGISTRY` set (CI: `ghcr.io/azhvibes`), a missing image is first pulled from
 `<registry>/reliberty-cross:<hash>-<amd64|arm64>` (`reliberty-x64` likewise; the images differ per
@@ -124,11 +124,12 @@ XenosRecomp with dxc) and the arm64 bundle are not built there yet.
 runner (label `k3s`, Docker in Docker) for every push to `main`, every `v*` tag, and on demand
 (Actions, "Builder bundles", Run workflow; "clean" deletes `build/` first). `BUNDLE_ARCHIVE=1`
 packs each one for download (`build/<preset>-bundle/reliberty-builder-<os>-<arch>-<commit>.tar.gz`,
-`.zip` for Windows), which the run keeps as an artifact. The runner keeps `build/` between runs, so
-an unchanged engine is not compiled again. The build images come from the registry: the first run
-after a Containerfile change builds and pushes them (~7 min on the runner), later ones, also on a
-new runner pod, pull them. The workflow must never run for pull requests: the
-runner is self-hosted and the repository public.
+`.zip` for Windows) and as the release file (the AppImage or the self-extracting exe;
+[builder.md](builder.md#releases)). The run keeps both as artifacts; a `v*` tag also makes a draft
+release of the release files. The runner keeps `build/` between runs, so an unchanged engine is not
+compiled again. The build images come from the registry: the first run after a Containerfile change
+builds and pushes them (~7 min on the runner), later ones, also on a new runner pod, pull them. The
+workflow must never run for pull requests: the runner is self-hosted and the repository public.
 
 Memory: the largest compile of a bundle build peaks at ~500 MB (measured on the x64 bundle; nothing
 is linked with LTO there, the engine stays bitcode archives). The workflow runs `JOBS=2`, so the

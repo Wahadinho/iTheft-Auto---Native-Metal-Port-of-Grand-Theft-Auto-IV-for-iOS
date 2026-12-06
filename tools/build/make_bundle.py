@@ -330,10 +330,13 @@ copy(os.path.join(src, "recomp/config/ppc_config.h"), "include/ppc/ppc_config.h"
 
 xex_sha1 = [line.strip() for line in open(os.path.join(src, "recomp/config/supported-xex.txt"))
             if line.strip() and not line.startswith("#")]
-commit = subprocess.run(["git", "-C", src, "describe", "--always"], capture_output=True, text=True).stdout.strip()
-# The build's own patches leave the submodules modified (tools/patches/apply.sh): not "dirty".
-if subprocess.run(["git", "-C", src, "diff", "--quiet", "--ignore-submodules", "HEAD"]).returncode == 1:
-    commit += "-dirty"
+# The release's tag in CI (RELIBERTY_VERSION, e.g. v0.1.0), otherwise the commit.
+commit = os.environ.get("RELIBERTY_VERSION", "")
+if not commit:
+    commit = subprocess.run(["git", "-C", src, "describe", "--always"], capture_output=True, text=True).stdout.strip()
+    # The build's own patches leave the submodules modified (tools/patches/apply.sh): not "dirty".
+    if subprocess.run(["git", "-C", src, "diff", "--quiet", "--ignore-submodules", "HEAD"]).returncode == 1:
+        commit += "-dirty"
 
 
 def toml_array(items):
