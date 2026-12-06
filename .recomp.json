@@ -1,0 +1,17 @@
+{
+  "$schema": "https://recomp.fyi/schema/v1.json",
+  "game": "Grand Theft Auto IV",
+  "wikidata": "Q94797",
+  "system": "Xbox 360",
+  "type": "recomp",
+  "original": { "region": "USA", "revision": "0.0.0.5" },
+  "project": "Reliberty",
+  "status": "playable",
+  "targets": ["Windows", "Linux"],
+  "toolchain": "Xenonrecomp",
+  "approach": "Static recompilation with native Vulkan renderer",
+  "maintainers": [{ "name": "Azhvibes2137" }],
+  "links": [],
+  "help": ["Mac port", "Testing, reporting problems", "Support for more versions of the game"],
+  "notes": "The game is fully playable at locked 60 FPS on desktop-class GPUs complete with native Vulkan renderer, texture and shadow filtering, TAA, PC inputs (keyboard, mouse, gyro), in-game cheats menu and more."
+}
