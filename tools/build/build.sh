@@ -66,18 +66,46 @@ ENGINE="${CONTAINER_ENGINE:-$(command -v podman >/dev/null && echo podman || ech
 image_exists() { "$ENGINE" image inspect "$1" > /dev/null 2>&1; }
 CROSS_IMAGE=localhost/reliberty-cross:$(image_tag "$ROOT/tools/build/Containerfile")
 X64_IMAGE=localhost/reliberty-x64:$(image_tag "$ROOT/tools/build/Containerfile" "$ROOT/tools/build/Containerfile.x64")
-image_exists "$CROSS_IMAGE" || "$ENGINE" build -t "$CROSS_IMAGE" -f "$ROOT/tools/build/Containerfile" "$ROOT/tools/build"
+
+# RELIBERTY_IMAGE_REGISTRY (e.g. ghcr.io/azhvibes, as in CI): a missing image is pulled from
+# <registry>/reliberty-cross:<hash>-<amd64|arm64> (reliberty-x64 likewise) before it is built;
+# RELIBERTY_IMAGE_PUSH=1 pushes an image built here. The images differ per machine architecture.
+REGISTRY="${RELIBERTY_IMAGE_REGISTRY:-}"
+case "$(uname -m)" in x86_64) HOST_ARCH=amd64 ;; aarch64) HOST_ARCH=arm64 ;; *) HOST_ARCH="$(uname -m)" ;; esac
+remote_image() { local name="${1#localhost/}"; echo "$REGISTRY/${name%%:*}:${name#*:}-$HOST_ARCH"; }
+pull_image() {
+    [ -n "$REGISTRY" ] && "$ENGINE" pull "$(remote_image "$1")" && "$ENGINE" tag "$(remote_image "$1")" "$1"
+}
+push_image() {
+    if [ -n "$REGISTRY" ] && [ "${RELIBERTY_IMAGE_PUSH:-0}" = 1 ]; then
+        { "$ENGINE" tag "$1" "$(remote_image "$1")" && "$ENGINE" push "$(remote_image "$1")"; } ||
+            echo "warning: could not push $(remote_image "$1"); building on" >&2
+    fi
+}
+ensure_cross_image() {
+    image_exists "$CROSS_IMAGE" || pull_image "$CROSS_IMAGE" || {
+        "$ENGINE" build -t "$CROSS_IMAGE" -f "$ROOT/tools/build/Containerfile" "$ROOT/tools/build"
+        push_image "$CROSS_IMAGE"
+    }
+}
+
 IMAGE="$CROSS_IMAGE"
 case "$PRESET" in
     linux-arm64-*)
         if [ "$BUNDLE" = 1 ]; then
             echo "--bundle: not for linux-arm64 yet (issue #72)" >&2
             exit 1
-        fi ;;
-    windows-*) ;;
+        fi
+        ensure_cross_image ;;
+    windows-*) ensure_cross_image ;;
     *)
-        image_exists "$X64_IMAGE" || "$ENGINE" build --build-arg CROSS_IMAGE="$CROSS_IMAGE" -t "$X64_IMAGE" \
-            -f "$ROOT/tools/build/Containerfile.x64" "$ROOT/tools/build"
+        # The x64 image is built on the cross image, which is needed only for that.
+        image_exists "$X64_IMAGE" || pull_image "$X64_IMAGE" || {
+            ensure_cross_image
+            "$ENGINE" build --build-arg CROSS_IMAGE="$CROSS_IMAGE" -t "$X64_IMAGE" \
+                -f "$ROOT/tools/build/Containerfile.x64" "$ROOT/tools/build"
+            push_image "$X64_IMAGE"
+        }
         IMAGE="$X64_IMAGE" ;;
 esac
 

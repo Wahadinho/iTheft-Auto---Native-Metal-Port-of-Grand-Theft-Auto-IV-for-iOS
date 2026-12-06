@@ -18,6 +18,9 @@ on:
 
 permissions:
   contents: read
+  # The build images (tools/build/build.sh, RELIBERTY_IMAGE_REGISTRY): pulled when the
+  # Containerfiles have not changed, built and pushed once when they have.
+  packages: write
 
 # One runner, ~3 GB of memory: one build at a time, the newest push wins.
 concurrency:
@@ -38,6 +41,8 @@ jobs:
       JOBS: 2
       CONTAINER_ENGINE: docker
       BUNDLE_ARCHIVE: 1
+      RELIBERTY_IMAGE_REGISTRY: ghcr.io/azhvibes
+      RELIBERTY_IMAGE_PUSH: 1
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -50,8 +55,15 @@ jobs:
         if: inputs.clean
         run: rm -rf build
 
+      - name: Log in to the image registry
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+
       - name: Build the bundle
         run: tools/build/build.sh ${{ matrix.preset }} --bundle
+
+      - name: Log out of the image registry
+        if: always()
+        run: docker logout ghcr.io
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

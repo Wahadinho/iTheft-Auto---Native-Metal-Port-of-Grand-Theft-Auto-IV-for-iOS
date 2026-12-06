@@ -5,7 +5,10 @@ for the machine's architecture plus arm64 target libraries; `Containerfile.x64` 
 libraries). The host only needs podman (or docker: `CONTAINER_ENGINE=docker`, the default when
 podman is missing); the images are built on first use (a few GB, ~15 minutes). They are tagged with a
 hash of their Containerfiles (`localhost/reliberty-cross:<hash>`), so changing a Containerfile
-builds a new image and other branches keep theirs; remove old tags with `podman rmi`.
+builds a new image and other branches keep theirs; remove old tags with `podman rmi`. With
+`RELIBERTY_IMAGE_REGISTRY` set (CI: `ghcr.io/azhvibes`), a missing image is first pulled from
+`<registry>/reliberty-cross:<hash>-<amd64|arm64>` (`reliberty-x64` likewise; the images differ per
+machine architecture), and `RELIBERTY_IMAGE_PUSH=1` pushes one built locally.
 
 Every preset is compiled with one LLVM: [llvm-mingw](https://github.com/mstorsjo/llvm-mingw)'s
 Linux-hosted release (LLVM 23.1.5, in `/opt/llvm-mingw`, first in `PATH`). It targets Linux x64,
@@ -121,7 +124,9 @@ runner (label `k3s`, Docker in Docker) for every push to `main`, every `v*` tag,
 (Actions, "Builder bundles", Run workflow; "clean" deletes `build/` first). `BUNDLE_ARCHIVE=1`
 packs each one for download (`build/<preset>-bundle/reliberty-builder-<os>-<arch>-<commit>.tar.gz`,
 `.zip` for Windows), which the run keeps as an artifact. The runner keeps `build/` between runs, so
-an unchanged engine is not compiled again. The workflow must never run for pull requests: the
+an unchanged engine is not compiled again. The build images come from the registry: the first run
+after a Containerfile change builds and pushes them (~7 min on the runner), later ones, also on a
+new runner pod, pull them. The workflow must never run for pull requests: the
 runner is self-hosted and the repository public.
 
 Memory: the largest compile of a bundle build peaks at ~500 MB (measured on the x64 bundle; nothing
