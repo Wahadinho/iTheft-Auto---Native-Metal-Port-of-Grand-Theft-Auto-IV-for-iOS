@@ -19,6 +19,54 @@ A high-performance, native Apple Metal static recompilation port of **Grand Thef
 
 ---
 
+## Architecture & Native Metal Pipeline
+
+```mermaid
+flowchart TB
+    subgraph SRC["Xbox 360 Original Game Data (User-Provided)"]
+        PPC["PowerPC Executable (XEX)"]
+        XSH["Xenos Shaders & BC1/BC3 Textures"]
+    end
+
+    subgraph RECOMP["Static Recompilation Toolchain"]
+        XR["XenonRecomp (PPC to Native ARM64 C++)"]
+        XSR["XenosRecomp (Xenos to Metal MSL / AIR)"]
+    end
+
+    subgraph SCENE["iOS Runtime & Scene Optimizations"]
+        DD["Live DrawDistance Hook (sub_8222AF80 / 50%-100%)"]
+        SH["30 Hz Sun Shadows"]
+        CR["Car Cubemap Reflections (Off / 30 Hz / 60 Hz)"]
+        CFG["Contiguous config.toml & touch_layout.cfg"]
+    end
+
+    subgraph METAL["plume Native Apple Metal Backend (TBDR Optimized)"]
+        EDRAM["1280x720 EDRAM Backing"]
+        MERGE["Deferred Lighting Pass Merge (121+ to 1 Pass)"]
+        BC1["16-bit B5G6R5_UNORM Opaque BC1 Decode"]
+        FENCE["Fragment-Only MTL::Fence + Late AcquireBackBuffer"]
+    end
+
+    subgraph PRESENT["Upscaling, Sharpening & Input"]
+        MFX["Apple MetalFX Spatial (960x540 to 1180x663)"]
+        CAS["Grid-Free 5-Tap AMD CAS (-0.145 Peak)"]
+        HUD["Liquid Glass Touch HUD + Drag-and-Drop Customizer"]
+        PAD["MFi / DualSense / Xbox Controller"]
+    end
+
+    OUT["Apple Silicon iPhone & iPad Display (55-60 FPS on A16)"]
+
+    PPC --> XR --> SCENE
+    XSH --> XSR --> METAL
+    SCENE --> METAL
+    EDRAM --> MERGE --> FENCE
+    BC1 --> MERGE
+    METAL --> MFX --> CAS --> HUD --> OUT
+    PAD --> HUD
+```
+
+---
+
 ## Measured Performance (Apple A16 iPad)
 
 | Build State | Settings | Draw Calls | GPU Frame Time | Median Frame Time (p50) | FPS |

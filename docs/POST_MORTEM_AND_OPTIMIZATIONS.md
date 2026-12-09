@@ -4,6 +4,31 @@ This document breaks down the GPU, Metal, memory, input, and UI engineering work
 
 ---
 
+## Optimization Impact Flow (Apple A16 TBDR)
+
+```mermaid
+flowchart LR
+    subgraph BEFORE["Pre-Optimization (perf 117.log)"]
+        B1["1.00x Retina + 1280x1280 EDRAM"]
+        B2["121+ Deferred Light Passes"]
+        B3["32-bit RGBA8 BC1 + Full Sync"]
+        B4["GPU: 20.6-26.1 ms (30-40 FPS)"]
+        B1 --> B2 --> B3 --> B4
+    end
+
+    subgraph AFTER["iTheft Auto v1.0.0 (perf 119.log)"]
+        A1["0.75x + MetalFX Spatial + 5-Tap CAS"]
+        A2["1 Merged Deferred Light Pass"]
+        A3["16-bit B5G6R5 + 30 Hz Shadows + 70% Draw"]
+        A4["GPU: 15.2-15.5 ms (55-60 FPS)"]
+        A1 --> A2 --> A3 --> A4
+    end
+
+    BEFORE ==>|"+20 FPS Gain on A16"| AFTER
+```
+
+---
+
 ## 1. Bottleneck Diagnosis on Apple Silicon Mobile GPUs
 
 Early profiling (`perf 117.log`) on Apple A16 revealed three primary bottlenecks:
