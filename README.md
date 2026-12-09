@@ -1,6 +1,6 @@
 # iTheft Auto — Native Metal Port of Grand Theft Auto IV for iOS & iPadOS
 
-[[https://img.shields.io/badge/Support%20on-Ko--fi-FF5E5B?style=for-the-badge&logo=ko-fi&logoColor=white]](https://ko-fi.com/wahadinho)
+<a href="https://ko-fi.com/wahadinho"><img src="https://img.shields.io/badge/Support%20on-Ko--fi-FF5E5B?style=for-the-badge&logo=ko-fi&logoColor=white" alt="Support on Ko-fi" /></a>
 
 A high-performance, native Apple Metal static recompilation port of **Grand Theft Auto IV (Xbox 360)** for **iOS & iPadOS**, forked from [reliberty](https://github.com/reliberty) and heavily optimized for Apple Silicon mobile GPUs (A15 / A16 / A17 Pro / M-series).
 
@@ -165,7 +165,7 @@ The build script packages an unsigned `iTheft_Auto_Lite.ipa` (Bundle ID: `www.vr
 
 If you enjoy **iTheft Auto** and want to support ongoing iOS/iPadOS Metal optimizations and future ports, you can buy me a coffee on Ko-fi:
 
-[[https://img.shields.io/badge/Support%20on-Ko--fi-FF5E5B?style=for-the-badge&logo=ko-fi&logoColor=white]](https://ko-fi.com/wahadinho)
+<a href="https://ko-fi.com/wahadinho"><img src="https://img.shields.io/badge/Support%20on-Ko--fi-FF5E5B?style=for-the-badge&logo=ko-fi&logoColor=white" alt="Support on Ko-fi" /></a>
 
 ---
 
