@@ -46,13 +46,21 @@ static std::filesystem::path XdgDirectory(const char* variable, const char* fall
     return std::filesystem::path(home) / fallback;
 }
 
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
 static std::filesystem::path ConfigDirectory()
 {
+#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+    if (const char* h = getenv("HOME"); h && *h) return std::filesystem::path(h) / "Documents" / "config";
+#endif
     return XdgDirectory("XDG_CONFIG_HOME", ".config") / USER_DIRECTORY;
 }
-
 static std::filesystem::path DataDirectory()
 {
+#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+    if (const char* h = getenv("HOME"); h && *h) return std::filesystem::path(h) / "Documents";
+#endif
     return XdgDirectory("XDG_DATA_HOME", ".local/share") / USER_DIRECTORY;
 }
 #endif
@@ -81,6 +89,11 @@ std::vector<std::filesystem::path> GetGameFilesSearchPaths()
         paths.push_back(g_gameFilesOverride);
     if (const char* value = getenv("RELIBERTY_GAMEFILES"); value != nullptr && value[0] != '\0')
         paths.push_back(value);
+#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+    paths.push_back(DataDirectory() / "game");
+    paths.push_back(DataDirectory() / "gamefiles");
+    paths.push_back(DataDirectory());
+#endif
     paths.push_back(g_executableRoot / "gamefiles");
     paths.push_back(DataDirectory() / "gamefiles");
     return paths;

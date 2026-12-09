@@ -1,9 +1,14 @@
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
 // PC settings (issue #69), see settings_menu.h. Full screen and opaque, so the game's menu behind
 // it does not show through. Every row is a set of buttons (the value in gold) or a -/+ stepper, so
 // the pad works it with the D-pad and A alone. Keyboard: arrows, Enter, Esc, Q/E for the tabs;
 // pad: D-pad or left stick, A, B, LB/RB, Back; mouse: click.
 
 #include "settings_menu.h"
+#include "ios_touch.h"
+#include "cheats_menu.h"
 #include "game_window.h"
 #include "imgui_menu.h"
 #include <gpu/video.h>
@@ -175,6 +180,210 @@ namespace
         g_savePending = true;
     }
 
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+    void DrawGraphicsIOS()
+    {
+        ImGuiMenu::Heading("Device Preset");
+        {
+            static constexpr const char* presets[] = { "Performance (A16)", "Balanced", "High (Pro / M)" };
+            int pIdx = -1;
+            if (Choice("Quick preset", &pIdx, presets, 3, "(sets resolution, shadows & quality)"))
+            {
+                if (pIdx == 0) {
+                    Config::ResolutionScale = 0.75f;
+                    Config::UpscaleMode = 0;
+                    Config::EdgeAntiAliasing = false;
+                    Config::TemporalAA = false;
+                    Config::AnisotropicFiltering = 2;
+                    Config::ShadowFiltering = false;
+                    Config::SunShadow30Hz = true;
+                    Config::DisableCarReflections = false;
+                    Config::Reflections30Hz = true;
+                    Config::DrawDistance = 0.70f;
+                    Config::FPS = 60;
+                } else if (pIdx == 1) {
+                    Config::ResolutionScale = 0.85f;
+                    Config::UpscaleMode = 1;
+                    Config::EdgeAntiAliasing = true;
+                    Config::TemporalAA = false;
+                    Config::AnisotropicFiltering = 4;
+                    Config::ShadowFiltering = true;
+                    Config::SunShadow30Hz = true;
+                    Config::DisableCarReflections = false;
+                    Config::Reflections30Hz = false;
+                    Config::DrawDistance = 0.85f;
+                    Config::FPS = 60;
+                } else {
+                    Config::ResolutionScale = 1.0f;
+                    Config::UpscaleMode = 2;
+                    Config::EdgeAntiAliasing = true;
+                    Config::TemporalAA = false;
+                    Config::AnisotropicFiltering = 8;
+                    Config::ShadowFiltering = true;
+                    Config::SunShadow30Hz = false;
+                    Config::DisableCarReflections = false;
+                    Config::Reflections30Hz = false;
+                    Config::DrawDistance = 1.0f;
+                    Config::FPS = 60;
+                }
+                Changed("preset", presets[pIdx]);
+            }
+        }
+
+        ImGuiMenu::Heading("Display");
+        {
+            static constexpr float scales[] = { 0.75f, 0.85f, 1.0f, 1.5f };
+            static constexpr const char* names[] = { "540p (0.75x)", "612p (0.85x)", "720p (1.0x)", "1080p (1.5x)" };
+            int index = Nearest(scales, float(Config::ResolutionScale));
+            if (Choice("Render resolution", &index, names, 4, "(applies on next launch)"))
+            {
+                Config::ResolutionScale = scales[index];
+                Changed("render resolution", names[index]);
+            }
+        }
+        {
+            static constexpr const char* names[] = { "Fit 16:9", "Fill (No Stretch)", "Stretch" };
+            int index = (Config::AspectRatio == EAspectRatio::Stretch) ? 2 : (Config::FillScreen ? 1 : 0);
+            if (Choice("Screen mode", &index, names, 3))
+            {
+                Config::AspectRatio = (index == 2) ? EAspectRatio::Stretch : EAspectRatio::Fit;
+                Config::FillScreen = (index == 1);
+                g_needsResize = true;
+                Changed("screen mode", names[index]);
+            }
+        }
+        {
+            static constexpr const char* names[] = { "Smooth", "MetalFX", "CAS Sharpen" };
+            int index = std::clamp(int(Config::UpscaleMode), 0, 2);
+            if (Choice("Upscaling", &index, names, 3))
+            {
+                Config::UpscaleMode = index;
+                Changed("upscaling", names[index]);
+            }
+        }
+        {
+            static constexpr int32_t fps[] = { 30, 40, 60 };
+            static constexpr const char* names[] = { "30", "40", "60" };
+            int index = Nearest(fps, Config::FPS);
+            if (Choice("Frame limit", &index, names, 3))
+            {
+                Config::FPS = fps[index];
+                Changed("frame limit", names[index]);
+            }
+        }
+        if (bool v = Config::ShowFPS; Toggle("Show FPS", &v))
+        {
+            Config::ShowFPS = v;
+            Changed("show fps", v ? "on" : "off");
+        }
+
+        ImGuiMenu::Heading("Quality & Performance");
+        {
+            static constexpr const char* names[] = { "Off", "Edges", "TAA", "TAA + edges" };
+            int index = (Config::TemporalAA ? 2 : 0) + (Config::EdgeAntiAliasing ? 1 : 0);
+            if (Choice("Anti-aliasing", &index, names, 4))
+            {
+                Config::EdgeAntiAliasing = (index & 1) != 0;
+                Config::TemporalAA = (index & 2) != 0;
+                Changed("anti-aliasing", names[index]);
+            }
+        }
+        {
+            static constexpr uint32_t aniso[] = { 0, 2, 4, 8, 16 };
+            static constexpr const char* names[] = { "Off", "2x", "4x", "8x", "16x" };
+            int index = Nearest(aniso, Config::AnisotropicFiltering);
+            if (Choice("Anisotropic filtering", &index, names, 5))
+            {
+                Config::AnisotropicFiltering = aniso[index];
+                Changed("anisotropic filtering", names[index]);
+            }
+        }
+        if (bool v = Config::ShadowFiltering; Toggle("Shadow filtering", &v, "(soft sun shadow edges)"))
+        {
+            Config::ShadowFiltering = v;
+            Changed("shadow filtering", v ? "on" : "off");
+        }
+        {
+            static constexpr const char* names[] = { "30 Hz (Fast)", "60 Hz (Quality)" };
+            int index = Config::SunShadow30Hz ? 0 : 1;
+            if (Choice("Sun shadows", &index, names, 2))
+            {
+                Config::SunShadow30Hz = (index == 0);
+                Changed("sun shadows", names[index]);
+            }
+        }
+        {
+            static constexpr const char* names[] = { "Off (Fastest)", "30 Hz (Fast)", "60 Hz (Quality)" };
+            int index = Config::DisableCarReflections ? 0 : (Config::Reflections30Hz ? 1 : 2);
+            if (Choice("Car reflections", &index, names, 3))
+            {
+                Config::DisableCarReflections = (index == 0);
+                Config::Reflections30Hz = (index == 1);
+                Changed("car reflections", names[index]);
+            }
+        }
+        {
+            static constexpr float dists[] = { 0.50f, 0.70f, 0.85f, 1.0f };
+            static constexpr const char* names[] = { "50%", "70% (Fast)", "85%", "100% (Stock)" };
+            int index = Nearest(dists, float(Config::DrawDistance));
+            if (Choice("Draw distance", &index, names, 4, "(reduces distant buildings & CPU/GPU load)"))
+            {
+                Config::DrawDistance = dists[index];
+                Changed("draw distance", names[index]);
+            }
+        }
+
+        ImGuiMenu::Heading("Menus");
+        {
+            static constexpr float scales[] = { 0.8f, 0.9f, 1.0f, 1.1f, 1.25f, 1.5f };
+            static constexpr const char* names[] = { "80%", "90%", "100%", "110%", "125%", "150%" };
+            int index = Nearest(scales, Config::MenuScale);
+            if (Choice("Menu size", &index, names, int(std::size(names))))
+            {
+                Config::MenuScale = scales[index];
+                Changed("menu size", names[index]);
+            }
+        }
+    }
+
+    void DrawTouchIOS()
+    {
+        ImGuiMenu::Heading("Liquid Glass Touch Controls");
+        {
+            static constexpr float scales[] = { 0.80f, 0.90f, 1.0f, 1.15f, 1.30f };
+            static constexpr const char* names[] = { "80%", "90%", "100%", "115%", "130%" };
+            int index = Nearest(scales, float(Config::TouchScale));
+            if (Choice("Control size", &index, names, 5))
+            {
+                Config::TouchScale = scales[index];
+                Changed("touch size", names[index]);
+            }
+        }
+        {
+            static constexpr float ops[] = { 0.35f, 0.55f, 0.75f, 1.0f };
+            static constexpr const char* names[] = { "35%", "55%", "75%", "100%" };
+            int index = Nearest(ops, float(Config::TouchOpacity));
+            if (Choice("Control opacity", &index, names, 4))
+            {
+                Config::TouchOpacity = ops[index];
+                Changed("touch opacity", names[index]);
+            }
+        }
+
+        ImGuiMenu::Heading("Layout");
+        if (ImGui::Button("Customize layout", ImVec2(Em() * 14.0f, Em() * 2.2f)))
+        {
+            SettingsMenu::SetOpen(false);
+            IOSTouch::SetCustomizeMode(true);
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Reset layout", ImVec2(Em() * 11.0f, Em() * 2.2f)))
+        {
+            IOSTouch::ResetCustomLayout();
+        }
+    }
+#endif
+
     void DrawGraphics()
     {
         ImGuiMenu::Heading("Display");
@@ -232,10 +441,10 @@ namespace
         }
         {
             // The game runs at most at the vblank rate (60 Hz), so there is nothing above 60 to offer.
-            static constexpr int32_t fps[] = { 30, 60 };
-            static constexpr const char* names[] = { "30", "60" };
+            static constexpr int32_t fps[] = { 30, 40, 60 };
+            static constexpr const char* names[] = { "30", "40", "60" };
             int index = Nearest(fps, Config::FPS);
-            if (Choice("Frame limit", &index, names, 2))
+            if (Choice("Frame limit", &index, names, 3))
             {
                 Config::FPS = fps[index];
                 Changed("frame limit", names[index]);
@@ -753,6 +962,15 @@ namespace
             Config::CheatsMenu = v;
             Changed("cheats menu", v ? "on" : "off");
         }
+#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+        if (ImGui::Button("Open Cheats Menu", ImVec2(Em() * 14.0f, Em() * 2.1f)))
+        {
+            Config::CheatsMenu = true;
+            g_savePending = true;
+            SettingsMenu::SetOpen(false);
+            CheatsMenu::SetOpen(true);
+        }
+#else
         ImGui::BeginDisabled(!Config::CheatsMenu);
         RowLabel("Open / close key");
         bool capturing;
@@ -768,6 +986,7 @@ namespace
             ImGui::PopStyleColor();
         Note("(also closes it; the pad: Back or B)");
         ImGui::EndDisabled();
+#endif
     }
 }
 
@@ -889,11 +1108,19 @@ void SettingsMenu::Draw()
 
     const ImGuiStyle& style = ImGui::GetStyle();
     ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f), ImGuiCond_Always);
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+    ImGui::SetNextWindowSize(ImGui::GetIO().DisplaySize, ImGuiCond_Always);
+#else
     ImGui::SetNextWindowSize(ImVec2(float(Video::s_viewportWidth), float(Video::s_viewportHeight)), ImGuiCond_Always);
+#endif
     const ImGuiWindowFlags flags = ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings;
     bool open = true;
     ImGui::PushStyleColor(ImGuiCol_Text, ImGuiMenu::Gold()); // the title
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+    const bool visible = ImGui::Begin("Recomp Settings", &open, flags);
+#else
     const bool visible = ImGui::Begin("PC settings", &open, flags);
+#endif
     ImGui::PopStyleColor();
     if (visible)
     {
@@ -905,10 +1132,20 @@ void SettingsMenu::Draw()
         const int select = g_selectTab.exchange(-1);
         if (ImGui::BeginTabBar("tabs"))
         {
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+            if (ImGui::TabItemButton("Close", ImGuiTabItemFlags_Leading))
+                close = true;
+#endif
             for (int tab = 0; tab < kTabCount; tab++)
             {
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+                if (tab == kMouse) continue;
+                const char* tabTitle = (tab == kKeymap) ? "Touch" : kTabNames[tab];
+#else
+                const char* tabTitle = kTabNames[tab];
+#endif
                 const ImGuiTabItemFlags tabFlags = select == tab ? ImGuiTabItemFlags_SetSelected : 0;
-                if (!ImGui::BeginTabItem(kTabNames[tab], nullptr, tabFlags))
+                if (!ImGui::BeginTabItem(tabTitle, nullptr, tabFlags))
                     continue;
                 if (g_tab != tab)
                 {
@@ -921,8 +1158,16 @@ void SettingsMenu::Draw()
                 {
                     switch (tab)
                     {
-                    case kGraphics: DrawGraphics(); break;
-                    case kKeymap:   DrawKeymap(); break;
+    #if defined(__APPLE__) && TARGET_OS_IPHONE
+                case kGraphics: DrawGraphicsIOS(); break;
+#else
+                case kGraphics: DrawGraphics(); break;
+#endif
+    #if defined(__APPLE__) && TARGET_OS_IPHONE
+                case kKeymap:   DrawTouchIOS(); break;
+#else
+                case kKeymap:   DrawKeymap(); break;
+#endif
                     case kMouse:    DrawMouse(); break;
                     case kExtras:   DrawExtras(); break;
                     }

@@ -1,6 +1,10 @@
 #include <app.h>
 #include <kernel/io/rpf_overlay.h>
 #include <kernel/thread_profile.h>
+#include <atomic>
+std::atomic<uint64_t> g_profReads{0};
+std::atomic<uint64_t> g_profReadBytes{0};
+
 #include <cstdint>
 #include <cstdio>
 #include <mutex>
@@ -41,9 +45,12 @@ extern uint32_t g_executableImageBase, g_executableImageSize;
 #include <chrono>
 #include <climits>
 #include <cstdlib>
-#ifndef _WIN32
+#if defined(__linux__)
 #include <linux/futex.h>
 #include <sys/syscall.h>
+#include <unistd.h>
+#elif defined(__APPLE__)
+#include <os/os_sync_wait_on_address.h>
 #include <unistd.h>
 #endif
 #include <fstream>
@@ -51,7 +58,7 @@ extern uint32_t g_executableImageBase, g_executableImageSize;
 #include <algorithm>
 #include <vector>
 #include <deque>
-#ifndef _WIN32
+#if !defined(_WIN32) && !defined(__APPLE__)
 #include <openssl/evp.h>
 #else
 #include <kernel/aes_ecb.h>
@@ -123,6 +130,11 @@ static void PumpSdlEventsOnMainThread(bool everyCall)
 
 void PumpSdlEventsIfNeeded()
 {
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+    if (!pthread_main_np())
+        return;
+#endif
+
     PumpSdlEventsOnMainThread(false);
 }
 
@@ -130,6 +142,10 @@ void PumpSdlEventsIfNeeded()
 // (at most every 16 ms, a 60 fps frame sometimes got none and the next two frames' worth).
 void PumpSdlEventsForInput()
 {
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+    if (!pthread_main_np())
+        return;
+#endif
     PumpSdlEventsOnMainThread(true);
 }
 
@@ -175,6 +191,7 @@ namespace
     struct NtFileHandle final : KernelObject
     {
         uint32_t magic = kNtFileHandleMagic;
+        std::mutex ioMutex;
         std::fstream stream;
         std::filesystem::path path;
         bool writable = false; // counted in g_openWriteHandles while open
@@ -863,7 +880,7 @@ namespace
             return;
         }
 
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
         AesEcb256(g_aesKey.data(), alignedStart, alignedLen, false);
         LOGF_IMPL(Utility, "DecryptRpfBufferInPlace", "Decrypted {} bytes (skipped {} leading bytes)", alignedLen, skipBytes);
 #else
@@ -1234,20 +1251,16 @@ namespace
     static_assert(sizeof(XFILE_FS_DEVICE_INFORMATION) == 8);
 }
 
-static std::atomic<uint32_t> g_kernelSignalGeneration{ 0 };
-static std::atomic<uint32_t> g_kernelSignalWaiters{ 0 };
+#include <condition_variable>
+static std::mutex g_kernelSignalMutex;
+static std::condition_variable g_kernelSignalCv;
+static std::atomic<uint64_t> g_kernelSignalGeneration{ 0 };
 
 void KernelSignalNotify()
 {
-    if (g_kernelSignalWaiters.load() != 0)
-    {
-        g_kernelSignalGeneration.fetch_add(1, std::memory_order_seq_cst);
-#ifdef _WIN32
-        WakeByAddressAll(reinterpret_cast<void*>(&g_kernelSignalGeneration));
-#else
-        syscall(SYS_futex, reinterpret_cast<uint32_t*>(&g_kernelSignalGeneration), FUTEX_WAKE_PRIVATE, INT_MAX, nullptr, nullptr, 0);
-#endif
-    }
+    g_kernelSignalGeneration.fetch_add(1, std::memory_order_seq_cst);
+    std::lock_guard lock(g_kernelSignalMutex);
+    g_kernelSignalCv.notify_all();
 }
 
 template<typename Poll>
@@ -1259,38 +1272,29 @@ bool KernelSignalWait(Poll&& poll, uint32_t timeoutMs)
         return false;
 
     const auto start = std::chrono::steady_clock::now();
-    g_kernelSignalWaiters.fetch_add(1);
-    bool satisfied = false;
     while (true)
     {
-        // Register, then poll: a signal after this load bumps the generation, so the sleep below
-        // returns at once (sequentially consistent ordering on both sides).
-        const uint32_t generation = g_kernelSignalGeneration.load();
+        const uint64_t gen = g_kernelSignalGeneration.load(std::memory_order_seq_cst);
         if (poll())
+            return true;
+
+        std::unique_lock lock(g_kernelSignalMutex);
+        if (g_kernelSignalGeneration.load(std::memory_order_seq_cst) != gen)
+            continue;
+
+        if (timeoutMs == INFINITE)
         {
-            satisfied = true;
-            break;
+            g_kernelSignalCv.wait_for(lock, std::chrono::milliseconds(2));
         }
-        int64_t sleepNs = 2000000;
-        if (timeoutMs != INFINITE)
+        else
         {
-            const int64_t remaining = int64_t(timeoutMs) * 1000000 -
-                std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count();
-            if (remaining <= 0)
-                break;
-            sleepNs = std::min(sleepNs, remaining);
+            const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+            if (elapsed >= int64_t(timeoutMs))
+                return false;
+            const auto rem = std::min<int64_t>(2, int64_t(timeoutMs) - elapsed);
+            g_kernelSignalCv.wait_for(lock, std::chrono::milliseconds(std::max<int64_t>(1, rem)));
         }
-#ifdef _WIN32
-        const DWORD waitMs = DWORD(std::max<int64_t>(1, (sleepNs + 999999) / 1000000));
-        uint32_t observed = generation;
-        WaitOnAddress(reinterpret_cast<void*>(&g_kernelSignalGeneration), &observed, sizeof(observed), waitMs);
-#else
-        timespec ts{ time_t(sleepNs / 1000000000), long(sleepNs % 1000000000) };
-        syscall(SYS_futex, reinterpret_cast<uint32_t*>(&g_kernelSignalGeneration), FUTEX_WAIT_PRIVATE, generation, &ts, nullptr, 0);
-#endif
     }
-    g_kernelSignalWaiters.fetch_sub(1);
-    return satisfied;
 }
 
 struct Event final : KernelObject, HostObject<XKEVENT>
@@ -1335,10 +1339,10 @@ struct Event final : KernelObject, HostObject<XKEVENT>
                 while (true)
                 {
                     bool expected = true;
-                    if (signaled.compare_exchange_weak(expected, false))
+                    if (signaled.compare_exchange_strong(expected, false))
                         break;
 
-                    signaled.wait(expected);
+                    signaled.wait(false);
                 }
             }
         }
@@ -1356,10 +1360,7 @@ struct Event final : KernelObject, HostObject<XKEVENT>
     {
         signaled = true;
 
-        if (manualReset)
-            signaled.notify_all();
-        else
-            signaled.notify_one();
+        signaled.notify_all();
 
         KernelSignalNotify();
         return TRUE;
@@ -2579,6 +2580,10 @@ uint32_t RtlUnicodeToMultiByteN(char* MultiByteString, uint32_t MaxBytesInMultiB
     return STATUS_SUCCESS;
 }
 
+
+
+
+
 uint32_t KeDelayExecutionThread(uint32_t WaitMode, bool Alertable, be<int64_t>* Timeout)
 {
     ThreadProfile::Scope profile(ThreadProfile::Kind::Sleep, g_ppcContext != nullptr ? uint32_t(g_ppcContext->lr) : 0u, g_ppcContext != nullptr ? g_ppcContext->r1.u32 : 0u);
@@ -2595,9 +2600,14 @@ uint32_t KeDelayExecutionThread(uint32_t WaitMode, bool Alertable, be<int64_t>* 
     // Timeouts are in 100 ns units (negative = relative). Keep sub-millisecond delays: rounding
     // them to 0 ms turned the game's short sleep loops into busy yield loops. Sleep(0) yields on
     // the Xbox; on a host with idle cores a yield returns at once, so sleep briefly instead.
+    
     static const int64_t s_sleep0Us = [] {
         const char* value = Debug::Get("SLEEP0_US");
+        #ifdef __APPLE__
         return value != nullptr ? std::max<int64_t>(0, atoll(value)) : int64_t(50);
+#else
+        return value != nullptr ? std::max<int64_t>(0, atoll(value)) : int64_t(50);
+#endif
     }();
     const int64_t ticks = Timeout != nullptr ? int64_t(*Timeout) : INT64_MIN;
     if (ticks == 0)
@@ -2613,7 +2623,7 @@ uint32_t KeDelayExecutionThread(uint32_t WaitMode, bool Alertable, be<int64_t>* 
     }
     else
     {
-        const uint32_t timeout = GuestTimeoutToMilliseconds(Timeout);
+    const uint32_t timeout = GuestTimeoutToMilliseconds(Timeout);
         if (timeout == INFINITE)
             std::this_thread::sleep_for(std::chrono::hours(24));
         else
@@ -3318,6 +3328,7 @@ uint32_t NtReadFile(
     NtFileHandle* hFile = it->second;
     if (!IoStatusBlock || !Buffer)
         return STATUS_INVALID_PARAMETER;
+    std::lock_guard<std::mutex> perFileLock(hFile->ioMutex);
 
     // Parse RPF header on first access so we can detect encrypted TOC ranges.
     if (!hFile->rpfHeaderParsed)
@@ -3334,8 +3345,9 @@ uint32_t NtReadFile(
         }
         
         // Parse header if this is an RPF file
-        if (hFile->isRpf)
+        if (hFile->isRpf) {
             ParseRpfHeader(hFile);
+        }
     }
 
     const uint64_t fileOffset = ByteOffset ? static_cast<uint64_t>(ByteOffset->get()) : 0ull;
@@ -3358,6 +3370,8 @@ uint32_t NtReadFile(
     const auto readStart = streamLog || threadProfile ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     hFile->stream.read(reinterpret_cast<char*>(Buffer), Length);
     uint32_t bytesRead = static_cast<uint32_t>(hFile->stream.gcount());
+    g_profReads.fetch_add(1, std::memory_order_relaxed);
+    g_profReadBytes.fetch_add(bytesRead, std::memory_order_relaxed);
     if (streamLog)
         StreamLog(hFile->path, bytesRead, std::chrono::steady_clock::now() - readStart);
     if (threadProfile)
@@ -3614,39 +3628,38 @@ uint32_t KeSetAffinityThread(uint32_t Thread, uint32_t Affinity, be<uint32_t>* l
 
 void RtlLeaveCriticalSection(XRTL_CRITICAL_SECTION* cs)
 {
-    // printf("RtlLeaveCriticalSection");
     cs->RecursionCount = cs->RecursionCount.get() - 1;
 
     if (cs->RecursionCount.get() != 0)
         return;
 
     std::atomic_ref owningThread(cs->OwningThread);
-    owningThread.store(0);
-    owningThread.notify_one();
+    owningThread.store(0, std::memory_order_release);
+    owningThread.notify_all();
 }
 
 void RtlEnterCriticalSection(XRTL_CRITICAL_SECTION* cs)
 {
     uint32_t thisThread = g_ppcContext->r13.u32;
-    // printf("RtlEnterCriticalSection %x %x %x %x\n", thisThread, cs->OwningThread, cs->LockCount, cs->RecursionCount);
     assert(thisThread != NULL);
 
     std::atomic_ref owningThread(cs->OwningThread);
 
-    while (true) 
+    while (true)
     {
         uint32_t previousOwner = 0;
 
-        if (owningThread.compare_exchange_weak(previousOwner, thisThread) || previousOwner == thisThread)
+        if (owningThread.compare_exchange_strong(previousOwner, thisThread, std::memory_order_acquire, std::memory_order_relaxed) || previousOwner == thisThread)
         {
             cs->RecursionCount = cs->RecursionCount.get() + 1;
             return;
         }
 
-        // printf("wait start %x\n", cs);
+        if (previousOwner == 0)
+            continue;
+
         ThreadProfile::Scope profile(ThreadProfile::Kind::CriticalSection, uint32_t(g_ppcContext->lr), g_ppcContext->r1.u32);
-        owningThread.wait(previousOwner);
-        // printf("wait end\n");
+        owningThread.wait(previousOwner, std::memory_order_relaxed);
     }
 }
 
@@ -6022,7 +6035,7 @@ extern "C" void PPCUnresolvedIndirectCall(PPCContext& ctx, uint8_t* base, uint32
     // to floats and slot +12 was 0xFFC00000. Remember each site and continue.
     if (target < PPC_CODE_BASE || target >= PPC_CODE_BASE + PPC_CODE_SIZE)
     {
-        const uint32_t lr = uint32_t(ctx.lr);
+        const uint32_t lr = uint32_t(GetPPCContext()->lr);
         static std::mutex s_mu;
         static uint32_t s_seen[64];
         static int s_count = 0;
@@ -6070,7 +6083,7 @@ extern "C" void PPCUnresolvedIndirectCall(PPCContext& ctx, uint8_t* base, uint32
     }
 
     LOGF_IMPL(Utility, "PPCUnresolvedIndirectCall", "target=0x{:08X} lr=0x{:08X} r3=0x{:08X} r4=0x{:08X} vtable=0x{:08X}{}",
-        target, uint32_t(ctx.lr), r3, ctx.r4.u32, vtable, entries);
+        target, uint32_t(GetPPCContext()->lr), r3, ctx.r4.u32, vtable, entries);
 
     {
         std::string stack;
@@ -6098,7 +6111,7 @@ PPC_FUNC(sub_8218BE28)
     const uint32_t size = ctx.r3.u32;
     const uint32_t tls = ByteSwap(*reinterpret_cast<uint32_t*>(base + ctx.r13.u32));
     const uint32_t allocator = ByteSwap(*reinterpret_cast<uint32_t*>(base + tls + 1676));
-    const uint32_t callerLr = uint32_t(ctx.lr);
+    const uint32_t callerLr = uint32_t(GetPPCContext()->lr);
     __imp__sub_8218BE28(ctx, base);
     const uint32_t result = ctx.r3.u32;
 
@@ -6147,7 +6160,7 @@ PPC_FUNC(sub_827DA068)
                     sp = next;
                 }
                 LOGF_IMPL(Utility, "GuestFree", "skip bad header ptr=0x{:08X} self=0x{:08X} size=0x{:08X} lr=0x{:08X} stack{}",
-                    ptr, self, size, uint32_t(ctx.lr), stack);
+                    ptr, self, size, uint32_t(GetPPCContext()->lr), stack);
             }
             return;
         }
@@ -6177,7 +6190,7 @@ PPC_FUNC(sub_828E29E8)
             if (s_logs.fetch_add(1) < 20)
             {
                 LOGF_IMPL(Utility, "GuestList", "clamp runaway count obj=0x{:08X} at56=0x{:08X} at64=0x{:08X} lr=0x{:08X}",
-                    obj, count56, count64, uint32_t(ctx.lr));
+                    obj, count56, count64, uint32_t(GetPPCContext()->lr));
             }
         }
     }

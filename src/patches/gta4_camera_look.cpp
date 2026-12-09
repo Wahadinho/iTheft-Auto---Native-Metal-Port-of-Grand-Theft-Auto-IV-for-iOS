@@ -32,6 +32,7 @@
 #include <cpu/ppc_context.h>
 #include <kernel/memory.h>
 #include <hid/hid.h>
+#include <ui/ios_touch.h>
 #include <user/config.h>
 #include <os/logger.h>
 #include <debugging/debug_options.h>
@@ -137,6 +138,7 @@ void GTA4_FollowPedLook(PPCRegister& r31, PPCRegister& f19, PPCRegister& f24, PP
     g_lastCameraUpdateNs = NowNs();
 
     float yaw, pitch;
+    IOSTouch::NotifyOnFootCamera();
     const bool took = hid::TakeLookDelta(yaw, pitch);
     if (LogEnabled())
     {
@@ -206,6 +208,7 @@ namespace
     bool TakeAimDelta(float& yaw, float& pitch)
     {
         float gyroYaw, gyroPitch;
+        IOSTouch::NotifyOnFootCamera();
         const bool mouse = hid::TakeLookDelta(yaw, pitch);
         const bool gyro = hid::TakeGyroDelta(gyroYaw, gyroPitch);
         yaw += gyroYaw;

@@ -1,6 +1,6 @@
 cmake_minimum_required (VERSION 3.20)
 
-if(NOT DEFINED ENV{VCPKG_ROOT})
+if(NOT DEFINED ENV{VCPKG_ROOT} AND NOT APPLE)
     message(FATAL_ERROR "VCPKG_ROOT is not defined!")
 endif()
 

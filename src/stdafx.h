@@ -12,7 +12,7 @@
 #undef far
 #undef near
 #undef small
-#elif defined(__linux__)
+#elif defined(__linux__) || defined(__APPLE__)
 #include <unistd.h>
 #include <pwd.h>
 #endif

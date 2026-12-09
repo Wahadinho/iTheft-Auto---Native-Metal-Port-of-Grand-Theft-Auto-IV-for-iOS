@@ -84,6 +84,12 @@ CONFIG_DEFINE("Graphics", bool, TemporalAA, false, false);
 // and blend them (bilinear PCF) instead of one texel per tap, so shadow edges are gradients
 // instead of texel-sized steps at high resolutions.
 CONFIG_DEFINE("Graphics", bool, ShadowFiltering, true, false);
+CONFIG_DEFINE("Graphics", bool, SunShadow30Hz, true, false);
+CONFIG_DEFINE("Graphics", bool, Reflections30Hz, true, false);
+CONFIG_DEFINE("Graphics", int32_t, UpscaleMode, 0, false);
+CONFIG_DEFINE("Graphics", bool, FillScreen, false, false);
+CONFIG_DEFINE("Graphics", float, DrawDistance, 1.0f, false);
+CONFIG_DEFINE("Graphics", bool, DisableCarReflections, false, false);
 // AdrenoGmemRendering: let Turnip (Adreno GPUs) render in tiles (GMEM). Off by default: direct
 // (sysmem) rendering is faster for GTA IV's many small draws.
 CONFIG_DEFINE("Graphics", bool, AdrenoGmemRendering, false, true);
@@ -96,6 +102,8 @@ CONFIG_DEFINE("Cheats", std::string, CheatsMenuKey, "F5", false);
 // The ImGui menus (PC settings, cheats; ui/imgui_menu.h): MenuScale multiplies their size (0.5-2;
 // the text is 2.2% of the screen height at 1): raise it on small handheld screens, e.g. 1.25.
 CONFIG_DEFINE("Interface", float, MenuScale, 1.0f, false);
+CONFIG_DEFINE("Interface", float, TouchScale, 1.0f, false);
+CONFIG_DEFINE("Interface", float, TouchOpacity, 0.55f, false);
 
 CONFIG_DEFINE_HIDDEN("Codes", bool, DisableDWMRoundedCorners, false, true);
 

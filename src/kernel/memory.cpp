@@ -4,6 +4,18 @@
 #if defined(__linux__)
 #include <sys/mman.h>
 #include <unistd.h>
+#elif defined(__APPLE__)
+#include <sys/mman.h>
+#include <unistd.h>
+#include <mach/mach.h>
+#include <TargetConditionals.h>
+#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+#include <mach/vm_map.h>
+#define mach_vm_address_t vm_address_t
+#define mach_vm_remap vm_remap
+#else
+#include <mach/mach_vm.h>
+#endif
 #endif
 
 #ifdef _WIN32
@@ -230,6 +242,14 @@ Memory::Memory()
         }
         if (fd >= 0)
             close(fd);
+    }
+#elif defined(__APPLE__)
+    {
+        mach_vm_address_t targetAddr = reinterpret_cast<mach_vm_address_t>(base + 0xC0000000);
+        const mach_vm_address_t sourceAddr = reinterpret_cast<mach_vm_address_t>(base + 0xA0000000);
+        vm_prot_t curProt = VM_PROT_NONE, maxProt = VM_PROT_NONE;
+        mach_vm_remap(mach_task_self(), &targetAddr, kPhysicalSize, 0, VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE, mach_task_self(), sourceAddr, FALSE, &curProt, &maxProt, VM_INHERIT_NONE);
+        s_hasEView = false;
     }
 #endif
 #endif

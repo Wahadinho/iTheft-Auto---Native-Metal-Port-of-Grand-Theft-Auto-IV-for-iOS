@@ -1,4 +1,8 @@
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
 #include "imgui_menu.h"
+#include "ios_touch.h"
 #include "cheats_menu.h"
 #include "game_window.h"
 #include "settings_menu.h"
@@ -105,7 +109,11 @@ void ImGuiMenu::BeginFrame()
     stick(ImGuiKey_GamepadLStickDown, -y);
 
     // The mouse is free while open; in fullscreen the system cursor stays hidden unless shown.
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+    io.MouseDrawCursor = false;
+#else
     io.MouseDrawCursor = GameWindow::IsFullscreen() && !GameWindow::s_isFullscreenCursorVisible && !hid::IsInputDeviceController();
+#endif
 }
 
 bool ImGuiMenu::PadPressed(uint16_t button)

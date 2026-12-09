@@ -1,0 +1,1557 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 2443de3..3b6a022 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -11,10 +11,15 @@ string(COMPARE EQUAL ${CMAKE_SYSTEM_NAME} "Linux" IS_LINUX)
+ 
+ # Project options
+ include(CMakeDependentOption)
+-cmake_dependent_option(SDL_VULKAN_ENABLED "Enable SDL Vulkan integration" OFF IS_LINUX OFF)
++if(APPLE)
++    option(SDL_VULKAN_ENABLED "Enable SDL Vulkan integration" OFF)
++else()
++    option(SDL_VULKAN_ENABLED "Enable SDL Vulkan integration" ON)
++endif()
+ cmake_dependent_option(D3D12_AGILITY_SDK_ENABLED "Enable D3D12 Agility SDK" OFF WIN32 OFF)
+ cmake_dependent_option(APPLE_RETINA_ENABLED "Enable Apple Retina display support" ON APPLE ON)
+ option(PLUME_BUILD_EXAMPLES "Build example applications" OFF)
++option(PLUME_ENABLE_D3D12 "Build the D3D12 backend" ON)
+ 
+ # Windows-specific definitions
+ if(WIN32)
+@@ -23,13 +28,13 @@ endif()
+ 
+ # Enable SDL Vulkan support
+ if(SDL_VULKAN_ENABLED)
+-    if (NOT TARGET SDL2::SDL2)
+-        find_package(SDL2 REQUIRED)
++    if (NOT TARGET SDL3::SDL3)
++        find_package(SDL3 REQUIRED)
+     else()
+-        set(SDL2_INCLUDE_DIRS "$<TARGET_PROPERTY:SDL2::SDL2,INTERFACE_INCLUDE_DIRECTORIES>")
++        set(SDL3_INCLUDE_DIRS "$<TARGET_PROPERTY:SDL3::SDL3,INTERFACE_INCLUDE_DIRECTORIES>")
+     endif()
+ 
+-    message(STATUS "Plume - Building with SDL2_INCLUDE_DIRS: ${SDL2_INCLUDE_DIRS}")
++    message(STATUS "Plume - Building with SDL3_INCLUDE_DIRS: ${SDL3_INCLUDE_DIRS}")
+ endif()
+ 
+ # Enable D3D12 Agility SDK support
+@@ -39,26 +44,31 @@ if(D3D12_AGILITY_SDK_ENABLED)
+ endif()
+ 
+ # Print status messages
+-message(STATUS "Plume - Building with backends: Vulkan=1 Metal=${APPLE} D3D12=${WIN32}")
++message(STATUS "Plume - Building with backends: Vulkan=1 Metal=${APPLE} D3D12=${PLUME_ENABLE_D3D12}")
+ message(STATUS "Plume - SDL Vulkan integration: ${SDL_VULKAN_ENABLED}")
+ message(STATUS "Plume - D3D12 Agility SDK: ${D3D12_AGILITY_SDK_ENABLED}")
+ message(STATUS "Plume - Building examples: ${PLUME_BUILD_EXAMPLES}")
+ 
+ # Basic source files that are always included
+-set(PLUME_SOURCES
+-    plume_vulkan.cpp
+-    plume_vulkan.h
+-)
++set(PLUME_SOURCES)
++if(NOT IOS)
++    list(APPEND PLUME_SOURCES
++        plume_vulkan.cpp
++        plume_vulkan.h
++    )
++endif()
+ 
+ # Platform-specific files
+ if(APPLE)
+     list(APPEND PLUME_SOURCES
+-        plume_metal.cpp
+-        plume_metal.h
+         plume_apple.mm
+         plume_apple.h
+     )
+-elseif(WIN32)
++    list(APPEND PLUME_SOURCES
++        plume_metal.cpp
++        plume_metal.h
++    )
++elseif(WIN32 AND PLUME_ENABLE_D3D12)
+     list(APPEND PLUME_SOURCES
+         plume_d3d12.cpp
+         plume_d3d12.h
+@@ -77,7 +87,7 @@ target_include_directories(plume PUBLIC
+     ${CMAKE_CURRENT_SOURCE_DIR}/contrib/VulkanMemoryAllocator/include
+ )
+ 
+-if(WIN32)
++if(WIN32 AND PLUME_ENABLE_D3D12)
+     target_include_directories(plume PUBLIC
+         ${CMAKE_CURRENT_SOURCE_DIR}/contrib/D3D12MemoryAllocator/include
+     )
+@@ -85,7 +95,7 @@ endif()
+ 
+ if(SDL_VULKAN_ENABLED)
+     target_compile_definitions(plume PUBLIC SDL_VULKAN_ENABLED)
+-    target_include_directories(plume PUBLIC ${SDL2_INCLUDE_DIRS})
++    target_include_directories(plume PUBLIC ${SDL3_INCLUDE_DIRS})
+ endif()
+ 
+ if(D3D12_AGILITY_SDK_ENABLED)
+diff --git a/plume_apple.h b/plume_apple.h
+index 731d3c4..310839a 100644
+--- a/plume_apple.h
++++ b/plume_apple.h
+@@ -1,10 +1,3 @@
+-//
+-// plume
+-//
+-// Copyright (c) 2024 renderbag and contributors. All rights reserved.
+-// Licensed under the MIT license. See LICENSE file for details.
+-//
+-
+ #pragma once
+ 
+ #include <atomic>
+@@ -31,13 +24,8 @@ namespace plume {
+         CocoaWindow(void* window);
+         ~CocoaWindow();
+ 
+-        // Get cached window attributes, may trigger async update
+         void getWindowAttributes(CocoaWindowAttributes* attributes) const;
+-
+-        // Get cached refresh rate, may trigger async update
+         int getRefreshRate() const;
+-
+-        // Toggle fullscreen
+         void toggleFullscreen();
+     };
+ }
+diff --git a/plume_apple.mm b/plume_apple.mm
+index 9a5035a..1c52df3 100644
+--- a/plume_apple.mm
++++ b/plume_apple.mm
+@@ -1,178 +1,176 @@
+-//
+-// plume
+-//
+-// Copyright (c) 2024 renderbag and contributors. All rights reserved.
+-// Licensed under the MIT license. See LICENSE file for details.
+-//
+-
++#import <MetalFX/MetalFX.h>
+ #include "plume_apple.h"
++#include <TargetConditionals.h>
+ 
+-#import <AppKit/AppKit.h>
++#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
++#import <UIKit/UIKit.h>
+ #import <Foundation/Foundation.h>
+-#import <IOKit/IOKitLib.h>
+-
+-static uint32_t plumeGetEntryProperty(io_registry_entry_t entry, CFStringRef propertyName) {
+-    uint32_t value = 0;
+-    CFTypeRef cfProp = IORegistryEntrySearchCFProperty(entry, kIOServicePlane, propertyName, kCFAllocatorDefault, kIORegistryIterateRecursively | kIORegistryIterateParents);
+-
+-    if (cfProp) {
+-        if (CFGetTypeID(cfProp) == CFDataGetTypeID()) {
+-            const uint32_t* pValue = reinterpret_cast<const uint32_t*>(CFDataGetBytePtr((CFDataRef)cfProp));
+-            if (pValue) {
+-                value = *pValue;
+-            }
+-        }
+-        CFRelease(cfProp);
+-    }
+-
+-    return value;
+-}
+ 
+ namespace plume {
+-    RenderDeviceVendor getRenderDeviceVendor(uint64_t registryID) {
+-        io_service_t entry = IOServiceGetMatchingService(MACH_PORT_NULL, IORegistryEntryIDMatching(registryID));
+-
+-        if (entry) {
+-            io_registry_entry_t parent;
+-            if (IORegistryEntryGetParentEntry(entry, kIOServicePlane, &parent) == kIOReturnSuccess) {
+-                uint32_t vendorId = plumeGetEntryProperty(parent, CFSTR("vendor-id"));
+-                IOObjectRelease(parent); // Release the parent
+-                IOObjectRelease(entry); // Release the entry
+-                return RenderDeviceVendor(vendorId);
+-            }
+-            IOObjectRelease(entry); // Release the entry if we couldn't get parent
+-        }
+-        
+-        return RenderDeviceVendor::UNKNOWN;
++    RenderDeviceVendor getRenderDeviceVendor(uint64_t) {
++        return RenderDeviceVendor::APPLE;
+     }
+ 
+-    CGFloat getScaleFactor(NSWindow *nsWindow) {
+-#ifdef APPLE_RETINA_ENABLED
+-        return [nsWindow backingScaleFactor];
+-#else
+-        return 1.0f;
+-#endif
+-    }
+-
+-    // MARK: - CocoaWindow
+-
+     CocoaWindow::CocoaWindow(void* window)
+-        : windowHandle(window), cachedRefreshRate(0) {
+-        cachedAttributes = {0, 0, 0, 0};
+-
+-        if ([NSThread isMainThread]) {
+-            NSWindow *nsWindow = (__bridge NSWindow *)windowHandle;
+-            NSRect contentFrame = [[nsWindow contentView] frame];
+-            CGFloat scaleFactor = getScaleFactor(nsWindow);
+-
+-            cachedAttributes.x = (int)round(contentFrame.origin.x);
+-            cachedAttributes.y = (int)round(contentFrame.origin.y);
+-            cachedAttributes.width = (int)round(contentFrame.size.width * scaleFactor);
+-            cachedAttributes.height = (int)round(contentFrame.size.height * scaleFactor);
+-
+-            NSScreen *screen = [nsWindow screen];
+-            if (@available(macOS 12.0, *)) {
+-                cachedRefreshRate.store((int)[screen maximumFramesPerSecond]);
+-            }
+-        } else {
+-            updateWindowAttributesInternal(true);
+-            updateRefreshRateInternal(true);
+-        }
++        : windowHandle(window), cachedRefreshRate(60) {
++        cachedAttributes = {0, 0, 1280, 720};
++        getWindowAttributes(&cachedAttributes);
++        getRefreshRate();
+     }
+ 
+     CocoaWindow::~CocoaWindow() {}
+ 
+-    void CocoaWindow::updateWindowAttributesInternal(bool forceSync) {
+-        auto updateBlock = ^{
+-            NSWindow *nsWindow = (__bridge NSWindow *)windowHandle;
+-            NSRect contentFrame = [[nsWindow contentView] frame];
+-            CGFloat scaleFactor = getScaleFactor(nsWindow);
++    void CocoaWindow::updateWindowAttributesInternal(bool) {}
++    void CocoaWindow::updateRefreshRateInternal(bool) {}
+ 
++    void CocoaWindow::getWindowAttributes(CocoaWindowAttributes* attributes) const {
++        auto readAttrs = ^{
++            UIWindow *uiWindow = (__bridge UIWindow *)windowHandle;
++            UIScreen *scr = (uiWindow && [uiWindow screen]) ? [uiWindow screen] : [UIScreen mainScreen];
++            CGRect nb = scr ? [scr nativeBounds] : CGRectMake(0, 0, 1280, 720);
++            int nw = (int)round(nb.size.width);
++            int nh = (int)round(nb.size.height);
++            int w = nw > nh ? nw : nh;
++            int h = nw > nh ? nh : nw;
++            if (w >= 2000) {
++                w /= 2;
++                h /= 2;
++            }
+             std::lock_guard<std::mutex> lock(attributesMutex);
+-            cachedAttributes.x = (int)round(contentFrame.origin.x);
+-            cachedAttributes.y = (int)round(contentFrame.origin.y);
+-            cachedAttributes.width = (int)round(contentFrame.size.width * scaleFactor);
+-            cachedAttributes.height = (int)round(contentFrame.size.height * scaleFactor);
++            const_cast<CocoaWindow*>(this)->cachedAttributes.x = 0;
++            const_cast<CocoaWindow*>(this)->cachedAttributes.y = 0;
++            const_cast<CocoaWindow*>(this)->cachedAttributes.width = w;
++            const_cast<CocoaWindow*>(this)->cachedAttributes.height = h;
++            if (attributes) *attributes = cachedAttributes;
+         };
+-
+-        if (forceSync) {
+-            dispatch_sync(dispatch_get_main_queue(), updateBlock);
+-        } else {
+-            dispatch_async(dispatch_get_main_queue(), updateBlock);
++        if ([NSThread isMainThread]) readAttrs();
++        else {
++            std::lock_guard<std::mutex> lock(attributesMutex);
++            if (attributes) *attributes = cachedAttributes;
+         }
+     }
+ 
+-    void CocoaWindow::updateRefreshRateInternal(bool forceSync) {
+-        auto updateBlock = ^{
+-            NSWindow *nsWindow = (__bridge NSWindow *)windowHandle;
+-            NSScreen *screen = [nsWindow screen];
+-            if (@available(macOS 12.0, *)) {
+-                cachedRefreshRate.store((int)[screen maximumFramesPerSecond]);
++    int CocoaWindow::getRefreshRate() const {
++        if ([NSThread isMainThread]) {
++            UIWindow *uiWindow = (__bridge UIWindow *)windowHandle;
++            UIScreen *screen = uiWindow ? [uiWindow screen] : [UIScreen mainScreen];
++            if (screen) {
++                int rate = (int)[screen maximumFramesPerSecond];
++                if (rate > 0) const_cast<CocoaWindow*>(this)->cachedRefreshRate.store(rate);
+             }
+-        };
+-
+-        if (forceSync) {
+-            dispatch_sync(dispatch_get_main_queue(), updateBlock);
+-        } else {
+-            dispatch_async(dispatch_get_main_queue(), updateBlock);
+         }
++        return cachedRefreshRate.load();
+     }
+ 
+-    void CocoaWindow::getWindowAttributes(CocoaWindowAttributes* attributes) const {
+-        if ([NSThread isMainThread]) {
+-            NSWindow *nsWindow = (__bridge NSWindow *)windowHandle;
+-            NSRect contentFrame = [[nsWindow contentView] frame];
+-            CGFloat scaleFactor = getScaleFactor(nsWindow);
++    void CocoaWindow::toggleFullscreen() {}
++}
++#endif
+ 
+-            {
+-                std::lock_guard<std::mutex> lock(attributesMutex);
+-                const_cast<CocoaWindow*>(this)->cachedAttributes.x = (int)round(contentFrame.origin.x);
+-                const_cast<CocoaWindow*>(this)->cachedAttributes.y = (int)round(contentFrame.origin.y);
+-                const_cast<CocoaWindow*>(this)->cachedAttributes.width = (int)round(contentFrame.size.width * scaleFactor);
+-                const_cast<CocoaWindow*>(this)->cachedAttributes.height = (int)round(contentFrame.size.height * scaleFactor);
+ 
+-                *attributes = cachedAttributes;
+-            }
+-        } else {
+-            {
+-                std::lock_guard<std::mutex> lock(attributesMutex);
+-                *attributes = cachedAttributes;
+-            }
+-
+-            const_cast<CocoaWindow*>(this)->updateWindowAttributesInternal(false);
++#import <Metal/Metal.h>
++extern "C" {
++bool PlumeMetalStartCapture(void* mtlDevicePtr) {
++    @autoreleasepool {
++        id<MTLDevice> dev = (__bridge id<MTLDevice>)mtlDevicePtr;
++        MTLCaptureManager* mgr = [MTLCaptureManager sharedCaptureManager];
++        if (![mgr supportsDestination:MTLCaptureDestinationGPUTraceDocument]) {
++            fprintf(stderr, "[MetalCapture] GPUTraceDocument destination not supported!\n");
++            return false;
++        }
++        const char* home = getenv("HOME");
++        NSString* dir = home ? [NSString stringWithUTF8String:home] : NSTemporaryDirectory();
++        NSString* path = [dir stringByAppendingPathComponent:@"Documents/frame.gputrace"];
++        [[NSFileManager defaultManager] removeItemAtPath:path error:nil];
++        MTLCaptureDescriptor* desc = [[MTLCaptureDescriptor alloc] init];
++        desc.captureObject = dev;
++        desc.destination = MTLCaptureDestinationGPUTraceDocument;
++        desc.outputURL = [NSURL fileURLWithPath:path];
++        NSError* err = nil;
++        BOOL ok = [mgr startCaptureWithDescriptor:desc error:&err];
++        if (!ok) {
++            fprintf(stderr, "[MetalCapture] startCapture failed: %s\n", err ? [[err localizedDescription] UTF8String] : "unknown");
++            return false;
+         }
++        fprintf(stderr, "[MetalCapture] Started capture -> %s\n", [path UTF8String]);
++        return true;
+     }
+-
+-    int CocoaWindow::getRefreshRate() const {
+-        if ([NSThread isMainThread]) {
+-            NSWindow *nsWindow = (__bridge NSWindow *)windowHandle;
+-            NSScreen *screen = [nsWindow screen];
+-
+-            if (@available(macOS 12.0, *)) {
+-                int freshRate = (int)[screen maximumFramesPerSecond];
+-                const_cast<CocoaWindow*>(this)->cachedRefreshRate.store(freshRate);
+-                return freshRate;
+-            }
+-
+-            return cachedRefreshRate.load();
+-        } else {
+-            int rate = cachedRefreshRate.load();
+-
+-            const_cast<CocoaWindow*>(this)->updateRefreshRateInternal(false);
+-
+-            return rate;
++}
++void PlumeMetalStopCapture() {
++    @autoreleasepool {
++        MTLCaptureManager* mgr = [MTLCaptureManager sharedCaptureManager];
++        if (mgr.isCapturing) {
++            [mgr stopCapture];
++            fprintf(stderr, "[MetalCapture] Stopped and saved Documents/frame.gputrace!\n");
+         }
+     }
++}
++}
+ 
+-    void CocoaWindow::toggleFullscreen() {
+-        if ([NSThread isMainThread]) {
+-            NSWindow *nsWindow = (__bridge NSWindow *)windowHandle;
+-            [nsWindow toggleFullScreen:NULL];
+-        } else {
+-            dispatch_async(dispatch_get_main_queue(), ^{
+-                NSWindow *nsWindow = (__bridge NSWindow *)windowHandle;
+-                [nsWindow toggleFullScreen:NULL];
+-            });
++namespace plume {
++bool PlumeMetalFXSpatialUpscale(void* mtlDevice, void* mtlCommandBuffer,
++    void* srcMtlTexture, uint32_t srcContentW, uint32_t srcContentH,
++    void* dstMtlTexture, uint32_t dstW, uint32_t dstH)
++{
++    if (!mtlDevice || !mtlCommandBuffer || !srcMtlTexture || !dstMtlTexture)
++        return false;
++    if (@available(iOS 16.0, macOS 13.0, *)) {
++        @autoreleasepool {
++            id<MTLDevice> dev = (__bridge id<MTLDevice>)mtlDevice;
++            id<MTLCommandBuffer> cmdBuf = (__bridge id<MTLCommandBuffer>)mtlCommandBuffer;
++            id<MTLTexture> srcTex = (__bridge id<MTLTexture>)srcMtlTexture;
++            id<MTLTexture> dstTex = (__bridge id<MTLTexture>)dstMtlTexture;
++
++            if (![MTLFXSpatialScalerDescriptor supportsDevice:dev])
++                return false;
++
++            static id<MTLFXSpatialScaler> s_scaler = nil;
++            static NSUInteger s_inW = 0, s_inH = 0, s_outW = 0, s_outH = 0;
++            static MTLPixelFormat s_inFmt = MTLPixelFormatInvalid, s_outFmt = MTLPixelFormatInvalid;
++
++            NSUInteger inW = srcTex.width;
++            NSUInteger inH = srcTex.height;
++            NSUInteger outW = dstW;
++            NSUInteger outH = dstH;
++            if (outW > dstTex.width) outW = dstTex.width;
++            if (outH > dstTex.height) outH = dstTex.height;
++            if (srcContentW > inW) srcContentW = (uint32_t)inW;
++            if (srcContentH > inH) srcContentH = (uint32_t)inH;
++            if (srcContentW == 0 || srcContentH == 0 || outW == 0 || outH == 0)
++                return false;
++
++            if (!s_scaler || s_inW != inW || s_inH != inH || s_outW != outW || s_outH != outH ||
++                s_inFmt != srcTex.pixelFormat || s_outFmt != dstTex.pixelFormat)
++            {
++                MTLFXSpatialScalerDescriptor* desc = [[MTLFXSpatialScalerDescriptor alloc] init];
++                desc.inputWidth = inW;
++                desc.inputHeight = inH;
++                desc.outputWidth = outW;
++                desc.outputHeight = outH;
++                desc.colorTextureFormat = srcTex.pixelFormat;
++                desc.outputTextureFormat = dstTex.pixelFormat;
++                desc.colorProcessingMode = MTLFXSpatialScalerColorProcessingModePerceptual;
++
++                s_scaler = [desc newSpatialScalerWithDevice:dev];
++                s_inW = inW; s_inH = inH; s_outW = outW; s_outH = outH;
++                s_inFmt = srcTex.pixelFormat; s_outFmt = dstTex.pixelFormat;
++                if (s_scaler) {
++                    fprintf(stderr, "[MetalFX] SpatialScaler ready: %ux%u (tex %lux%lu fmt %lu) -> %lux%lu (fmt %lu)\n",
++                        srcContentW, srcContentH, (unsigned long)inW, (unsigned long)inH,
++                        (unsigned long)s_inFmt, (unsigned long)outW, (unsigned long)outH, (unsigned long)s_outFmt);
++                } else {
++                    fprintf(stderr, "[MetalFX] SpatialScaler creation FAILED\n");
++                    return false;
++                }
++            }
++
++            s_scaler.colorTexture = srcTex;
++            s_scaler.outputTexture = dstTex;
++            s_scaler.inputContentWidth = srcContentW;
++            s_scaler.inputContentHeight = srcContentH;
++            [s_scaler encodeToCommandBuffer:cmdBuf];
++            return true;
+         }
+     }
++    return false;
++}
+ }
+diff --git a/plume_d3d12.cpp b/plume_d3d12.cpp
+index 6e9619d..a5eaeae 100644
+--- a/plume_d3d12.cpp
++++ b/plume_d3d12.cpp
+@@ -118,6 +118,8 @@ namespace plume {
+             return DXGI_FORMAT_R8G8B8A8_UINT;
+         case RenderFormat::R8G8B8A8_SNORM:
+             return DXGI_FORMAT_R8G8B8A8_SNORM;
++        case RenderFormat::R10G10B10A2_SNORM:
++            return DXGI_FORMAT_UNKNOWN; // No DXGI equivalent
+         case RenderFormat::R8G8B8A8_SINT:
+             return DXGI_FORMAT_R8G8B8A8_SINT;
+         case RenderFormat::B8G8R8A8_UNORM:
+diff --git a/plume_metal.cpp b/plume_metal.cpp
+index d0aad33..62c8d66 100644
+--- a/plume_metal.cpp
++++ b/plume_metal.cpp
+@@ -19,6 +19,12 @@
+ 
+ #include "plume_metal.h"
+ 
++extern "C" {
++    bool PlumeMetalStartCapture(void* mtlDevicePtr);
++    void PlumeMetalStopCapture();
++    static std::atomic<int> g_plumeCaptureState{0};
++    void PlumeRequestMetalCapture() { int exp = 0; g_plumeCaptureState.compare_exchange_strong(exp, 1); }
++}
+ namespace plume {
+     // MARK: - Constants
+ 
+@@ -223,6 +229,10 @@ namespace plume {
+                     return RenderFormat::R32_UINT;
+                 case MTL::PixelFormatR32Sint:
+                     return RenderFormat::R32_SINT;
++                case MTL::PixelFormatB5G6R5Unorm:
++                    return RenderFormat::B5G6R5_UNORM;
++                case MTL::PixelFormatASTC_4x4_LDR:
++                    return RenderFormat::ASTC_4x4_UNORM;
+                 case MTL::PixelFormatRG8Unorm:
+                     return RenderFormat::R8G8_UNORM;
+                 case MTL::PixelFormatRG8Uint:
+@@ -362,6 +372,10 @@ namespace plume {
+                 return MTL::PixelFormatR32Uint;
+             case RenderFormat::R32_SINT:
+                 return MTL::PixelFormatR32Sint;
++            case RenderFormat::B5G6R5_UNORM:
++                return MTL::PixelFormatB5G6R5Unorm;
++            case RenderFormat::ASTC_4x4_UNORM:
++                return MTL::PixelFormatASTC_4x4_LDR;
+             case RenderFormat::R8G8_TYPELESS:
+                 return MTL::PixelFormatRG8Unorm;
+             case RenderFormat::R8G8_UNORM:
+@@ -487,6 +501,8 @@ namespace plume {
+                 return MTL::VertexFormatChar4Normalized;
+             case RenderFormat::R8G8B8A8_SINT:
+                 return MTL::VertexFormatChar4;
++            case RenderFormat::R10G10B10A2_SNORM:
++                return MTL::VertexFormatInt1010102Normalized;
+             case RenderFormat::R16G16_FLOAT:
+                 return MTL::VertexFormatHalf2;
+             case RenderFormat::R16G16_UNORM:
+@@ -1216,6 +1232,8 @@ namespace plume {
+         const MTL::TextureType textureType = mapTextureType(desc.dimension, desc.multisampling.sampleCount, desc.arraySize);
+ 
+         descriptor->setTextureType(textureType);
++        const bool isDepth = (desc.flags & RenderTextureFlag::DEPTH_TARGET) || RenderFormatIsDepth(desc.format);
++        const bool isColorRT = (desc.flags & RenderTextureFlag::RENDER_TARGET) && !isDepth;
+         descriptor->setStorageMode(MTL::StorageModePrivate);
+         descriptor->setPixelFormat(mapPixelFormat(desc.format));
+         descriptor->setWidth(desc.width);
+@@ -1226,9 +1244,8 @@ namespace plume {
+         descriptor->setSampleCount(desc.multisampling.sampleCount);
+ 
+         MTL::TextureUsage usage = mapTextureUsage(desc.flags);
+-        // Add shader write usage if this texture might be used as a resolve target
+-        if (desc.multisampling.sampleCount == 1 && (usage & MTL::TextureUsageRenderTarget)) {
+-            usage |= MTL::TextureUsageShaderWrite;
++        if (!isColorRT) {
++            usage |= MTL::TextureUsagePixelFormatView;
+         }
+         descriptor->setUsage(usage);
+ 
+@@ -1265,13 +1282,23 @@ namespace plume {
+         const uint32_t mipLevels = std::min(desc.mipLevels, texture->desc.mipLevels - desc.mipSlice);
+         const uint32_t arraySize = std::min(desc.arraySize, texture->desc.arraySize - desc.arrayIndex);
+ 
++        MTL::PixelFormat viewFormat = mapPixelFormat(desc.format);
++        if (desc.stencilAspect) {
++            if (viewFormat == MTL::PixelFormatDepth32Float_Stencil8)
++                viewFormat = MTL::PixelFormatX32_Stencil8;
++            else if (viewFormat == MTL::PixelFormatDepth24Unorm_Stencil8)
++                viewFormat = MTL::PixelFormatX24_Stencil8;
++        }
+         this->texture = texture->mtl->newTextureView(
+-            mapPixelFormat(desc.format),
++            viewFormat,
+             mapTextureViewType(desc.dimension, texture->desc.multisampling.sampleCount, arraySize),
+             { desc.mipSlice, mipLevels },
+             { desc.arrayIndex, arraySize },
+             mapTextureSwizzleChannels(desc.componentMapping)
+         );
++        if (!this->texture) {
++            fprintf(stderr, "[MetalTextureView] newTextureView returned NULL (fmt=%d stencilAspect=%d)\n", int(desc.format), int(desc.stencilAspect));
++        }
+     }
+ 
+     MetalTextureView::~MetalTextureView() {
+@@ -1510,6 +1537,40 @@ namespace plume {
+             attributeDescriptor->setFormat(mapVertexFormat(inputElement.format));
+         }
+ 
++        // Fill any active vertex attributes declared by the vertex shader that are missing
++        // from desc.inputElements (Vulkan allows missing attributes; Metal requires all of them).
++        if (const NS::Array *vAttrs = vertexFunction->vertexAttributes()) {
++            uint32_t fallbackBufferIndex = VERTEX_BUFFERS_BINDING_INDEX;
++            if (desc.inputSlotsCount > 0) {
++                fallbackBufferIndex = VERTEX_BUFFERS_BINDING_INDEX + desc.inputSlots[0].index;
++            }
++            MTL::VertexBufferLayoutDescriptor *fbLayout = vertexDescriptor->layouts()->object(fallbackBufferIndex);
++            if (fbLayout->stride() < 4) {
++                fbLayout->setStride(4);
++                if (desc.inputSlotsCount == 0) {
++                    fbLayout->setStepFunction(MTL::VertexStepFunctionConstant);
++                    fbLayout->setStepRate(0);
++                }
++            }
++            for (NS::UInteger i = 0; i < vAttrs->count(); i++) {
++                const MTL::VertexAttribute *va = static_cast<const MTL::VertexAttribute *>(vAttrs->object(i));
++                if (!va->active()) continue;
++                const NS::UInteger idx = va->attributeIndex();
++                MTL::VertexAttributeDescriptor *attrDesc = vertexDescriptor->attributes()->object(idx);
++                if (attrDesc->format() == MTL::VertexFormatInvalid) {
++                    attrDesc->setOffset(0);
++                    attrDesc->setBufferIndex(fallbackBufferIndex);
++                    const MTL::DataType dt = va->attributeType();
++                    if (dt == MTL::DataTypeInt || dt == MTL::DataTypeInt2 || dt == MTL::DataTypeInt3 || dt == MTL::DataTypeInt4)
++                        attrDesc->setFormat(MTL::VertexFormatInt);
++                    else if (dt == MTL::DataTypeUInt || dt == MTL::DataTypeUInt2 || dt == MTL::DataTypeUInt3 || dt == MTL::DataTypeUInt4)
++                        attrDesc->setFormat(MTL::VertexFormatUInt);
++                    else
++                        attrDesc->setFormat(MTL::VertexFormatFloat);
++                }
++            }
++        }
++
+         descriptor->setVertexDescriptor(vertexDescriptor);
+ 
+         assert(desc.geometryShader == nullptr && "Metal does not support geometry shaders!");
+@@ -1559,8 +1620,8 @@ namespace plume {
+                 backFaceStencilDescriptor->setDepthFailureOperation(mapStencilOperation(desc.stencilBackFace.depthFailOp));
+                 backFaceStencilDescriptor->setDepthStencilPassOperation(mapStencilOperation(desc.stencilBackFace.passOp));
+                 backFaceStencilDescriptor->setStencilCompareFunction(mapCompareFunction(desc.stencilBackFace.compareFunction));
+-                backFaceStencilDescriptor->setReadMask(desc.stencilReadMask);
+-                backFaceStencilDescriptor->setWriteMask(desc.stencilWriteMask);
++                backFaceStencilDescriptor->setReadMask(desc.stencilSeparateBackMasks ? desc.stencilBackReadMask : desc.stencilReadMask);
++                backFaceStencilDescriptor->setWriteMask(desc.stencilSeparateBackMasks ? desc.stencilBackWriteMask : desc.stencilWriteMask);
+ 
+                 depthStencilDescriptor->setFrontFaceStencil(frontFaceStencilDescriptor);
+                 depthStencilDescriptor->setBackFaceStencil(backFaceStencilDescriptor);
+@@ -1575,6 +1636,7 @@ namespace plume {
+         state.renderPipelineState = device->mtl->newRenderPipelineState(descriptor, &error);
+         state.primitiveType = mapPrimitiveType(desc.primitiveTopology);
+         state.stencilReference = desc.stencilEnabled ? desc.stencilReference : 0;
++        state.stencilBackReference = desc.stencilEnabled ? (desc.stencilSeparateBackMasks ? desc.stencilBackReference : desc.stencilReference) : 0;
+ 
+         if (desc.dynamicDepthBiasEnabled) {
+             state.dynamicDepthBiasEnabled = true;
+@@ -1916,16 +1978,20 @@ namespace plume {
+         }
+ 
+         const uint64_t presentId = ++currentPresentId;
++        if (g_plumeCaptureState.load() == 2) {
++            PlumeMetalStopCapture();
++            g_plumeCaptureState.store(0);
++        }
+ 
+         // According to Apple, presenting via scheduled handler is more performant than using the presentDrawable method.
+         // We grab the underlying drawable because we might've acquired a new one by now and the old one would have been released.
+-        CA::MetalDrawable *drawableMtl = drawable.mtl->retain();
++        CA::MetalDrawable *drawableMtl = drawable.mtl;
++        drawables[textureIndex].mtl = nullptr;
+         presentBuffer->addScheduledHandler([drawableMtl](MTL::CommandBuffer* cmdBuffer) {
+             drawableMtl->present();
+         });
+ 
+         presentBuffer->addCompletedHandler([drawableMtl, presentId, this](MTL::CommandBuffer* cmdBuffer) {
+-            currentAvailableDrawableIndex = (currentAvailableDrawableIndex + 1) % MAX_DRAWABLES;
+             drawableMtl->release();
+ 
+             {
+@@ -2013,26 +2079,40 @@ namespace plume {
+         acquireBuffer->encodeSignalEvent(interfaceSemaphore->mtl, interfaceSemaphore->mtlEventValue);
+         acquireBuffer->commit();
+ 
++        const uint32_t slotIdx = currentAvailableDrawableIndex;
++        currentAvailableDrawableIndex = (currentAvailableDrawableIndex + 1) % MAX_DRAWABLES;
++        MetalDrawable &drawable = drawables[slotIdx];
++        if (drawable.mtl) {
++            drawable.mtl->release();
++            drawable.mtl = nullptr;
++        }
++
++#if TARGET_OS_IPHONE
++        const CGSize targetDrawableSize = CGSizeMake(width, height);
++        if (!CGSizeEqualToSize(layer->drawableSize(), targetDrawableSize)) {
++            layer->setDrawableSize(targetDrawableSize);
++        }
++#endif
+         CA::MetalDrawable *nextDrawable = layer->nextDrawable();
++#if TARGET_OS_IPHONE
++        for (int attempt = 0; nextDrawable == nullptr && attempt < 4; ++attempt) {
++            usleep(5000);
++            nextDrawable = layer->nextDrawable();
++        }
++#endif
+         if (nextDrawable == nullptr) {
+             fprintf(stderr, "No more drawables available for rendering.\n");
++            releasePool->release();
+             return false;
+         }
+ 
+         // Set the texture index and drawable data
+-        *textureIndex = currentAvailableDrawableIndex;
+-        MetalDrawable &drawable = drawables[currentAvailableDrawableIndex];
++        *textureIndex = slotIdx;
+         drawable.desc.width = width;
+         drawable.desc.height = height;
+         drawable.desc.flags = RenderTextureFlag::RENDER_TARGET;
+         drawable.desc.format = mapRenderFormat(nextDrawable->texture()->pixelFormat());
+-        if (drawable.mtl) {
+-            // Release our reference before replacing.
+-            drawable.mtl->release();
+-        }
+-        drawable.mtl = nextDrawable;
+-
+-        drawable.mtl->retain();
++        drawable.mtl = nextDrawable->retain();
+         releasePool->release();
+ 
+         return true;
+@@ -2214,6 +2294,12 @@ namespace plume {
+ 
+     void MetalCommandList::begin() {
+         assert(mtl == nullptr);
++        {
++            int exp = 1;
++            if (g_plumeCaptureState.compare_exchange_strong(exp, 2)) {
++                if (!PlumeMetalStartCapture(queue->device->mtl)) g_plumeCaptureState.store(0);
++            }
++        }
+         startedEncoding = false;
+         mtl = queue->mtl->commandBufferWithUnretainedReferences();
+         mtl->setLabel(MTLSTR("RT64 Command List"));
+@@ -2251,12 +2337,12 @@ namespace plume {
+     }
+ 
+     void MetalCommandList::barrierWait(MetalBarrierStage stage, MTL::RenderCommandEncoder* encoder) {
+-        constexpr uint32_t beforeStages = MTL::RenderStageVertex | MTL::RenderStageFragment;
+         for (int i = 0; i < MetalBarrierStage::COUNT; ++i) {
+             int &fenceIndex = fenceSlots.wait[stage][i];
+             if (fenceIndex != -1) {
+                 const MTL::Fence* fence = fences[i][fenceIndex];
+-                encoder->waitForFence(fence, beforeStages);
++                encoder->waitForFence(fence, MTL::RenderStageFragment);
++                fenceIndex = -1;
+             }
+         }
+     }
+@@ -2267,6 +2353,7 @@ namespace plume {
+             if (fenceIndex != -1) {
+                 const MTL::Fence* fence = fences[i][fenceIndex];
+                 encoder->waitForFence(fence);
++                fenceIndex = -1;
+             }
+         }
+     }
+@@ -2277,15 +2364,15 @@ namespace plume {
+             if (fenceIndex != -1) {
+                 const MTL::Fence* fence = fences[i][fenceIndex];
+                 encoder->waitForFence(fence);
++                fenceIndex = -1;
+             }
+         }
+     }
+ 
+     void MetalCommandList::barrierUpdate(MetalBarrierStage stage, MTL::RenderCommandEncoder* encoder) {
+-        constexpr uint32_t beforeStages = MTL::RenderStageVertex | MTL::RenderStageFragment;
+         const MTL::Fence* fence = getBarrierStageFence(stage);
+         if (fence != nullptr) {
+-            encoder->updateFence(fence, beforeStages);
++            encoder->updateFence(fence, MTL::RenderStageFragment);
+         }
+     }
+ 
+@@ -2380,6 +2467,8 @@ namespace plume {
+         setBarrier(srcStageMask, destStageMask);
+     }
+ 
++
++
+     static uint64_t toStageMask(RenderBarrierStages stages) {
+         uint64_t mask = 0;
+ 
+@@ -2721,7 +2810,11 @@ namespace plume {
+         assert((!clearRects || clearRectsCount <= MAX_CLEAR_RECTS) && "Too many clear rects");
+         
+         // For full framebuffer clears, use the more efficient load action clear
+-        if (clearRectsCount == 0) {
++        const bool isFullClear = (clearRectsCount == 0) || (clearRectsCount == 1 && clearRects != nullptr &&
++            clearRects[0].left <= 0 && clearRects[0].top <= 0 &&
++            clearRects[0].right >= static_cast<int32_t>(targetFramebuffer->width) &&
++            clearRects[0].bottom >= static_cast<int32_t>(targetFramebuffer->height));
++        if (activeRenderEncoder == nullptr && isFullClear) {
+             pendingClears.initialAction[attachmentIndex] = MTL::LoadActionClear;
+             pendingClears.clearValues[attachmentIndex].color = colorValue;
+             pendingClears.active = true;
+@@ -2741,12 +2834,16 @@ namespace plume {
+ 
+         MTL::RenderPipelineDescriptor* pipelineDesc = MTL::RenderPipelineDescriptor::alloc()->init();
+         pipelineDesc->setVertexFunction(device->clearVertexFunction);
+-        pipelineDesc->setFragmentFunction(device->clearColorFunction);
++        assert(attachmentIndex < 8);
++        pipelineDesc->setFragmentFunction(device->clearColorFunctions[attachmentIndex]);
+         pipelineDesc->setRasterSampleCount(targetFramebuffer->colorAttachments[attachmentIndex].sampleCount);
+ 
+-        MTL::RenderPipelineColorAttachmentDescriptor *pipelineColorAttachment = pipelineDesc->colorAttachments()->object(attachmentIndex);
+-        pipelineColorAttachment->setPixelFormat(targetFramebuffer->colorAttachments[attachmentIndex].getTexture()->pixelFormat());
+-        pipelineColorAttachment->setBlendingEnabled(false);
++        for (uint32_t j = 0; j < targetFramebuffer->colorAttachments.size(); j++) {
++            MTL::RenderPipelineColorAttachmentDescriptor *att = pipelineDesc->colorAttachments()->object(j);
++            att->setPixelFormat(targetFramebuffer->colorAttachments[j].getTexture()->pixelFormat());
++            att->setBlendingEnabled(false);
++            att->setWriteMask(j == attachmentIndex ? MTL::ColorWriteMaskAll : MTL::ColorWriteMaskNone);
++        }
+ 
+         // Set pixel format for depth attachment if we have one, with write disabled
+         if (targetFramebuffer->depthAttachment.format != RenderFormat::UNKNOWN) {
+@@ -2756,8 +2853,9 @@ namespace plume {
+             }
+             MTL::DepthStencilDescriptor *depthStencilDescriptor = MTL::DepthStencilDescriptor::alloc()->init();
+             depthStencilDescriptor->setDepthWriteEnabled(false);
+-            const MTL::DepthStencilState *depthStencilState = device->mtl->newDepthStencilState(depthStencilDescriptor);
++            MTL::DepthStencilState *depthStencilState = device->mtl->newDepthStencilState(depthStencilDescriptor);
+             activeRenderEncoder->setDepthStencilState(depthStencilState);
++            depthStencilState->release();
+ 
+             depthStencilDescriptor->release();
+         }
+@@ -2814,7 +2912,11 @@ namespace plume {
+ 
+         if (clearDepth || clearStencil) {
+             // For full framebuffer clears, use the more efficient load action clear
+-            if (clearRectsCount == 0) {
++            const bool isFullClear = (clearRectsCount == 0) || (clearRectsCount == 1 && clearRects != nullptr &&
++                clearRects[0].left <= 0 && clearRects[0].top <= 0 &&
++                clearRects[0].right >= static_cast<int32_t>(targetFramebuffer->width) &&
++                clearRects[0].bottom >= static_cast<int32_t>(targetFramebuffer->height));
++            if (activeRenderEncoder == nullptr && isFullClear) {
+                 const size_t depthIndex = targetFramebuffer->colorAttachments.size();
+                 
+                 if (clearDepth) {
+@@ -2867,6 +2969,9 @@ namespace plume {
+             } else {
+                 activeRenderEncoder->setDepthStencilState(device->clearStencilState);
+             }
++            if (clearStencil) {
++                activeRenderEncoder->setStencilReferenceValue(stencilValue);
++            }
+ 
+             setCommonClearState();
+             pipelineDesc->release();
+@@ -3298,12 +3403,45 @@ namespace plume {
+             // target frame buffer & sample positions affect the descriptor
+             MTL::RenderPassDescriptor *renderDescriptor = MTL::RenderPassDescriptor::renderPassDescriptor();
+ 
++            static std::unordered_map<uint64_t, MTL::Texture*> s_dupScratch;
++            static std::mutex s_dupMutex;
+             for (uint32_t i = 0; i < targetFramebuffer->colorAttachments.size(); i++) {
++                MTL::Texture *tex = targetFramebuffer->colorAttachments[i].getTexture();
++                bool isDup = false;
++                for (uint32_t p = 0; p < i; p++) {
++                    if (targetFramebuffer->colorAttachments[p].getTexture() == tex) {
++                        isDup = true;
++                        break;
++                    }
++                }
+                 MTL::RenderPassColorAttachmentDescriptor *colorAttachment = renderDescriptor->colorAttachments()->object(i);
+-                colorAttachment->setTexture(targetFramebuffer->colorAttachments[i].getTexture());
+-                colorAttachment->setLoadAction(pendingClears.initialAction[i]);
+-                colorAttachment->setClearColor(mapClearColor(pendingClears.clearValues[i].color));
+-                colorAttachment->setStoreAction(MTL::StoreActionStore);
++                if (isDup && tex != nullptr) {
++                    uint64_t k = (uint64_t(tex->width()) << 40) | (uint64_t(tex->height()) << 20) | (uint64_t(tex->sampleCount()) << 16) | uint64_t(tex->pixelFormat());
++                    MTL::Texture *scratch = nullptr;
++                    {
++                        std::lock_guard<std::mutex> lk(s_dupMutex);
++                        auto it = s_dupScratch.find(k);
++                        if (it != s_dupScratch.end()) {
++                            scratch = it->second;
++                        } else {
++                            MTL::TextureDescriptor *td = MTL::TextureDescriptor::texture2DDescriptor(tex->pixelFormat(), tex->width(), tex->height(), false);
++                            td->setStorageMode(MTL::StorageModePrivate);
++                            td->setUsage(MTL::TextureUsageRenderTarget);
++                            td->setSampleCount(tex->sampleCount());
++                            if (tex->sampleCount() > 1) td->setTextureType(MTL::TextureType2DMultisample);
++                            scratch = device->mtl->newTexture(td);
++                            s_dupScratch[k] = scratch;
++                        }
++                    }
++                    colorAttachment->setTexture(scratch);
++                    colorAttachment->setLoadAction(MTL::LoadActionDontCare);
++                    colorAttachment->setStoreAction(MTL::StoreActionDontCare);
++                } else {
++                    colorAttachment->setTexture(tex);
++                    colorAttachment->setLoadAction(pendingClears.initialAction[i]);
++                    colorAttachment->setClearColor(mapClearColor(pendingClears.clearValues[i].color));
++                    colorAttachment->setStoreAction(MTL::StoreActionStore);
++                }
+             }
+ 
+             if (targetFramebuffer->depthAttachment.format != RenderFormat::UNKNOWN) {
+@@ -3355,7 +3493,7 @@ namespace plume {
+                 activeRenderEncoder->setDepthClipMode(activeRenderState->depthClipMode);
+                 activeRenderEncoder->setCullMode(activeRenderState->cullMode);
+                 activeRenderEncoder->setFrontFacingWinding(activeRenderState->winding);
+-                activeRenderEncoder->setStencilReferenceValue(activeRenderState->stencilReference);
++                activeRenderEncoder->setStencilReferenceValues(activeRenderState->stencilReference, activeRenderState->stencilBackReference);
+                 stateCache.lastPipelineState = activeRenderState->renderPipelineState;
+             }
+             dirtyGraphicsState.pipelineState = 0;
+@@ -3682,6 +3820,9 @@ namespace plume {
+         assert(renderInterface != nullptr);
+         this->renderInterface = renderInterface;
+ 
++#if defined(__APPLE__) && TARGET_OS_IPHONE
++        mtl = MTL::CreateSystemDefaultDevice();
++#else
+         // Device Selection
+         const NS::Array* devices = MTL::CopyAllDevices();
+         MTL::Device *preferredDevice = nullptr;
+@@ -3694,10 +3835,15 @@ namespace plume {
+             }
+         }
+ 
+-        mtl = preferredDevice ? preferredDevice : MTL::CreateSystemDefaultDevice();;
++        mtl = preferredDevice ? preferredDevice : MTL::CreateSystemDefaultDevice();
++#endif
+         const std::string deviceName(mtl->name()->utf8String());
+         description.name = deviceName;
++#if defined(__APPLE__) && TARGET_OS_IPHONE
++        description.type = RenderDeviceType::INTEGRATED;
++#else
+         description.type = mapDeviceType(mtl->location());
++#endif
+         description.driverVersion = 1; // Unavailable
+         description.vendor = mtl->supportsFamily(MTL::GPUFamilyApple1) ? RenderDeviceVendor::APPLE : getRenderDeviceVendor(mtl->registryID());
+         description.dedicatedVideoMemory = mtl->recommendedMaxWorkingSetSize();
+@@ -3731,7 +3877,7 @@ namespace plume {
+         capabilities.descriptorIndexing = mtl->supportsFamily(MTL::GPUFamilyApple3);
+         capabilities.displayTiming = false;
+         capabilities.bufferDeviceAddress = osVersion.majorVersion >= 16 && mtl->supportsFamily(MTL::GPUFamilyApple3);
+-        supportsResidencySets = osVersion.majorVersion >= 18 && mtl->supportsFamily(MTL::GPUFamilyApple6);
++        supportsResidencySets = mtl->supportsFamily(MTL::GPUFamilyApple6);
+ #else
+         capabilities.descriptorIndexing = true;
+         capabilities.displayTiming = osVersion.majorVersion >= 12;
+@@ -3757,7 +3903,9 @@ namespace plume {
+ 
+         resolveTexturePipelineState->release();
+         clearVertexFunction->release();
+-        clearColorFunction->release();
++        for (int i = 0; i < 8; i++) {
++            if (clearColorFunctions[i]) clearColorFunctions[i]->release();
++        }
+         clearDepthFunction->release();
+         sharedBlitDescriptor->release();
+ 
+@@ -3965,10 +4113,69 @@ namespace plume {
+             }
+ 
+             // Color clear fragment shader
+-            fragment float4 clearColorFrag(VertexOutput in [[stage_in]],
++            struct ClearColorOut0 { float4 color [[color(0)]]; };
++            fragment ClearColorOut0 clearColorFrag0(VertexOutput in [[stage_in]],
++                                         constant float4* clearColors [[buffer(0)]])
++            {
++                ClearColorOut0 out;
++                out.color = clearColors[in.rect_index];
++                return out;
++            }
++            struct ClearColorOut1 { float4 color [[color(1)]]; };
++            fragment ClearColorOut1 clearColorFrag1(VertexOutput in [[stage_in]],
++                                         constant float4* clearColors [[buffer(0)]])
++            {
++                ClearColorOut1 out;
++                out.color = clearColors[in.rect_index];
++                return out;
++            }
++            struct ClearColorOut2 { float4 color [[color(2)]]; };
++            fragment ClearColorOut2 clearColorFrag2(VertexOutput in [[stage_in]],
++                                         constant float4* clearColors [[buffer(0)]])
++            {
++                ClearColorOut2 out;
++                out.color = clearColors[in.rect_index];
++                return out;
++            }
++            struct ClearColorOut3 { float4 color [[color(3)]]; };
++            fragment ClearColorOut3 clearColorFrag3(VertexOutput in [[stage_in]],
++                                         constant float4* clearColors [[buffer(0)]])
++            {
++                ClearColorOut3 out;
++                out.color = clearColors[in.rect_index];
++                return out;
++            }
++            struct ClearColorOut4 { float4 color [[color(4)]]; };
++            fragment ClearColorOut4 clearColorFrag4(VertexOutput in [[stage_in]],
++                                         constant float4* clearColors [[buffer(0)]])
++            {
++                ClearColorOut4 out;
++                out.color = clearColors[in.rect_index];
++                return out;
++            }
++            struct ClearColorOut5 { float4 color [[color(5)]]; };
++            fragment ClearColorOut5 clearColorFrag5(VertexOutput in [[stage_in]],
++                                         constant float4* clearColors [[buffer(0)]])
++            {
++                ClearColorOut5 out;
++                out.color = clearColors[in.rect_index];
++                return out;
++            }
++            struct ClearColorOut6 { float4 color [[color(6)]]; };
++            fragment ClearColorOut6 clearColorFrag6(VertexOutput in [[stage_in]],
++                                         constant float4* clearColors [[buffer(0)]])
++            {
++                ClearColorOut6 out;
++                out.color = clearColors[in.rect_index];
++                return out;
++            }
++            struct ClearColorOut7 { float4 color [[color(7)]]; };
++            fragment ClearColorOut7 clearColorFrag7(VertexOutput in [[stage_in]],
+                                          constant float4* clearColors [[buffer(0)]])
+             {
+-                return clearColors[in.rect_index];
++                ClearColorOut7 out;
++                out.color = clearColors[in.rect_index];
++                return out;
+             }
+ 
+             // Depth clear fragment shader
+@@ -3990,7 +4197,12 @@ namespace plume {
+ 
+         // Create and cache the shader functions
+         clearVertexFunction = clearShaderLibrary->newFunction(MTLSTR("clearVert"));
+-        clearColorFunction = clearShaderLibrary->newFunction(MTLSTR("clearColorFrag"));
++        for (int i = 0; i < 8; i++) {
++            char fnName[32];
++            snprintf(fnName, sizeof(fnName), "clearColorFrag%d", i);
++            clearColorFunctions[i] = clearShaderLibrary->newFunction(NS::String::string(fnName, NS::UTF8StringEncoding));
++            assert(clearColorFunctions[i] != nullptr);
++        }
+         clearDepthFunction = clearShaderLibrary->newFunction(MTLSTR("clearDepthFrag"));
+ 
+         // Create depth stencil clear states
+@@ -4082,3 +4294,33 @@ namespace plume {
+         return createdInterface->isValid() ? std::move(createdInterface) : nullptr;
+     }
+ }
++
++namespace plume {
++    bool PlumeMetalFXSpatialUpscale(void* mtlDevice, void* mtlCommandBuffer,
++        void* srcMtlTexture, uint32_t srcContentW, uint32_t srcContentH,
++        void* dstMtlTexture, uint32_t dstW, uint32_t dstH);
++
++    bool PlumeMetalFXUpscale(RenderDevice* device, RenderCommandList* commandList,
++        const RenderTexture* src, uint32_t srcContentW, uint32_t srcContentH,
++        const RenderTexture* dst, uint32_t dstW, uint32_t dstH)
++    {
++        if (!device || !commandList || !src || !dst)
++            return false;
++        auto* mtlDev = static_cast<MetalDevice*>(device);
++        auto* mtlCmd = static_cast<MetalCommandList*>(commandList);
++        auto* mtlSrc = static_cast<const MetalTexture*>(src);
++        auto* mtlDst = static_cast<const MetalTexture*>(dst);
++        if (!mtlDev->mtl || !mtlCmd->mtl || !mtlSrc->mtl || !mtlDst->mtl)
++            return false;
++
++        mtlCmd->endActiveRenderEncoder();
++        mtlCmd->endActiveComputeEncoder();
++        mtlCmd->endActiveBlitEncoder();
++        mtlCmd->endActiveResolveTextureComputeEncoder();
++
++        return PlumeMetalFXSpatialUpscale(
++            mtlDev->mtl, mtlCmd->mtl,
++            mtlSrc->mtl, srcContentW, srcContentH,
++            mtlDst->mtl, dstW, dstH);
++    }
++}
+diff --git a/plume_metal.h b/plume_metal.h
+index d9af4b9..b15624a 100644
+--- a/plume_metal.h
++++ b/plume_metal.h
+@@ -191,6 +191,7 @@ namespace plume {
+         MTL::Winding winding = MTL::WindingClockwise;
+         MTL::PrimitiveType primitiveType = MTL::PrimitiveTypeTriangle;
+         uint32_t stencilReference = 0;
++        uint32_t stencilBackReference = 0;
+         float depthBiasConstantFactor;
+         float depthBiasClamp;
+         float depthBiasSlopeFactor;
+@@ -671,7 +672,7 @@ namespace plume {
+ 
+         // Clear functionality
+         MTL::Function* clearVertexFunction;
+-        MTL::Function* clearColorFunction;
++        MTL::Function* clearColorFunctions[8] = {};
+         MTL::Function* clearDepthFunction;
+         MTL::Function* clearStencilFunction;
+         MTL::DepthStencilState *clearDepthState;
+@@ -744,4 +745,8 @@ namespace plume {
+         const std::vector<std::string> &getDeviceNames() const override;
+         bool isValid() const;
+     };
++
++    bool PlumeMetalFXUpscale(RenderDevice* device, RenderCommandList* commandList,
++        const RenderTexture* src, uint32_t srcContentW, uint32_t srcContentH,
++        const RenderTexture* dst, uint32_t dstW, uint32_t dstH);
+ }
+diff --git a/plume_render_interface.h b/plume_render_interface.h
+index 1c69c35..541fe1e 100644
+--- a/plume_render_interface.h
++++ b/plume_render_interface.h
+@@ -116,6 +116,11 @@ namespace plume {
+         virtual void begin() = 0;
+         virtual void end() = 0;
+         virtual void barriers(RenderBarrierStages stages, const RenderBufferBarrier *bufferBarriers, uint32_t bufferBarriersCount, const RenderTextureBarrier *textureBarriers, uint32_t textureBarriersCount) = 0;
++        // Makes all earlier host and device writes visible to every later read (Vulkan: a global
++        // VkMemoryBarrier, ALL_COMMANDS + HOST -> ALL_COMMANDS). Backends without the need: no-op.
++        virtual void globalMemoryBarrier() {}
++        // Ends the active render pass (it restarts at the next draw). Backends without: no-op.
++        virtual void splitRenderPass() {}
+         virtual void dispatch(uint32_t threadGroupCountX, uint32_t threadGroupCountY, uint32_t threadGroupCountZ) = 0;
+         virtual void traceRays(uint32_t width, uint32_t height, uint32_t depth, RenderBufferReference shaderBindingTable, const RenderShaderBindingGroupsInfo &shaderBindingGroupsInfo) = 0;
+         virtual void drawInstanced(uint32_t vertexCountPerInstance, uint32_t instanceCount, uint32_t startVertexLocation, uint32_t startInstanceLocation) = 0;
+diff --git a/plume_render_interface_types.h b/plume_render_interface_types.h
+index ec756d3..9a8cbe3 100644
+--- a/plume_render_interface_types.h
++++ b/plume_render_interface_types.h
+@@ -30,7 +30,7 @@
+ #endif
+ 
+ #ifdef SDL_VULKAN_ENABLED
+-#include <SDL_vulkan.h>
++#include <SDL3/SDL_vulkan.h>
+ #endif
+ 
+ namespace plume {
+@@ -39,6 +39,16 @@ namespace plume {
+     typedef HWND RenderWindow;
+ #elif defined(__ANDROID__)
+     typedef ANativeWindow* RenderWindow;
++#elif defined(__APPLE__)
++    struct RenderWindow {
++        void* window;
++        void* view;
++
++        bool operator==(const struct RenderWindow& rhs) const {
++            return window == rhs.window && view == rhs.view;
++        }
++        bool operator!=(const struct RenderWindow& rhs) const { return !(*this == rhs); }
++    };
+ #elif defined(SDL_VULKAN_ENABLED)
+     typedef SDL_Window *RenderWindow;
+ #elif defined(__linux__)
+@@ -160,7 +170,10 @@ namespace plume {
+         BC7_TYPELESS,
+         BC7_UNORM,
+         BC7_UNORM_SRGB,
+-        MAX
++        R10G10B10A2_SNORM, // Vertex input only (Vulkan A2B10G10R10_SNORM_PACK32): x in bits 0-9
++        MAX,
++        B5G6R5_UNORM,
++        ASTC_4x4_UNORM
+     };
+ 
+     enum class RenderTextureDimension {
+@@ -534,10 +547,15 @@ namespace plume {
+         case RenderFormat::R32G32_SINT:
+         case RenderFormat::D32_FLOAT_S8_UINT: // Has 24 unused bits
+             return 8;
++        case RenderFormat::B5G6R5_UNORM:
++            return 2;
++        case RenderFormat::ASTC_4x4_UNORM:
++            return 16;
+         case RenderFormat::R8G8B8A8_TYPELESS:
+         case RenderFormat::R8G8B8A8_UNORM:
+         case RenderFormat::R8G8B8A8_UINT:
+         case RenderFormat::R8G8B8A8_SNORM:
++        case RenderFormat::R10G10B10A2_SNORM:
+         case RenderFormat::R8G8B8A8_SINT:
+         case RenderFormat::B8G8R8A8_UNORM:
+         case RenderFormat::R16G16_TYPELESS:
+@@ -617,10 +635,12 @@ namespace plume {
+         case RenderFormat::R32G32_FLOAT:
+         case RenderFormat::R32G32_UINT:
+         case RenderFormat::R32G32_SINT:
++        case RenderFormat::B5G6R5_UNORM:
+         case RenderFormat::R8G8B8A8_TYPELESS:
+         case RenderFormat::R8G8B8A8_UNORM:
+         case RenderFormat::R8G8B8A8_UINT:
+         case RenderFormat::R8G8B8A8_SNORM:
++        case RenderFormat::R10G10B10A2_SNORM:
+         case RenderFormat::R8G8B8A8_SINT:
+         case RenderFormat::B8G8R8A8_UNORM:
+         case RenderFormat::R16G16_TYPELESS:
+@@ -654,6 +674,7 @@ namespace plume {
+         case RenderFormat::R8_SINT:
+             return 1;
+         case RenderFormat::BC1_TYPELESS:
++        case RenderFormat::ASTC_4x4_UNORM:
+         case RenderFormat::BC1_UNORM:
+         case RenderFormat::BC1_UNORM_SRGB:
+         case RenderFormat::BC2_TYPELESS:
+@@ -1035,6 +1056,7 @@ namespace plume {
+         uint32_t arraySize = UINT32_MAX;
+         uint32_t arrayIndex = 0;
+         RenderComponentMapping componentMapping;
++        bool stencilAspect = false; // view the stencil of a depth-stencil texture (sampled as uint)
+ 
+         RenderTextureViewDesc() = default;
+ 
+@@ -1266,6 +1288,11 @@ namespace plume {
+         uint32_t stencilReadMask = 0xFFFFFFFF;
+         uint32_t stencilWriteMask = 0xFFFFFFFF;
+         uint32_t stencilReference = 0;
++        // Back faces use these instead when set (Vulkan only).
++        bool stencilSeparateBackMasks = false;
++        uint32_t stencilBackReadMask = 0xFFFFFFFF;
++        uint32_t stencilBackWriteMask = 0xFFFFFFFF;
++        uint32_t stencilBackReference = 0;
+         RenderStencilFaceDesc stencilFrontFace;
+         RenderStencilFaceDesc stencilBackFace;
+         RenderMultisampling multisampling;
+diff --git a/plume_vulkan.cpp b/plume_vulkan.cpp
+index 194ed7f..f4c38de 100644
+--- a/plume_vulkan.cpp
++++ b/plume_vulkan.cpp
+@@ -6,15 +6,33 @@
+ //
+ 
+ #define VMA_IMPLEMENTATION
+-#define VOLK_IMPLEMENTATION 
++#include <TargetConditionals.h>
++#if !(defined(__APPLE__) && TARGET_OS_IPHONE)
++#define VOLK_IMPLEMENTATION
++#endif 
+ 
+ #include "plume_vulkan.h"
++#if defined(__APPLE__) && TARGET_OS_IPHONE
++#include <SDL3/SDL_vulkan.h>
++#endif
+ 
+ #include <algorithm>
+ #include <cmath>
+ #include <climits>
++#include <mutex>
+ #include <unordered_map>
+ 
++// vkCreate*/vkDestroy*/vkUpdateDescriptorSets require the VkDevice to be externally synchronized.
++// The command processor creates render targets while the render thread destroys the previous
++// resolution's images (a scale change frees them a frame later). Overlapping those calls crashes
++// in vkDestroyImageView (SIGSEGV), including under Steam's fossilize layer. Recursive because a
++// texture constructor calls createImageView.
++static std::recursive_mutex& VulkanDeviceMutex()
++{
++    static std::recursive_mutex mutex;
++    return mutex;
++}
++
+ #if DLSS_ENABLED
+ #   include "render/plume_dlss.h"
+ #endif
+@@ -143,6 +161,8 @@ namespace plume {
+             return VK_FORMAT_R8G8B8A8_UINT;
+         case RenderFormat::R8G8B8A8_SNORM:
+             return VK_FORMAT_R8G8B8A8_SNORM;
++        case RenderFormat::R10G10B10A2_SNORM:
++            return VK_FORMAT_A2B10G10R10_SNORM_PACK32;
+         case RenderFormat::R8G8B8A8_SINT:
+             return VK_FORMAT_R8G8B8A8_SINT;
+         case RenderFormat::B8G8R8A8_UNORM:
+@@ -961,6 +981,7 @@ namespace plume {
+     // VulkanTexture
+ 
+     VulkanTexture::VulkanTexture(VulkanDevice *device, VulkanPool *pool, const RenderTextureDesc &desc) {
++        std::lock_guard lock(VulkanDeviceMutex());
+         assert(device != nullptr);
+ 
+         this->device = device;
+@@ -994,6 +1015,12 @@ namespace plume {
+             imageInfo.flags |= VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
+         }
+ 
++#if defined(__APPLE__)
++        if (desc.dimension == RenderTextureDimension::TEXTURE_2D && !(desc.flags & (RenderTextureFlag::DEPTH_TARGET | RenderTextureFlag::RENDER_TARGET)) && desc.multisampling.sampleCount == 1) {
++            imageInfo.flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
++        }
++#endif
++
+         imageFormat = imageInfo.format;
+         fillSubresourceRange();
+ 
+@@ -1007,8 +1034,15 @@ namespace plume {
+ 
+         VkResult res = vmaCreateImage(device->allocator, &imageInfo, &createInfo, &vk, &allocation, &allocationInfo);
+         if (res != VK_SUCCESS) {
+-            fprintf(stderr, "vmaCreateImage failed with error code 0x%X.\n", res);
+-            return;
++            fprintf(stderr, "vmaCreateImage failed with error code 0x%X for format %d (flags=0x%X), falling back to RGBA8.\n", res, imageInfo.format, imageInfo.flags);
++            imageInfo.flags &= ~VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
++            imageInfo.format = VK_FORMAT_R8G8B8A8_UNORM;
++            imageFormat = imageInfo.format;
++            res = vmaCreateImage(device->allocator, &imageInfo, &createInfo, &vk, &allocation, &allocationInfo);
++            if (res != VK_SUCCESS) {
++                fprintf(stderr, "Fallback vmaCreateImage also failed: 0x%X\n", res);
++                return;
++            }
+         }
+ 
+         createImageView(imageInfo.format);
+@@ -1023,6 +1057,7 @@ namespace plume {
+     }
+ 
+     VulkanTexture::~VulkanTexture() {
++        std::lock_guard lock(VulkanDeviceMutex());
+         if (imageView != VK_NULL_HANDLE) {
+             vkDestroyImageView(device->vk, imageView, nullptr);
+         }
+@@ -1033,6 +1068,7 @@ namespace plume {
+     }
+     
+     void VulkanTexture::createImageView(VkFormat format) {
++        std::lock_guard lock(VulkanDeviceMutex());
+         VkImageView view = VK_NULL_HANDLE;
+         VkImageViewCreateInfo viewInfo = {};
+         viewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+@@ -1071,6 +1107,7 @@ namespace plume {
+     // VulkanTextureView
+ 
+     VulkanTextureView::VulkanTextureView(const VulkanTexture *texture, const RenderTextureViewDesc &desc) {
++        std::lock_guard lock(VulkanDeviceMutex());
+         assert(texture != nullptr);
+         assert(desc.mipSlice < texture->desc.mipLevels);
+         assert(desc.arrayIndex < texture->desc.arraySize);
+@@ -1090,7 +1127,7 @@ namespace plume {
+         viewInfo.components.g = toVk(desc.componentMapping.g);
+         viewInfo.components.b = toVk(desc.componentMapping.b);
+         viewInfo.components.a = toVk(desc.componentMapping.a);
+-        viewInfo.subresourceRange.aspectMask = toViewAspectFlags(texture->desc.flags);
++        viewInfo.subresourceRange.aspectMask = desc.stencilAspect ? VK_IMAGE_ASPECT_STENCIL_BIT : toViewAspectFlags(texture->desc.flags);
+         viewInfo.subresourceRange.baseMipLevel = desc.mipSlice;
+         viewInfo.subresourceRange.levelCount = mipLevels;
+         viewInfo.subresourceRange.baseArrayLayer = desc.arrayIndex;
+@@ -1104,6 +1141,7 @@ namespace plume {
+     }
+ 
+     VulkanTextureView::~VulkanTextureView() {
++        std::lock_guard lock(VulkanDeviceMutex());
+         if (vk != VK_NULL_HANDLE) {
+             vkDestroyImageView(texture->device->vk, vk, nullptr);
+         }
+@@ -1601,9 +1639,9 @@ namespace plume {
+         depthStencil.back.failOp = toVk(desc.stencilBackFace.failOp);
+         depthStencil.back.depthFailOp = toVk(desc.stencilBackFace.depthFailOp);
+         depthStencil.back.compareOp = toVk(desc.stencilBackFace.compareFunction);
+-        depthStencil.back.compareMask = desc.stencilReadMask;
+-        depthStencil.back.writeMask = desc.stencilWriteMask;
+-        depthStencil.back.reference = desc.stencilReference;
++        depthStencil.back.compareMask = desc.stencilSeparateBackMasks ? desc.stencilBackReadMask : desc.stencilReadMask;
++        depthStencil.back.writeMask = desc.stencilSeparateBackMasks ? desc.stencilBackWriteMask : desc.stencilWriteMask;
++        depthStencil.back.reference = desc.stencilSeparateBackMasks ? desc.stencilBackReference : desc.stencilReference;
+ 
+         thread_local std::vector<VkDynamicState> dynamicStates;
+         dynamicStates.clear();
+@@ -2016,6 +2054,7 @@ namespace plume {
+     }
+ 
+     void VulkanDescriptorSet::setDescriptor(uint32_t descriptorIndex, const VkDescriptorBufferInfo *bufferInfo, const VkDescriptorImageInfo *imageInfo, const VkBufferView *texelBufferView, void *pNext) {
++        std::lock_guard lock(VulkanDeviceMutex());
+         assert(descriptorIndex < setLayout->descriptorBindingIndices.size());
+ 
+         const uint32_t indexBase = setLayout->descriptorIndexBases[descriptorIndex];
+@@ -2096,8 +2135,8 @@ namespace plume {
+         }
+ #   elif defined(SDL_VULKAN_ENABLED)
+         VulkanInterface *renderInterface = commandQueue->device->renderInterface;
+-        SDL_bool sdlRes = SDL_Vulkan_CreateSurface(renderWindow, renderInterface->instance, &surface);
+-        if (sdlRes == SDL_FALSE) {
++        bool sdlRes = SDL_Vulkan_CreateSurface(renderWindow, renderInterface->instance, nullptr, &surface);
++        if (!sdlRes) {
+             fprintf(stderr, "SDL_Vulkan_CreateSurface failed with error %s.\n", SDL_GetError());
+             return;
+         }
+@@ -2486,6 +2525,7 @@ namespace plume {
+     }
+ 
+     void VulkanSwapChain::releaseImageViews() {
++        std::lock_guard lock(VulkanDeviceMutex());
+         for (VulkanTexture &texture : textures) {
+             if (texture.imageView != VK_NULL_HANDLE) {
+                 vkDestroyImageView(commandQueue->device->vk, texture.imageView, nullptr);
+@@ -2497,6 +2537,7 @@ namespace plume {
+     // VulkanFramebuffer
+     
+     VulkanFramebuffer::VulkanFramebuffer(VulkanDevice *device, const RenderFramebufferDesc &desc) {
++        std::lock_guard lock(VulkanDeviceMutex());
+         assert(device != nullptr);
+ 
+         this->device = device;
+@@ -2632,6 +2673,7 @@ namespace plume {
+     }
+ 
+     VulkanFramebuffer::~VulkanFramebuffer() {
++        std::lock_guard lock(VulkanDeviceMutex());
+         if (vk != VK_NULL_HANDLE) {
+             vkDestroyFramebuffer(device->vk, vk, nullptr);
+         }
+@@ -2869,6 +2911,17 @@ namespace plume {
+         vkCmdPipelineBarrier(vk, srcStageMask, dstStageMask, 0, 0, nullptr, uint32_t(bufferMemoryBarriers.size()), bufferMemoryBarriers.data(), uint32_t(imageMemoryBarriers.size()), imageMemoryBarriers.data());
+     }
+ 
++    void VulkanCommandList::globalMemoryBarrier() {
++        endActiveRenderPass();
++
++        VkMemoryBarrier memoryBarrier = {};
++        memoryBarrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
++        memoryBarrier.srcAccessMask = VK_ACCESS_HOST_WRITE_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
++        memoryBarrier.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_UNIFORM_READ_BIT |
++            VK_ACCESS_INDEX_READ_BIT | VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_INDIRECT_COMMAND_READ_BIT;
++        vkCmdPipelineBarrier(vk, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT | VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &memoryBarrier, 0, nullptr, 0, nullptr);
++    }
++
+     void VulkanCommandList::dispatch(uint32_t threadGroupCountX, uint32_t threadGroupCountY, uint32_t threadGroupCountZ) {
+         assert(activeComputePipelineLayout != nullptr);
+ 
+@@ -2935,7 +2988,7 @@ namespace plume {
+         }
+         case VulkanPipeline::Type::Graphics: {
+             const VulkanGraphicsPipeline *graphicsPipeline = static_cast<const VulkanGraphicsPipeline *>(interfacePipeline);
+-            vkCmdBindPipeline(vk, VK_PIPELINE_BIND_POINT_GRAPHICS, graphicsPipeline->vk);
++            if (graphicsPipeline->vk != VK_NULL_HANDLE) vkCmdBindPipeline(vk, VK_PIPELINE_BIND_POINT_GRAPHICS, graphicsPipeline->vk);
+             break;
+         }
+         case VulkanPipeline::Type::Raytracing: {
+@@ -3213,6 +3266,25 @@ namespace plume {
+             imageCopy.imageExtent.depth = srcLocation.placedFootprint.depth;
+             vkCmdCopyBufferToImage(vk, srcBuffer->vk, dstTexture->vk, toImageLayout(dstTexture->textureLayout), 1, &imageCopy);
+         }
++        else if ((dstLocation.type == RenderTextureCopyType::PLACED_FOOTPRINT) && (srcLocation.type == RenderTextureCopyType::SUBRESOURCE)) {
++            // Texture to buffer (readback).
++            assert(srcTexture != nullptr);
++            assert(dstBuffer != nullptr);
++
++            const uint32_t blockWidth = RenderFormatBlockWidth(srcTexture->desc.format);
++            VkBufferImageCopy imageCopy = {};
++            imageCopy.bufferOffset = dstLocation.placedFootprint.offset;
++            imageCopy.bufferRowLength = ((dstLocation.placedFootprint.rowWidth + blockWidth - 1) / blockWidth) * blockWidth;
++            imageCopy.bufferImageHeight = ((dstLocation.placedFootprint.height + blockWidth - 1) / blockWidth) * blockWidth;
++            imageCopy.imageSubresource.aspectMask = toAspectFlags(srcTexture->desc.format, srcTexture->desc.flags);
++            imageCopy.imageSubresource.baseArrayLayer = srcLocation.subresource.arrayIndex;
++            imageCopy.imageSubresource.layerCount = 1;
++            imageCopy.imageSubresource.mipLevel = srcLocation.subresource.mipLevel;
++            imageCopy.imageExtent.width = dstLocation.placedFootprint.width;
++            imageCopy.imageExtent.height = dstLocation.placedFootprint.height;
++            imageCopy.imageExtent.depth = dstLocation.placedFootprint.depth;
++            vkCmdCopyImageToBuffer(vk, srcTexture->vk, toImageLayout(srcTexture->textureLayout), dstBuffer->vk, 1, &imageCopy);
++        }
+         else {
+             VkImageCopy imageCopy = {};
+             imageCopy.srcSubresource.aspectMask = toAspectFlags(srcTexture->desc.format, srcTexture->desc.flags);
+@@ -4414,7 +4486,27 @@ namespace plume {
+ 
+     void VulkanDevice::release() {
+         if (allocator != VK_NULL_HANDLE) {
+-            vmaDestroyAllocator(allocator);
++            
++#if defined(__APPLE__) && TARGET_OS_IPHONE
++        if (pipelineCache != VK_NULL_HANDLE) {
++            if (const char* home = getenv("HOME"); home && *home) {
++                size_t dataSize = 0;
++                if (vkGetPipelineCacheData(vk, pipelineCache, &dataSize, nullptr) == VK_SUCCESS && dataSize > 0) {
++                    std::vector<uint8_t> data(dataSize);
++                    if (vkGetPipelineCacheData(vk, pipelineCache, &dataSize, data.data()) == VK_SUCCESS) {
++                        std::string cachePath = std::string(home) + "/Documents/vk_pipeline_cache.bin";
++                        if (FILE* cf = fopen(cachePath.c_str(), "wb")) {
++                            fwrite(data.data(), 1, dataSize, cf);
++                            fclose(cf);
++                        }
++                    }
++                }
++            }
++            vkDestroyPipelineCache(vk, pipelineCache, nullptr);
++        }
++#endif
++
++        vmaDestroyAllocator(allocator);
+             allocator = VK_NULL_HANDLE;
+         }
+ 
+@@ -4445,7 +4537,11 @@ namespace plume {
+ #else
+     VulkanInterface::VulkanInterface() {
+ #endif
++        #if defined(__APPLE__) && TARGET_OS_IPHONE
++        VkResult res = VK_SUCCESS;
++#else
+         VkResult res = volkInitialize();
++#endif
+         if (res != VK_SUCCESS) {
+             fprintf(stderr, "volkInitialize failed with error code 0x%X.\n", res);
+             return;
+@@ -4483,18 +4579,11 @@ namespace plume {
+ 
+ #   if SDL_VULKAN_ENABLED
+         // Push the extensions specified by SDL as required.
+-        // SDL2 has this awkward requirement for the window to pull the extensions from. 
+-        // This can be removed when upgrading to SDL3.
+-        if (sdlWindow != nullptr) {
+-            uint32_t sdlVulkanExtensionCount = 0;
+-            if (SDL_Vulkan_GetInstanceExtensions(sdlWindow, &sdlVulkanExtensionCount, nullptr)) {
+-                std::vector<char *> sdlVulkanExtensions;
+-                sdlVulkanExtensions.resize(sdlVulkanExtensionCount);
+-                if (SDL_Vulkan_GetInstanceExtensions(sdlWindow, &sdlVulkanExtensionCount, (const char **)(sdlVulkanExtensions.data()))) {
+-                    for (char *sdlVulkanExtension : sdlVulkanExtensions) {
+-                        requiredExtensions.insert(sdlVulkanExtension);
+-                    }
+-                }
++        uint32_t sdlVulkanExtensionCount = 0;
++        const char * const *sdlVulkanExtensions = SDL_Vulkan_GetInstanceExtensions(&sdlVulkanExtensionCount);
++        if (sdlVulkanExtensions != nullptr) {
++            for (uint32_t i = 0; i < sdlVulkanExtensionCount; i++) {
++                requiredExtensions.insert(sdlVulkanExtensions[i]);
+             }
+         }
+ #   endif
+@@ -4560,7 +4649,9 @@ namespace plume {
+             return;
+         }
+ 
++#if !(defined(__APPLE__) && TARGET_OS_IPHONE)
+         volkLoadInstance(instance);
++#endif
+ 
+         // Fill capabilities.
+         capabilities.shaderFormat = RenderShaderFormat::SPIRV;
+@@ -4620,3 +4711,15 @@ namespace plume {
+     }
+ #endif
+ };
++
++#if defined(__APPLE__) && TARGET_OS_IPHONE
++extern "C" {
++void vkCmdBuildAccelerationStructuresKHR(VkCommandBuffer, uint32_t, const VkAccelerationStructureBuildGeometryInfoKHR*, const VkAccelerationStructureBuildRangeInfoKHR* const*) {}
++void vkCmdTraceRaysKHR(VkCommandBuffer, const VkStridedDeviceAddressRegionKHR*, const VkStridedDeviceAddressRegionKHR*, const VkStridedDeviceAddressRegionKHR*, const VkStridedDeviceAddressRegionKHR*, uint32_t, uint32_t, uint32_t) {}
++VkResult vkCreateAccelerationStructureKHR(VkDevice, const VkAccelerationStructureCreateInfoKHR*, const VkAllocationCallbacks*, VkAccelerationStructureKHR*) { return VK_ERROR_FEATURE_NOT_PRESENT; }
++VkResult vkCreateRayTracingPipelinesKHR(VkDevice, VkDeferredOperationKHR, VkPipelineCache, uint32_t, const VkRayTracingPipelineCreateInfoKHR*, const VkAllocationCallbacks*, VkPipeline*) { return VK_ERROR_FEATURE_NOT_PRESENT; }
++void vkDestroyAccelerationStructureKHR(VkDevice, VkAccelerationStructureKHR, const VkAllocationCallbacks*) {}
++void vkGetAccelerationStructureBuildSizesKHR(VkDevice, VkAccelerationStructureBuildTypeKHR, const VkAccelerationStructureBuildGeometryInfoKHR*, const uint32_t*, VkAccelerationStructureBuildSizesInfoKHR*) {}
++VkResult vkGetRayTracingShaderGroupHandlesKHR(VkDevice, VkPipeline, uint32_t, uint32_t, size_t, void*) { return VK_ERROR_FEATURE_NOT_PRESENT; }
++}
++#endif
+diff --git a/plume_vulkan.h b/plume_vulkan.h
+index 73022bb..a579bb1 100644
+--- a/plume_vulkan.h
++++ b/plume_vulkan.h
+@@ -28,7 +28,12 @@
+ // For VK_KHR_portability_subset
+ #define VK_ENABLE_BETA_EXTENSIONS
+ 
++#include <TargetConditionals.h>
++#if defined(__APPLE__) && TARGET_OS_IPHONE
++#include <vulkan/vulkan.h>
++#else
+ #include <volk.h>
++#endif
+ 
+ #ifdef __clang__
+ #pragma clang diagnostic push
+@@ -310,6 +315,8 @@ namespace plume {
+         void begin() override;
+         void end() override;
+         void barriers(RenderBarrierStages stages, const RenderBufferBarrier *bufferBarriers, uint32_t bufferBarriersCount, const RenderTextureBarrier *textureBarriers, uint32_t textureBarriersCount) override;
++        void globalMemoryBarrier() override;
++        void splitRenderPass() override { endActiveRenderPass(); }
+         void dispatch(uint32_t threadGroupCountX, uint32_t threadGroupCountY, uint32_t threadGroupCountZ) override;
+         void traceRays(uint32_t width, uint32_t height, uint32_t depth, RenderBufferReference shaderBindingTable, const RenderShaderBindingGroupsInfo &shaderBindingGroupsInfo) override;
+         void drawInstanced(uint32_t vertexCountPerInstance, uint32_t instanceCount, uint32_t startVertexLocation, uint32_t startInstanceLocation) override;
+@@ -406,6 +413,7 @@ namespace plume {
+ 
+     struct VulkanDevice : RenderDevice {
+         VkDevice vk = VK_NULL_HANDLE;
++        VkPipelineCache pipelineCache = VK_NULL_HANDLE;
+         VulkanInterface *renderInterface = nullptr;
+         VkPhysicalDevice physicalDevice = VK_NULL_HANDLE;
+         VkPhysicalDeviceProperties physicalDeviceProperties = {};

@@ -1,4 +1,11 @@
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
+#ifdef __APPLE__
+#include <SDL3/SDL_metal.h>
+#endif
 #include "game_window.h"
+#include "imgui_menu.h"
 #include "cheats_menu.h"
 #include "settings_menu.h"
 #include <gpu/video.h>
@@ -315,6 +322,15 @@ void GameWindow::Init(const char* sdlVideoDriver)
         DWM_WINDOW_CORNER_PREFERENCE wcp = DWMWCP_DONOTROUND;
         DwmSetWindowAttribute(s_renderWindow, DWMWA_WINDOW_CORNER_PREFERENCE, &wcp, sizeof(wcp));
     }
+#elif defined(__APPLE__)
+    {
+        SDL_MetalView metalView = SDL_Metal_CreateView(s_pWindow);
+        void* metalLayer = SDL_Metal_GetLayer(metalView);
+        void* nativeWin = SDL_GetPointerProperty(windowProperties, SDL_PROP_WINDOW_UIKIT_WINDOW_POINTER, nullptr);
+        if (!nativeWin)
+            nativeWin = SDL_GetPointerProperty(windowProperties, SDL_PROP_WINDOW_COCOA_WINDOW_POINTER, nullptr);
+        s_renderWindow = { nativeWin, metalLayer };
+    }
 #elif defined(SDL_VULKAN_ENABLED)
     s_renderWindow = s_pWindow;
 #elif defined(__linux__)
@@ -336,6 +352,14 @@ void GameWindow::Init(const char* sdlVideoDriver)
 
     int pixelWidth = 0, pixelHeight = 0;
     SDL_GetWindowSizeInPixels(s_pWindow, &pixelWidth, &pixelHeight);
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+    if (pixelWidth > 0 && pixelHeight > 0) {
+        s_width = pixelWidth;
+        s_height = pixelHeight;
+        Config::WindowWidth = s_width;
+        Config::WindowHeight = s_height;
+    }
+#endif
     LOGF_UTILITY("Window: {}x{} screen coordinates, {}x{} pixels ({})", s_width, s_height, pixelWidth, pixelHeight,
         IsFullscreen() ? "fullscreen" : "windowed");
 
@@ -585,7 +609,7 @@ SDL_WindowFlags GameWindow::GetWindowFlags()
         flags |= SDL_WINDOW_FULLSCREEN;
 
 #ifdef SDL_VULKAN_ENABLED
-    flags |= SDL_WINDOW_VULKAN;
+    flags |= SDL_WINDOW_METAL;
 #endif
 
     return flags;

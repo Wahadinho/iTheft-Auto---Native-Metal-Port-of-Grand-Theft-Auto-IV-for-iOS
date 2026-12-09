@@ -1,4 +1,9 @@
 #include <cstdio>
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+#endif
+#endif
 #include <stdafx.h>
 #ifdef __x86_64__
 #include <cpuid.h>
@@ -403,8 +408,11 @@ static void InstallCrashHandler()
 static void InstallCrashHandler() {}
 #endif
 
-int main(int argc, char *argv[])
+#include <pthread.h>
+pthread_t g_mainPthread = nullptr;
+int RealMain(int argc, char *argv[])
 {
+    g_mainPthread = pthread_self();
     fprintf(stderr, "[boot] main\n");
 #ifdef _WIN32
     timeBeginPeriod(1);
@@ -425,6 +433,14 @@ int main(int argc, char *argv[])
     bool graphicsApiRetry = false;
     const char *sdlVideoDriver = nullptr;
 
+#if defined(__APPLE__)
+    setenv("MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS", "1", 1);
+    setenv("MVK_CONFIG_FULL_IMAGE_VIEW_SWIZZLE", "1", 0);
+#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+    setenv("MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS", "0", 1);
+    setenv("MVK_CONFIG_MAX_ACTIVE_METAL_COMMAND_BUFFERS_PER_QUEUE", "4", 1);
+#endif
+#endif
     for (uint32_t i = 1; i < argc; i++)
     {
         useDefaultWorkingDirectory = useDefaultWorkingDirectory || (strcmp(argv[i], "--use-cwd") == 0);
@@ -455,6 +471,14 @@ int main(int argc, char *argv[])
     }
 
     Config::Load();
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+    Config::AdrenoGmemRendering = true;
+    Config::EdgeAntiAliasing = false;
+    Config::ShadowFiltering = false;
+    Config::AnisotropicFiltering = 1;
+    // Keep full 720p (ResolutionScale = 1.0)
+    setenv("RELIBERTY_XENOS_SHADOW_MAP_SCALE", "0.5", 1);
+#endif
     App::s_isSkipIntro = App::s_isSkipIntro || Config::SkipIntro;
 
     // Turnip (Adreno): render directly to memory instead of binning into GMEM. The translated
@@ -471,6 +495,9 @@ int main(int argc, char *argv[])
     if (Config::ShowConsole)
         os::process::ShowConsole();
     LOGN_WARNING("Host Startup");
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+    SDL_Init(SDL_INIT_VIDEO);
+#endif
     HostStartup();
 
     if (GetGameFilesPath().empty())
@@ -503,6 +530,15 @@ int main(int argc, char *argv[])
 
     GuestThread::Start({ entry, 0, 0, 0 });
 
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+    extern void PumpSdlEventsIfNeeded();
+    while (true)
+    {
+        PumpSdlEventsIfNeeded();
+        std::this_thread::sleep_for(std::chrono::milliseconds(8));
+    }
+#endif
+
     return 0;
 }
 
@@ -514,3 +550,16 @@ GUEST_FUNCTION_STUB(__imp___snwprintf);
 GUEST_FUNCTION_STUB(__imp__vswprintf);
 GUEST_FUNCTION_STUB(__imp___vscwprintf);
 GUEST_FUNCTION_STUB(__imp__swprintf);
+
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+#include <SDL3/SDL_main.h>
+int main(int argc, char *argv[])
+{
+    return SDL_RunApp(argc, argv, RealMain, nullptr);
+}
+#else
+int main(int argc, char *argv[])
+{
+    return RealMain(argc, argv);
+}
+#endif

@@ -1,3 +1,8 @@
+#ifdef __APPLE__
+#define XENOS_CREATE_SHADER(NAME) ::g_device->createShader(g_##NAME##_air, sizeof(g_##NAME##_air), "shaderMain", RenderShaderFormat::METAL)
+#else
+#define XENOS_CREATE_SHADER(NAME) ::g_device->createShader(g_##NAME##_spirv, sizeof(g_##NAME##_spirv), "shaderMain", RenderShaderFormat::SPIRV)
+#endif
 // Xenos command stream -> video.cpp renderer bridge. Included at the end of video.cpp so it can use
 // the renderer's internals.
 //
@@ -30,7 +35,7 @@ namespace XenosBridge
     static float g_resolutionScale = 0.0f;
     static float SnapResolutionScale(float value)
     {
-        static constexpr float kScales[] = { 1.0f, 1.5f, 2.0f, 3.0f };
+        static constexpr float kScales[] = { 0.75f, 0.85f, 1.0f, 1.5f, 2.0f, 3.0f };
         float best = 1.0f;
         for (float candidate : kScales)
             if (std::fabs(candidate - value) < std::fabs(best - value))
@@ -40,7 +45,14 @@ namespace XenosBridge
     static float ResolutionScale()
     {
         if (g_resolutionScale == 0.0f)
+        {
+#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+            g_resolutionScale = SnapResolutionScale(float(Config::ResolutionScale));
+            fprintf(stderr, "[Xenos] ResolutionScale=%.2f\n", g_resolutionScale);
+#else
             g_resolutionScale = SnapResolutionScale(Config::ResolutionScale);
+#endif
+        }
         return g_resolutionScale;
     }
     // Host size of a guest size: rounded up, so fractional scales cover the whole guest area.
@@ -265,8 +277,10 @@ namespace XenosBridge
         auto& surface = g_surfaces[key];
         if (surface == nullptr)
         {
-            surface = CreateHostSurface(pitch, SurfaceHeight(pitch), ConvertColorFormat(format), format, ResolutionScale());
-            LOGF_IMPL(Utility, "Xenos", "color surface edram=0x{:X} format={} {}x{}", info & 0xFFF, format, pitch, SurfaceHeight(pitch));
+            const RenderFormat hostFormat = ConvertColorFormat(format);
+            const uint32_t height = (pitch == 1280 && hostFormat != RenderFormat::R32_FLOAT) ? 720 : SurfaceHeight(pitch);
+            surface = CreateHostSurface(pitch, height, hostFormat, format, ResolutionScale());
+            LOGF_IMPL(Utility, "Xenos", "color surface edram=0x{:X} format={} {}x{}", info & 0xFFF, format, pitch, height);
         }
         return surface;
     }
@@ -281,8 +295,9 @@ namespace XenosBridge
         auto& surface = g_surfaces[key];
         if (surface == nullptr)
         {
-            surface = CreateHostSurface(pitch, SurfaceHeight(pitch), RenderFormat::D32_FLOAT_S8_UINT, (info >> 16) & 1, ResolutionScale());
-            LOGF_IMPL(Utility, "Xenos", "depth surface edram=0x{:X} {}x{}", info & 0xFFF, pitch, SurfaceHeight(pitch));
+            const uint32_t height = (pitch == 1280) ? 720 : SurfaceHeight(pitch);
+            surface = CreateHostSurface(pitch, height, RenderFormat::D32_FLOAT_S8_UINT, (info >> 16) & 1, ResolutionScale());
+            LOGF_IMPL(Utility, "Xenos", "depth surface edram=0x{:X} {}x{}", info & 0xFFF, pitch, height);
         }
         return surface;
     }
@@ -297,10 +312,11 @@ namespace XenosBridge
     {
         static const float s_override = []
         {
-            const char* v = Debug::Get("XENOS_SHADOW_MAP_SCALE");
-            return v != nullptr ? std::clamp(float(atof(v)), 0.0f, 4.0f) : -1.0f;
+            const char* v = getenv("RELIBERTY_XENOS_SHADOW_MAP_SCALE");
+            if (v == nullptr) v = Debug::Get("XENOS_SHADOW_MAP_SCALE");
+            return v != nullptr ? std::clamp(float(atof(v)), 0.25f, 4.0f) : -1.0f;
         }();
-        if (s_override >= 1.0f)
+        if (s_override > 0.0f)
             return s_override;
         if (s_override == 0.0f)
             return ResolutionScale();
@@ -322,6 +338,16 @@ namespace XenosBridge
     // stand-ins. Deciding per draw by state missed the colour-mode casters (issue #48).
     enum class SunShadowPass { None, Casters, Conversion, Done };
     static SunShadowPass g_sunShadowPass = SunShadowPass::None;
+    static bool g_hasSunShadowMap = false;
+    static uint32_t g_sunShadowFrame = 0;
+    static bool SkipSunShadowThisFrame()
+    {
+#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+        return Config::SunShadow30Hz && g_hasSunShadowMap && (g_sunShadowFrame & 1u) == 0u;
+#else
+        return false;
+#endif
+    }
     static GuestSurface* g_sunShadowDepth = nullptr; // the scene depth surface the pass cleared
     static std::unordered_map<GuestSurface*, GuestSurface*> g_shadowTargets; // scene surface -> stand-in
     // Set for the BindSurfaces call of a shadow draw, then cleared. The render thread's binding
@@ -334,7 +360,8 @@ namespace XenosBridge
         auto& target = g_shadowTargets[scene];
         if (target == nullptr)
         {
-            target = CreateHostSurface(scene->width, scene->height, scene->format, scene->guestFormat, ShadowMapScale());
+            const uint32_t shH = (scene->width == 1280) ? 1280 : scene->height;
+            target = CreateHostSurface(scene->width, shH, scene->format, scene->guestFormat, ShadowMapScale());
             LOGF_IMPL(Utility, "Xenos", "sun shadow stand-in {}x{} format {} at scale {} (scene {})", scene->width, scene->height,
                 int(scene->format), ShadowMapScale(), ResolutionScale());
         }
@@ -343,7 +370,7 @@ namespace XenosBridge
 
     static bool SunShadowSurface(GuestSurface* surface)
     {
-        return surface != nullptr && surface->width == 1280 && surface->height == 1280;
+        return surface != nullptr && surface->width == 1280 && (surface->height == 1280 || surface->height == 720);
     }
 
     // The whole square shadow map (a clear, including the 640x640 4x view doubled onto it, or a
@@ -363,6 +390,7 @@ namespace XenosBridge
         {
             g_sunShadowPass = SunShadowPass::Casters;
             g_sunShadowDepth = depth;
+            ++g_sunShadowFrame;
         }
         return depth == g_sunShadowDepth && ShadowSeparate() ? ShadowTarget(depth) : depth;
     }
@@ -778,6 +806,229 @@ namespace XenosBridge
         uint32_t bytesPerBlock;
     };
 
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
+
+static bool BC1HasPunchThroughAlpha(const uint8_t* raw, size_t byteSize, uint32_t endian)
+{
+    if (endian != 0 && endian != 1)
+        return true;
+    for (size_t off = 0; off + 8 <= byteSize; off += 8) {
+        const uint8_t* s = raw + off;
+        uint16_t c0 = (endian == 1) ? uint16_t((s[0] << 8) | s[1]) : uint16_t(s[0] | (s[1] << 8));
+        uint16_t c1 = (endian == 1) ? uint16_t((s[2] << 8) | s[3]) : uint16_t(s[2] | (s[3] << 8));
+        if (c0 <= c1) {
+            uint16_t b0 = (endian == 1) ? uint16_t((s[4] << 8) | s[5]) : uint16_t(s[4] | (s[5] << 8));
+            uint16_t b1 = (endian == 1) ? uint16_t((s[6] << 8) | s[7]) : uint16_t(s[6] | (s[7] << 8));
+            uint32_t bits = uint32_t(b0) | (uint32_t(b1) << 16);
+            if (((bits & (bits >> 1)) & 0x55555555u) != 0)
+                return true;
+        }
+    }
+    return false;
+}
+
+static uint8_t* TranscodeBC1ToASTC4x4(const uint8_t* untiled, uint32_t w, uint32_t h, uint32_t& outSize, uint32_t& outPitch)
+{
+    const uint32_t bw = (w + 3) / 4, bh = (h + 3) / 4;
+    outPitch = bw * 4;
+    outSize = bw * bh * 16;
+    uint8_t* dst = reinterpret_cast<uint8_t*>(g_intermediaryUploadAllocator.allocate(outSize));
+    static constexpr uint32_t kBC1ToASTC[4] = { 0, 3, 1, 2 };
+    for (uint32_t i = 0; i < bw * bh; ++i) {
+        const uint8_t* s = untiled + size_t(i) * 8;
+        uint16_t c0 = uint16_t(s[0] | (s[1] << 8));
+        uint16_t c1 = uint16_t(s[2] | (s[3] << 8));
+        uint8_t r0 = uint8_t(((c0 >> 11) & 31) * 255 / 31);
+        uint8_t g0 = uint8_t(((c0 >> 5) & 63) * 255 / 63);
+        uint8_t b0 = uint8_t((c0 & 31) * 255 / 31);
+        uint8_t r1 = uint8_t(((c1 >> 11) & 31) * 255 / 31);
+        uint8_t g1 = uint8_t(((c1 >> 5) & 63) * 255 / 63);
+        uint8_t b1 = uint8_t((c1 & 31) * 255 / 31);
+        uint32_t bits = uint32_t(s[4]) | (uint32_t(s[5]) << 8) | (uint32_t(s[6]) << 16) | (uint32_t(s[7]) << 24);
+        // ASTC 4x4 block mode 0x042 (W=4, H=4, D=0, H=0, R=4 -> 2-bit weights 0..3), 1 partition, CEM=8 (LDR RGB direct)
+        uint64_t lo = 0x042ull | (8ull << 13) |
+            (uint64_t(r0) << 17) | (uint64_t(r1) << 25) |
+            (uint64_t(g0) << 33) | (uint64_t(g1) << 41) |
+            (uint64_t(b0) << 49) | (uint64_t(b1) << 57);
+        uint64_t hi = uint64_t(b1 >> 7);
+        uint32_t wBits = 0;
+        if (c0 > c1) {
+            for (int p = 0; p < 16; ++p) {
+                uint32_t wv = kBC1ToASTC[(bits >> (2 * p)) & 3];
+                wBits |= ((wv & 1u) << (31 - 2 * p)) | (((wv >> 1) & 1u) << (30 - 2 * p));
+            }
+        } else {
+            // Lower mip edge case: c0 <= c1 -> map idx 0->0, 1->3, 2->1 (midpoint approx), 3->0
+            static constexpr uint32_t kBC1AlphaApprox[4] = { 0, 3, 1, 0 };
+            for (int p = 0; p < 16; ++p) {
+                uint32_t wv = kBC1AlphaApprox[(bits >> (2 * p)) & 3];
+                wBits |= ((wv & 1u) << (31 - 2 * p)) | (((wv >> 1) & 1u) << (30 - 2 * p));
+            }
+        }
+        hi |= (uint64_t(wBits) << 32);
+        memcpy(dst + size_t(i) * 16, &lo, 8);
+        memcpy(dst + size_t(i) * 16 + 8, &hi, 8);
+    }
+    return dst;
+}
+
+static uint8_t* DecodeBC1To565(const uint8_t* untiled, uint32_t w, uint32_t h, uint32_t& outSize, uint32_t& outPitch)
+{
+    const uint32_t bw = (w + 3) / 4, bh = (h + 3) / 4;
+    const uint32_t decW = bw * 4, decH = bh * 4;
+    outPitch = decW;
+    outSize = decW * decH * 2;
+    uint16_t* dst565 = reinterpret_cast<uint16_t*>(g_intermediaryUploadAllocator.allocate(outSize));
+    for (uint32_t by = 0; by < bh; ++by) {
+        for (uint32_t bx = 0; bx < bw; ++bx) {
+            const uint8_t* s = untiled + (size_t(by) * bw + bx) * 8;
+            uint16_t* d = dst565 + size_t(by * 4) * decW + size_t(bx * 4);
+            uint16_t c0 = uint16_t(s[0] | (s[1] << 8));
+            uint16_t c1 = uint16_t(s[2] | (s[3] << 8));
+            uint16_t r0 = (c0 >> 11) & 31, g0 = (c0 >> 5) & 63, b0 = c0 & 31;
+            uint16_t r1 = (c1 >> 11) & 31, g1 = (c1 >> 5) & 63, b1 = c1 & 31;
+            uint16_t col[4];
+            col[0] = c0;
+            col[1] = c1;
+            if (c0 > c1) {
+                col[2] = uint16_t((((2 * r0 + r1 + 1) / 3) << 11) | (((2 * g0 + g1 + 1) / 3) << 5) | ((2 * b0 + b1 + 1) / 3));
+                col[3] = uint16_t((((r0 + 2 * r1 + 1) / 3) << 11) | (((g0 + 2 * g1 + 1) / 3) << 5) | ((b0 + 2 * b1 + 1) / 3));
+            } else {
+                col[2] = uint16_t((((r0 + r1) >> 1) << 11) | (((g0 + g1) >> 1) << 5) | ((b0 + b1) >> 1));
+                col[3] = 0;
+            }
+            uint32_t bits = uint32_t(s[4]) | (uint32_t(s[5]) << 8) | (uint32_t(s[6]) << 16) | (uint32_t(s[7]) << 24);
+            for (int py = 0; py < 4; ++py) {
+                uint16_t* row = d + py * decW;
+                for (int px = 0; px < 4; ++px)
+                    row[px] = col[(bits >> (2 * (py * 4 + px))) & 3];
+            }
+        }
+    }
+    return reinterpret_cast<uint8_t*>(dst565);
+}
+
+static void DecodeBC1Block(const uint8_t* src, uint8_t* dst, size_t dstPitch)
+{
+    uint16_t c0 = src[0] | (src[1] << 8);
+    uint16_t c1 = src[2] | (src[3] << 8);
+    uint8_t r[4], g[4], b[4], a[4] = { 255, 255, 255, 255 };
+    r[0] = ((c0 >> 11) & 31) * 255 / 31; g[0] = ((c0 >> 5) & 63) * 255 / 63; b[0] = (c0 & 31) * 255 / 31;
+    r[1] = ((c1 >> 11) & 31) * 255 / 31; g[1] = ((c1 >> 5) & 63) * 255 / 63; b[1] = (c1 & 31) * 255 / 31;
+    if (c0 > c1) {
+        r[2] = (2 * r[0] + r[1]) / 3; g[2] = (2 * g[0] + g[1]) / 3; b[2] = (2 * b[0] + b[1]) / 3;
+        r[3] = (r[0] + 2 * r[1]) / 3; g[3] = (g[0] + 2 * g[1]) / 3; b[3] = (b[0] + 2 * b[1]) / 3;
+    } else {
+        r[2] = (r[0] + r[1]) / 2; g[2] = (g[0] + g[1]) / 2; b[2] = (b[0] + b[1]) / 2;
+        r[3] = 0; g[3] = 0; b[3] = 0; a[3] = 0;
+    }
+    uint32_t bits = src[4] | (src[5] << 8) | (src[6] << 16) | (src[7] << 24);
+    for (int py = 0; py < 4; ++py) {
+        for (int px = 0; px < 4; ++px) {
+            int idx = (bits >> (2 * (py * 4 + px))) & 3;
+            uint8_t* p = dst + py * dstPitch + px * 4;
+            p[0] = r[idx]; p[1] = g[idx]; p[2] = b[idx]; p[3] = a[idx];
+        }
+    }
+}
+
+static void DecodeBCAlphaBlock(const uint8_t* src, uint8_t* dst, size_t dstPitch, int channelOffset)
+{
+    uint8_t a[8];
+    a[0] = src[0]; a[1] = src[1];
+    if (a[0] > a[1]) {
+        for (int i = 1; i <= 6; ++i) a[i + 1] = ((7 - i) * a[0] + i * a[1]) / 7;
+    } else {
+        for (int i = 1; i <= 4; ++i) a[i + 1] = ((5 - i) * a[0] + i * a[1]) / 5;
+        a[6] = 0; a[7] = 255;
+    }
+    uint64_t bits = 0;
+    for (int i = 0; i < 6; ++i) bits |= uint64_t(src[2 + i]) << (8 * i);
+    for (int py = 0; py < 4; ++py) {
+        for (int px = 0; px < 4; ++px) {
+            int idx = (bits >> (3 * (py * 4 + px))) & 7;
+            dst[py * dstPitch + px * 4 + channelOffset] = a[idx];
+        }
+    }
+}
+
+
+static void ApplyCPUSwizzleRGBA8(uint8_t* rgba, size_t byteSize, uint32_t swizzle, uint32_t endian, bool was8888)
+{
+    const uint32_t s[4] = { swizzle & 7u, (swizzle >> 3) & 7u, (swizzle >> 6) & 7u, (swizzle >> 9) & 7u };
+    for (size_t i = 0; i + 4 <= byteSize; i += 4)
+    {
+        uint8_t ch[4] = { rgba[i + 0], rgba[i + 1], rgba[i + 2], rgba[i + 3] };
+        if (was8888)
+        {
+            // Big-endian ARGB -> after endian=2 swap is [B,G,R,A], Xenos X,Y,Z,W expects [A,R,G,B]
+            std::array<uint8_t, 4> tmp = (endian == 2) ? std::array<uint8_t, 4>{ ch[3], ch[2], ch[1], ch[0] } : std::array<uint8_t, 4>{ ch[0], ch[1], ch[2], ch[3] };
+            memcpy(ch, tmp.data(), 4);
+        }
+        const uint8_t src[6] = { ch[0], ch[1], ch[2], ch[3], 0, 255 };
+        rgba[i + 0] = src[s[0] < 6 ? s[0] : 5];
+        rgba[i + 1] = src[s[1] < 6 ? s[1] : 5];
+        rgba[i + 2] = src[s[2] < 6 ? s[2] : 5];
+        rgba[i + 3] = src[s[3] < 6 ? s[3] : 5];
+    }
+}
+
+static uint8_t* DecodeBCToRGBA8IfNeeded(RenderFormat fmt, const uint8_t* untiled, uint32_t w, uint32_t h, uint32_t& outSize, uint32_t& outPitch)
+{
+#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+
+    if (fmt != RenderFormat::BC1_UNORM && fmt != RenderFormat::BC2_UNORM &&
+        fmt != RenderFormat::BC3_UNORM && fmt != RenderFormat::BC4_UNORM && fmt != RenderFormat::BC5_UNORM)
+        return nullptr;
+    const uint32_t bw = (w + 3) / 4, bh = (h + 3) / 4;
+    const uint32_t decW = bw * 4, decH = bh * 4;
+    outPitch = decW;
+    outSize = decW * decH * 4;
+    uint8_t* rgba = reinterpret_cast<uint8_t*>(g_intermediaryUploadAllocator.allocate(outSize));
+    memset(rgba, 255, outSize);
+    const size_t pitchBytes = size_t(decW) * 4;
+    const size_t blockBytes = (fmt == RenderFormat::BC1_UNORM || fmt == RenderFormat::BC4_UNORM) ? 8 : 16;
+    for (uint32_t by = 0; by < bh; ++by) {
+        for (uint32_t bx = 0; bx < bw; ++bx) {
+            const uint8_t* s = untiled + (size_t(by) * bw + bx) * blockBytes;
+            uint8_t* d = rgba + size_t(by * 4) * pitchBytes + size_t(bx * 4) * 4;
+            if (fmt == RenderFormat::BC1_UNORM) {
+                DecodeBC1Block(s, d, pitchBytes);
+            } else if (fmt == RenderFormat::BC2_UNORM) {
+                DecodeBC1Block(s + 8, d, pitchBytes);
+                for (int py = 0; py < 4; ++py) {
+                    uint16_t rowA = s[py * 2] | (s[py * 2 + 1] << 8);
+                    for (int px = 0; px < 4; ++px)
+                        d[py * pitchBytes + px * 4 + 3] = ((rowA >> (px * 4)) & 0xF) * 17;
+                }
+            } else if (fmt == RenderFormat::BC3_UNORM) {
+                DecodeBC1Block(s + 8, d, pitchBytes);
+                DecodeBCAlphaBlock(s, d, pitchBytes, 3);
+            } else if (fmt == RenderFormat::BC4_UNORM) {
+                DecodeBCAlphaBlock(s, d, pitchBytes, 0);
+                for (int py = 0; py < 4; ++py)
+                    for (int px = 0; px < 4; ++px) {
+                        uint8_t v = d[py * pitchBytes + px * 4];
+                        d[py * pitchBytes + px * 4 + 1] = v;
+                        d[py * pitchBytes + px * 4 + 2] = v;
+                    }
+            } else if (fmt == RenderFormat::BC5_UNORM) {
+                DecodeBCAlphaBlock(s, d, pitchBytes, 0);
+                DecodeBCAlphaBlock(s + 8, d, pitchBytes, 1);
+                for (int py = 0; py < 4; ++py)
+                    for (int px = 0; px < 4; ++px)
+                        d[py * pitchBytes + px * 4 + 2] = 0;
+            }
+        }
+    }
+    return rgba;
+#else
+    return nullptr;
+#endif
+}
+
     static bool GetTextureFormat(uint32_t format, TextureFormatInfo& info)
     {
         switch (format)
@@ -930,7 +1181,7 @@ namespace XenosBridge
             static std::unique_ptr<RenderShader> s_shader;
             static std::unordered_map<RenderFormat, std::unique_ptr<RenderPipeline>> s_pipelines;
             if (s_shader == nullptr)
-                s_shader = ::g_device->createShader(g_xenos_downsample_ps_spirv, sizeof(g_xenos_downsample_ps_spirv), "shaderMain", RenderShaderFormat::SPIRV);
+                s_shader = XENOS_CREATE_SHADER(xenos_downsample_ps);
             auto& pipeline = s_pipelines[args.texture->format];
             if (pipeline == nullptr)
             {
@@ -1340,7 +1591,7 @@ namespace XenosBridge
         auto& s_framebuffers = g_depthToColorFramebuffers;
         if (s_pipeline == nullptr)
         {
-            s_shader = ::g_device->createShader(g_xenos_depth_to_color_ps_spirv, sizeof(g_xenos_depth_to_color_ps_spirv), "shaderMain", RenderShaderFormat::SPIRV);
+            s_shader = XENOS_CREATE_SHADER(xenos_depth_to_color_ps);
             RenderGraphicsPipelineDesc desc;
             desc.pipelineLayout = g_pipelineLayout.get();
             desc.vertexShader = g_copyShader.get();
@@ -1409,7 +1660,7 @@ namespace XenosBridge
         static std::unordered_map<const RenderTexture*, std::unique_ptr<RenderFramebuffer>> s_framebuffers;
         if (s_pipeline == nullptr)
         {
-            s_shader = ::g_device->createShader(g_xenos_edge_codes_ps_spirv, sizeof(g_xenos_edge_codes_ps_spirv), "shaderMain", RenderShaderFormat::SPIRV);
+            s_shader = XENOS_CREATE_SHADER(xenos_edge_codes_ps);
             RenderGraphicsPipelineDesc desc;
             desc.pipelineLayout = g_pipelineLayout.get();
             desc.vertexShader = g_copyShader.get();
@@ -1734,7 +1985,7 @@ namespace XenosBridge
         };
         static std::unordered_map<RenderFormat, Pipelines> s_pipelines;
         if (s_shader == nullptr)
-            s_shader = ::g_device->createShader(g_xenos_taa_ps_spirv, sizeof(g_xenos_taa_ps_spirv), "shaderMain", RenderShaderFormat::SPIRV);
+            s_shader = XENOS_CREATE_SHADER(xenos_taa_ps);
         const RenderFormat format = args.target->format;
         auto& pipelines = s_pipelines[format];
         if (pipelines.taa == nullptr)
@@ -2345,7 +2596,7 @@ namespace XenosBridge
             ++g_unsupportedTextures;
             static std::unordered_set<uint32_t> s_reported;
             const uint32_t reason = (dimension << 8) | format;
-            if (g_debug && s_reported.insert(reason).second && s_reported.size() < 40)
+            if (s_reported.insert(reason).second && s_reported.size() < 40)
                 LOGF_IMPL(Utility, "Xenos", "unsupported texture: slot {} dimension {} format {} address 0x{:08X} fetch {:08X} {:08X} {:08X} {:08X} {:08X} {:08X}",
                     slot, dimension, format, address, fetch[0], fetch[1], fetch[2], fetch[3], fetch[4], fetch[5]);
             return nullptr;
@@ -2487,15 +2738,23 @@ namespace XenosBridge
         if (cached.texture == nullptr)
         {
             auto texture = g_userHeap.AllocPhysical<GuestTexture>(ResourceType::Texture);
-            texture->textureHolder = ::g_device->createTexture(RenderTextureDesc::Texture2D(width, height, mipLevels, info.format));
+            RenderFormat actualFormat = info.format;
+#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+            if (actualFormat == RenderFormat::BC1_UNORM)
+                actualFormat = BC1HasPunchThroughAlpha(source, sourceSize, endian) ? RenderFormat::R8G8B8A8_UNORM : RenderFormat::B5G6R5_UNORM;
+            else if (actualFormat == RenderFormat::BC2_UNORM ||
+                actualFormat == RenderFormat::BC3_UNORM || actualFormat == RenderFormat::BC4_UNORM || actualFormat == RenderFormat::BC5_UNORM)
+                actualFormat = RenderFormat::R8G8B8A8_UNORM;
+#endif
+            texture->textureHolder = ::g_device->createTexture(RenderTextureDesc::Texture2D(width, height, mipLevels, actualFormat));
             texture->texture = texture->textureHolder.get();
             texture->width = width;
             texture->height = height;
-            texture->format = info.format;
+            texture->format = actualFormat;
             texture->viewDimension = RenderTextureViewDimension::TEXTURE_2D;
             RenderTextureViewDesc viewDesc;
             viewDesc.dimension = RenderTextureViewDimension::TEXTURE_2D;
-            viewDesc.format = info.format;
+            viewDesc.format = actualFormat;
             viewDesc.mipLevels = mipLevels;
             viewDesc.componentMapping = RenderComponentMapping(ConvertSwizzle(swizzle), ConvertSwizzle(swizzle >> 3),
                 ConvertSwizzle(swizzle >> 6), ConvertSwizzle(swizzle >> 9));
@@ -2537,7 +2796,12 @@ namespace XenosBridge
                 output[0], output[1], output[2], output[3], output[4], output[5], output[6], output[7]);
         }
 
-        UploadArgs args{ cached.texture, output, uint32_t(outputSize), blocksX * info.blockSize };
+        uint32_t upSize0 = uint32_t(outputSize), upPitch0 = blocksX * info.blockSize;
+        if (cached.texture->format == RenderFormat::B5G6R5_UNORM)
+            output = DecodeBC1To565(output, width, height, upSize0, upPitch0);
+        else if (uint8_t* decoded0 = DecodeBCToRGBA8IfNeeded(info.format, output, width, height, upSize0, upPitch0))
+            output = decoded0;
+        UploadArgs args{ cached.texture, output, upSize0, upPitch0 };
         RenderCommand cmd;
         cmd.type = RenderCommandType::XenosUploadTexture;
         cmd.xenos.args = g_intermediaryUploadAllocator.allocate(&args, sizeof(args));
@@ -2580,7 +2844,12 @@ namespace XenosBridge
                     memcpy(row, levelSwapped.data() + size_t(y) * levelPitch * info.bytesPerBlock, size_t(levelBlocksX) * info.bytesPerBlock);
                 }
             }
-            UploadArgs levelArgs{ cached.texture, levelOutput, uint32_t(levelOutputSize), levelBlocksX * info.blockSize, level, levelWidth, levelHeight };
+            uint32_t upSizeM = uint32_t(levelOutputSize), upPitchM = levelBlocksX * info.blockSize;
+            if (cached.texture->format == RenderFormat::B5G6R5_UNORM)
+                levelOutput = DecodeBC1To565(levelOutput, levelWidth, levelHeight, upSizeM, upPitchM);
+            else if (uint8_t* decodedM = DecodeBCToRGBA8IfNeeded(info.format, levelOutput, levelWidth, levelHeight, upSizeM, upPitchM))
+                levelOutput = decodedM;
+            UploadArgs levelArgs{ cached.texture, levelOutput, upSizeM, upPitchM, level, levelWidth, levelHeight };
             RenderCommand levelCmd;
             levelCmd.type = RenderCommandType::XenosUploadTexture;
             levelCmd.xenos.args = g_intermediaryUploadAllocator.allocate(&levelArgs, sizeof(levelArgs));
@@ -4302,6 +4571,12 @@ namespace XenosBridge
         GuestSurface* surface = fromDepth ? GetDepthSurface() : GetColorSurface(source);
         if (surface == nullptr)
             return;
+        if (Config::DisableCarReflections || (Config::Reflections30Hz && (g_frameIndex & 1u) != 0u))
+        {
+            const uint32_t rPitch = Reg(RB_SURFACE_INFO) & 0x3FFF;
+            if (rPitch == 280 || rPitch == 160)
+                return;
+        }
         const uint32_t tl = Reg(PA_SC_WINDOW_SCISSOR_TL), br = Reg(PA_SC_WINDOW_SCISSOR_BR);
         const RenderRect rect(int32_t(tl & 0x7FFF), int32_t((tl >> 16) & 0x7FFF), int32_t(br & 0x7FFF), int32_t((br >> 16) & 0x7FFF));
         // The sun shadow pass (issue #48): the depth resolve of the whole square map ends the
@@ -4314,6 +4589,10 @@ namespace XenosBridge
         if (shadowDepthResolve || shadowMapResolve)
         {
             g_sunShadowPass = shadowDepthResolve ? SunShadowPass::Conversion : SunShadowPass::Done;
+            if (SkipSunShadowThisFrame())
+                return;
+            if (shadowMapResolve)
+                g_hasSunShadowMap = true;
             if (auto it = g_shadowTargets.find(surface); ShadowSeparate() && it != g_shadowTargets.end())
                 surface = it->second;
         }
@@ -4403,7 +4682,8 @@ namespace XenosBridge
             }
         }
         static const bool s_noColorClears = Debug::Get("XENOS_NO_COLOR_CLEARS") != nullptr;
-        args.clearColor = clearColor && !s_noColorClears && !fromDepth; // the source surface is cleared as color
+        const bool isPartialTileBand = (args.rect.left == 0 && args.rect.right >= 1280 && (args.rect.bottom - args.rect.top) <= 256);
+        args.clearColor = clearColor && !s_noColorClears && !fromDepth && !isPartialTileBand; // skip redundant 3-band EDRAM post-resolve clears
         static const bool s_keepDepth = Debug::Get("XENOS_KEEP_DEPTH_ON_RESOLVE") != nullptr;
         args.clearDepth = clearDepth && !s_keepDepth;
         args.depth = args.clearDepth ? GetDepthSurface() : nullptr;
@@ -4633,8 +4913,8 @@ namespace XenosBridge
         static std::unique_ptr<RenderPipeline> s_depthPipeline, s_stencilPipelines[8];
         if (s_depthPipeline == nullptr)
         {
-            s_depthShader = ::g_device->createShader(g_xenos_color_to_depth_ps_spirv, sizeof(g_xenos_color_to_depth_ps_spirv), "shaderMain", RenderShaderFormat::SPIRV);
-            s_stencilShader = ::g_device->createShader(g_xenos_color_to_stencil_ps_spirv, sizeof(g_xenos_color_to_stencil_ps_spirv), "shaderMain", RenderShaderFormat::SPIRV);
+            s_depthShader = XENOS_CREATE_SHADER(xenos_color_to_depth_ps);
+            s_stencilShader = XENOS_CREATE_SHADER(xenos_color_to_stencil_ps);
 
             RenderGraphicsPipelineDesc desc;
             desc.pipelineLayout = g_pipelineLayout.get();
@@ -5382,6 +5662,12 @@ namespace XenosBridge
         // scene's size.
         bool bindColor = !depthOnly;
         const bool bindDepth = depthOrStencil || depthOnly;
+        if (Config::DisableCarReflections || (Config::Reflections30Hz && (g_frameIndex & 1u) != 0u))
+        {
+            const uint32_t dPitch = Reg(RB_SURFACE_INFO) & 0x3FFF;
+            if (dPitch == 280 || dPitch == 160)
+                return;
+        }
         FlushTwinClears(int32_t((Reg(RB_SURFACE_INFO) >> 16) & 3), bindColor ? GetColorSurface() : nullptr, bindDepth ? GetDepthSurface() : nullptr);
         bool sunShadowDraw = false;
         float shadowRasterScale = 0.0f;
@@ -5392,6 +5678,8 @@ namespace XenosBridge
             sunShadowDraw = (depthScene != nullptr && depthScene == g_sunShadowDepth) ||
                 (g_sunShadowPass == SunShadowPass::Conversion && colorScene != nullptr && colorScene->format == RenderFormat::R32_FLOAT &&
                     SunShadowSurface(colorScene));
+            if (sunShadowDraw && SkipSunShadowThisFrame())
+                return;
             if (sunShadowDraw && ShadowSeparate() && (depthScene == nullptr || SunShadowSurface(depthScene)) &&
                 (colorScene == nullptr || SunShadowSurface(colorScene)) && (Reg(RB_COLOR_MASK) & 0xFFF0) == 0)
             {
@@ -5673,7 +5961,7 @@ namespace XenosBridge
             if (s_nullShader == nullptr)
             {
                 s_nullShader = g_userHeap.AllocPhysical<GuestShader>(ResourceType::PixelShader);
-                s_nullShader->shader = ::g_device->createShader(g_xenos_debug_ps_spirv, sizeof(g_xenos_debug_ps_spirv), "shaderMain", RenderShaderFormat::SPIRV);
+                s_nullShader->shader = XENOS_CREATE_SHADER(xenos_debug_ps);
             }
             ps = s_nullShader;
             ++g_nullPixelShaderDraws;
@@ -5742,7 +6030,7 @@ namespace XenosBridge
             if (s_debugShader == nullptr)
             {
                 s_debugShader = g_userHeap.AllocPhysical<GuestShader>(ResourceType::PixelShader);
-                s_debugShader->shader = ::g_device->createShader(g_xenos_debug_ps_spirv, sizeof(g_xenos_debug_ps_spirv), "shaderMain", RenderShaderFormat::SPIRV);
+                s_debugShader->shader = XENOS_CREATE_SHADER(xenos_debug_ps);
             }
             ps = s_debugShader;
         }

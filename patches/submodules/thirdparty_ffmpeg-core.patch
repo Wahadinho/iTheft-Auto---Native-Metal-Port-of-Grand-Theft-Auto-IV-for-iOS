@@ -1,0 +1,25 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 329b16c..85df4df 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -39,9 +39,9 @@ execute_process(
+ 	OUTPUT_VARIABLE FFMPEG_GIT_SHA
+ 	OUTPUT_STRIP_TRAILING_WHITESPACE)
+ 
+-# Download prebuilt ffmpeg
++# Download prebuilt ffmpeg if not already pre-populated
+ set(FFMPEG_ZIP_PATH "${CMAKE_BINARY_DIR}/external/ffmpeg-${FFMPEG_GIT_SHA}.zip")
+-if(NOT EXISTS "${FFMPEG_ZIP_PATH}")
++if(NOT EXISTS "${CMAKE_BINARY_DIR}/external/ffmpeg-${FFMPEG_GIT_SHA}/lib/libavcodec.a" AND NOT EXISTS "${FFMPEG_ZIP_PATH}")
+ 	message(STATUS "Downloading FFMPEG prebuilts...")
+ 	file(DOWNLOAD https://github.com/IsaacMarovitz/ffmpeg-core/releases/download/${FFMPEG_GIT_SHA}/${FFMPEG_PREBUILTS_NAME}
+ 			"${FFMPEG_ZIP_PATH}" SHOW_PROGRESS
+@@ -69,7 +69,7 @@ if (WIN32 AND NOT MINGW)
+ 		"psapi;strmiids;uuid;oleaut32;shlwapi;ws2_32;ole32;user32;bcrypt")
+ elseif (APPLE)
+ 	target_link_libraries(${FFMPEG_CORE_NAME} INTERFACE
+-		"-framework CoreServices" "-framework CoreFoundation" "-framework AudioUnit"
++		"-framework CoreFoundation" 
+ 		"-framework AudioToolbox" "-framework CoreAudio" "-framework CoreMedia"
+ 		"-framework VideoToolbox" "-framework CoreVideo" "-framework Security")
+ endif ()

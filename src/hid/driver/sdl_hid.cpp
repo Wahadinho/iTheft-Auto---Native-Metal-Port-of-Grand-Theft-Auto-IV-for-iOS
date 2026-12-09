@@ -4,6 +4,7 @@
 #include <hid/hid.h>
 #include <os/logger.h>
 #include <ui/imgui_menu.h>
+#include <ui/ios_touch.h>
 #include <ui/game_window.h>
 #include <kernel/xdm.h>
 #include <app.h>
@@ -415,12 +416,10 @@ uint32_t hid::GetState(uint32_t dwUserIndex, XAMINPUT_STATE* pState)
 
     pState->dwPacketNumber = packet++;
 
-    if (!RefreshActiveController())
-        return ERROR_DEVICE_NOT_CONNECTED;
-
-    pState->Gamepad = g_activeController->state;
-
-    return ERROR_SUCCESS;
+    if (RefreshActiveController()) pState->Gamepad = g_activeController->state;
+    IOSTouch::MergeInput(pState->Gamepad);
+    if (IOSTouch::IsActive() || g_activeController != nullptr) return ERROR_SUCCESS;
+    return ERROR_DEVICE_NOT_CONNECTED;
 }
 
 uint32_t hid::SetState(uint32_t dwUserIndex, XAMINPUT_VIBRATION* pVibration)

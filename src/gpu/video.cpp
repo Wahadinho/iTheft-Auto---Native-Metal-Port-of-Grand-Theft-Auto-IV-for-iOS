@@ -1,3 +1,5 @@
+#include <atomic>
+std::atomic<uint64_t> g_profFrames{0};
 #include "video.h"
 #include "command_processor.h"
 #include "display_sync.h"
@@ -5,6 +7,7 @@
 #include "imgui/imgui_common.h"
 #include <ui/cheats_menu.h>
 #include <ui/imgui_menu.h>
+#include <ui/ios_touch.h>
 #include <ui/settings_menu.h>
 
 #include <app.h>
@@ -43,6 +46,19 @@
 
 
 
+#ifdef __APPLE__
+#include "blend_color_alpha_ps.air.h"
+#include "xenos_debug_ps.air.h"
+#include "xenos_color_to_depth_ps.air.h"
+#include "xenos_color_to_stencil_ps.air.h"
+#include "xenos_depth_to_color_ps.air.h"
+#include "xenos_downsample_ps.air.h"
+#include "xenos_edge_codes_ps.air.h"
+#include "xenos_taa_ps.air.h"
+#include "copy_vs.air.h"
+#include "copy_color_ps.air.h"
+#include "copy_depth_ps.air.h"
+#else
 #include "shader/hlsl/blend_color_alpha_ps.hlsl.spirv.h"
 #include "shader/hlsl/xenos_debug_ps.hlsl.spirv.h"
 #include "shader/hlsl/xenos_color_to_depth_ps.hlsl.spirv.h"
@@ -54,12 +70,31 @@
 #include "shader/hlsl/copy_vs.hlsl.spirv.h"
 #include "shader/hlsl/copy_color_ps.hlsl.spirv.h"
 #include "shader/hlsl/copy_depth_ps.hlsl.spirv.h"
+#endif
 #ifdef RELIBERTY_DEBUG_TOOLS
 #include "renderdoc_app.h"
 #ifndef _WIN32
 #include <dlfcn.h>
 #endif
 #endif
+#ifdef __APPLE__
+#include "csd_filter_ps.air.h"
+#include "csd_no_tex_vs.air.h"
+#include "csd_vs.air.h"
+#include "gamma_correction_ps.air.h"
+#include "gaussian_blur_3x3.air.h"
+#include "gaussian_blur_5x5.air.h"
+#include "gaussian_blur_7x7.air.h"
+#include "gaussian_blur_9x9.air.h"
+#include "imgui_ps.air.h"
+#include "imgui_vs.air.h"
+#include "resolve_msaa_color_2x.air.h"
+#include "resolve_msaa_color_4x.air.h"
+#include "resolve_msaa_color_8x.air.h"
+#include "resolve_msaa_depth_2x.air.h"
+#include "resolve_msaa_depth_4x.air.h"
+#include "resolve_msaa_depth_8x.air.h"
+#else
 #include "shader/hlsl/csd_filter_ps.hlsl.spirv.h"
 #include "shader/hlsl/csd_no_tex_vs.hlsl.spirv.h"
 #include "shader/hlsl/csd_vs.hlsl.spirv.h"
@@ -76,6 +111,7 @@
 #include "shader/hlsl/resolve_msaa_depth_2x.hlsl.spirv.h"
 #include "shader/hlsl/resolve_msaa_depth_4x.hlsl.spirv.h"
 #include "shader/hlsl/resolve_msaa_depth_8x.hlsl.spirv.h"
+#endif
 
 #ifdef _WIN32
 extern "C"
@@ -100,6 +136,9 @@ namespace plume
         return CreateVulkanInterface();
 #endif
     }
+#ifdef __APPLE__
+    extern std::unique_ptr<RenderInterface> CreateMetalInterface();
+#endif
 }
 
 using namespace plume;
@@ -225,6 +264,7 @@ static GuestSurface* g_renderTarget;
 static GuestSurface* g_extraRenderTargets[3];
 static GuestSurface* g_depthStencil;
 static RenderFramebuffer* g_framebuffer;
+static GuestSurface* g_lastActiveColorTarget = nullptr;
 // MRT framebuffers keyed by their attachments' texture pointers (cleared when render targets are
 // recreated for a new resolution scale, see XenosBridge::ProcRescale).
 static std::unordered_map<uint64_t, std::unique_ptr<RenderFramebuffer>> g_mrtFramebuffers;
@@ -439,7 +479,11 @@ static Profiler g_swapChainAcquireProfiler;
 static bool g_profilerVisible;
 static bool g_profilerWasToggled;
 
+#ifdef __APPLE__
+static constexpr Backend g_backend = Backend::METAL;
+#else
 static constexpr Backend g_backend = Backend::VULKAN;
+#endif
 
 // Swap chain calls (present, wait, acquire, resize) and the display sync's present wait polls
 // from its own thread: Vulkan wants the swap chain externally synchronised.
@@ -1017,6 +1061,10 @@ static void LoadEmbeddedResources()
     case Backend::VULKAN:
         g_shaderCache = std::make_unique<uint8_t[]>(g_spirvCacheDecompressedSize);
         ZSTD_decompress(g_shaderCache.get(), g_spirvCacheDecompressedSize, g_compressedSpirvCache, g_spirvCacheCompressedSize);
+        break;
+    case Backend::METAL:
+        g_shaderCache = std::make_unique<uint8_t[]>(g_airCacheDecompressedSize);
+        ZSTD_decompress(g_shaderCache.get(), g_airCacheDecompressedSize, g_compressedAirCache, g_airCacheCompressedSize);
         break;
     default:
         assert(false);
@@ -1687,8 +1735,13 @@ static GuestShader* g_csdShader;
 
 
 
+#ifdef __APPLE__
+#define CREATE_SHADER(NAME) \
+    g_device->createShader(g_##NAME##_air, sizeof(g_##NAME##_air), "shaderMain", RenderShaderFormat::METAL)
+#else
 #define CREATE_SHADER(NAME) \
     g_device->createShader(g_##NAME##_spirv, sizeof(g_##NAME##_spirv), "shaderMain", RenderShaderFormat::SPIRV)
+#endif
 
 static constexpr size_t TEXTURE_DESCRIPTOR_SIZE = 32768;
 static constexpr size_t SAMPLER_DESCRIPTOR_SIZE = 1024;
@@ -1840,7 +1893,7 @@ static void CreateImGuiBackend()
     pipelineDesc.pipelineLayout = g_imPipelineLayout.get();
     pipelineDesc.vertexShader = vertexShader.get();
     pipelineDesc.pixelShader = pixelShader.get();
-    pipelineDesc.renderTargetFormat[0] = BACKBUFFER_FORMAT;
+    pipelineDesc.renderTargetFormat[0] = RenderFormat::B8G8R8A8_UNORM;
     pipelineDesc.renderTargetBlend[0] = RenderBlendDesc::AlphaBlend();
     pipelineDesc.renderTargetCount = 1;
     pipelineDesc.inputElements = inputElements;
@@ -1880,7 +1933,11 @@ static bool g_vblankEvents = false;
 
 static bool UsePresentThread()
 {
+#ifdef __APPLE__
+    return false;
+#else
     return g_capabilities.presentWait || g_vblankEvents;
+#endif
 }
 
 static bool PresentFrame(uint32_t backBuffer, uint32_t slot)
@@ -1889,7 +1946,11 @@ static bool PresentFrame(uint32_t backBuffer, uint32_t slot)
     bool valid;
     {
         std::lock_guard lock(g_swapChainMutex);
-        valid = g_swapChain->present(backBuffer, signalSemaphores, std::size(signalSemaphores));
+        {
+        uint64_t fn = g_profFrames.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (fn <= 5) LOGFN_ERROR("[FrameDiag] presenting frame #{} swapChain={}x{}", fn, g_swapChain->getWidth(), g_swapChain->getHeight());
+    }
+    valid = g_swapChain->present(backBuffer, signalSemaphores, std::size(signalSemaphores));
     }
 
     // When each frame reaches the screen, for the display sync.
@@ -1901,7 +1962,11 @@ static bool PresentFrame(uint32_t backBuffer, uint32_t slot)
             std::lock_guard lock(g_swapChainMutex);
             if (static_cast<plume::VulkanSwapChain*>(g_swapChain.get()) != swapChain)
                 return -1;
+#ifndef __APPLE__
             const VkResult result = vkWaitForPresentKHR(swapChain->commandQueue->device->vk, swapChain->vk, id, 0);
+#else
+        const VkResult result = VK_ERROR_DEVICE_LOST;
+#endif
             return result == VK_SUCCESS ? 1 : result == VK_TIMEOUT ? 0 : -1;
         });
     }
@@ -2051,12 +2116,14 @@ static void CheckSwapChain()
         g_needsResize = g_swapChainValid;
     }
 
+#if !(defined(__APPLE__) && TARGET_OS_IPHONE)
     if (g_swapChainValid)
     {
         g_swapChainAcquireProfiler.Begin();
         g_swapChainValid = AcquireBackBuffer();
         g_swapChainAcquireProfiler.End();
     }
+#endif
 
     if (g_needsResize)
     {
@@ -2166,7 +2233,11 @@ bool Video::CreateHostDevice(const char *sdlVideoDriver, bool graphicsApiRetry)
     using RenderInterfaceFunction = std::unique_ptr<RenderInterface>(void);
     std::vector<RenderInterfaceFunction *> interfaceFunctions;
 
+#ifdef __APPLE__
+    interfaceFunctions.push_back(CreateMetalInterface);
+#else
     interfaceFunctions.push_back(CreateVulkanInterfaceWrapper);
+#endif
 
     for (size_t i = 0; i < interfaceFunctions.size(); i++)
     {
@@ -2250,7 +2321,14 @@ bool Video::CreateHostDevice(const char *sdlVideoDriver, bool graphicsApiRetry)
         break;
     }
 
+    {
+        int pw = 0, ph = 0, ww = 0, wh = 0;
+        SDL_GetWindowSize(GameWindow::s_pWindow, &ww, &wh);
+        SDL_GetWindowSizeInPixels(GameWindow::s_pWindow, &pw, &ph);
+        LOGFN_ERROR("[MetalDiag] SDL window={}x{} pixels={}x{} GameWindow={}x{}", ww, wh, pw, ph, GameWindow::s_width, GameWindow::s_height);
+    }
     g_swapChain = g_queue->createSwapChain(GameWindow::s_renderWindow, bufferCount, BACKBUFFER_FORMAT, Config::MaxFrameLatency);
+    LOGFN_ERROR("[MetalDiag] Created MetalSwapChain={}x{}", g_swapChain->getWidth(), g_swapChain->getHeight());
 #ifdef _WIN32
     if (!g_capabilities.presentWait)
         g_vblankEvents = DisplaySync::StartVblankEvents(GameWindow::s_renderWindow);
@@ -3062,8 +3140,74 @@ static void DrawImGui()
     ImGui_ImplSDL3_NewFrame();
 
     auto& io = ImGui::GetIO();
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+    io.DisplaySize = { float(g_swapChain->getWidth()), float(g_swapChain->getHeight()) };
+#else
     io.DisplaySize = { float(Video::s_viewportWidth), float(Video::s_viewportHeight) };
+#endif
 
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+    {
+        static bool s_menuTouchDown = false;
+        static float s_lastTouchX = 0.0f, s_lastTouchY = 0.0f;
+        // Drop any SDL-synthesized mouse events on iOS (wrong 2x/offset scale); feed exact 1:1 touch instead
+        io.ConfigInputTrickleEventQueue = false;
+        io.Ctx->InputEventsQueue.resize(0);
+        if (ImGuiMenu::AnyOpen())
+        {
+            bool foundFinger = false;
+            float fx = s_lastTouchX, fy = s_lastTouchY;
+            int numDevices = 0;
+            SDL_TouchID* devices = SDL_GetTouchDevices(&numDevices);
+            if (devices)
+            {
+                for (int d = 0; d < numDevices && !foundFinger; ++d)
+                {
+                    int numFingers = 0;
+                    SDL_Finger** fingers = SDL_GetTouchFingers(devices[d], &numFingers);
+                    if (fingers)
+                    {
+                        for (int i = 0; i < numFingers; ++i)
+                        {
+                            if (fingers[i])
+                            {
+                                fx = fingers[i]->x * io.DisplaySize.x;
+                                fy = fingers[i]->y * io.DisplaySize.y;
+                                foundFinger = true;
+                                break;
+                            }
+                        }
+                        SDL_free(fingers);
+                    }
+                }
+                SDL_free(devices);
+            }
+            io.AddMouseSourceEvent(ImGuiMouseSource_TouchScreen);
+            if (foundFinger)
+            {
+                s_lastTouchX = fx;
+                s_lastTouchY = fy;
+                io.AddMousePosEvent(fx, fy);
+                if (!s_menuTouchDown)
+                {
+                    io.AddMouseButtonEvent(0, true);
+                    s_menuTouchDown = true;
+                }
+            }
+            else if (s_menuTouchDown)
+            {
+                io.AddMousePosEvent(s_lastTouchX, s_lastTouchY);
+                io.AddMouseButtonEvent(0, false);
+                s_menuTouchDown = false;
+            }
+        }
+        else if (s_menuTouchDown)
+        {
+            io.AddMouseButtonEvent(0, false);
+            s_menuTouchDown = false;
+        }
+    }
+#else
     // ImGui doesn't know that we center the screen for specific aspect ratio
     // settings, which causes mouse events to not work correctly. To fix this, 
     // we can adjust the mouse events before ImGui processes them.
@@ -3091,6 +3235,7 @@ static void DrawImGui()
             }
         }
     }
+#endif
 
     ImGuiMenu::BeginFrame();
     ImGui::NewFrame();
@@ -3119,6 +3264,7 @@ static void DrawImGui()
     DrawProfiler();
     SettingsMenu::Draw();
     CheatsMenu::Draw();
+    IOSTouch::DrawOverlay();
     ImGui::Render();
 
     auto drawData = ImGui::GetDrawData();
@@ -3150,6 +3296,7 @@ static void RecordImGui(int32_t offsetX, int32_t offsetY)
 
     auto& drawData = *ImGui::GetDrawData();
     commandList->setViewports(RenderViewport(drawData.DisplayPos.x + float(offsetX), drawData.DisplayPos.y + float(offsetY), drawData.DisplaySize.x, drawData.DisplaySize.y));
+    commandList->setScissors(RenderRect(0, 0, g_swapChain->getWidth(), g_swapChain->getHeight()));
 
     ImGuiPushConstants pushConstants{};
     pushConstants.displaySize = drawData.DisplaySize;
@@ -3265,6 +3412,10 @@ static void RecordImGui(int32_t offsetX, int32_t offsetY)
 
                 if (memcmp(&clipRect, &drawCmd.ClipRect, sizeof(clipRect)) != 0)
                 {
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+                    commandList->setScissors(RenderRect(0, 0, g_swapChain->getWidth(), g_swapChain->getHeight()));
+                    if (false)
+#endif
                     commandList->setScissors(RenderRect(int32_t(drawCmd.ClipRect.x) + offsetX, int32_t(drawCmd.ClipRect.y) + offsetY,
                         int32_t(drawCmd.ClipRect.z) + offsetX, int32_t(drawCmd.ClipRect.w) + offsetY));
                     clipRect = drawCmd.ClipRect;
@@ -3317,8 +3468,11 @@ void Video::WaitOnSwapChain()
 static bool g_shouldPrecompilePipelines;
 static std::atomic<bool> g_executedCommandList;
 
+static double s_guestCpuMs = 0, s_swapAcquireMs = 0;
+static auto s_presentExitTime = std::chrono::steady_clock::now();
 void Video::Present() 
 {
+    s_guestCpuMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - s_presentExitTime).count();
     static uint32_t s_presentCount = 0;
     ++s_presentCount;
     if (s_presentCount <= 5 || (s_presentCount % 600) == 0)
@@ -3447,9 +3601,9 @@ void Video::Present()
         std::sort(sorted.begin(), sorted.end());
         float sum = 0;
         for (float v : sorted) sum += v;
-        LOGF_IMPL(Utility, "Video", "frame stats (avg ms over 300): frame {:.2f} (p50 {:.1f} p95 {:.1f} p99 {:.1f} max {:.1f}), gpu {:.2f} (max {:.2f}), wait for render thread {:.2f}, swap chain wait {:.2f}, gpu fence wait {:.2f}, present thread wait {:.2f}",
+        LOGF_IMPL(Utility, "Video", "frame stats (avg ms over 300): frame {:.2f} (p50 {:.1f} p95 {:.1f} p99 {:.1f} max {:.1f}), gpu {:.2f} (max {:.2f}), guestCpu {:.2f}, swapAcquire {:.2f}, wait for render thread {:.2f}, swap chain wait {:.2f}, gpu fence wait {:.2f}, present thread wait {:.2f}",
             sum / 300, sorted[150], sorted[284], sorted[296], sorted[299],
-            s_gpuMs / 300, s_gpuMaxMs, s_recordWaitMs / 300, s_swapWaitMs / 300, s_fenceWaitMs / 300, s_presentThreadWaitMs / 300);
+            s_gpuMs / 300, s_gpuMaxMs, s_guestCpuMs / 300, s_swapAcquireMs / 300, s_recordWaitMs / 300, s_swapWaitMs / 300, s_fenceWaitMs / 300, s_presentThreadWaitMs / 300);
         const auto& c = g_renderCounters;
         LOGF_IMPL(Utility, "Video", "per frame: {} draws flushed, {} framebuffer changes, {} pipeline binds, {} vs / {} ps / {} shared constant uploads ({} / {} KB byte-swapped), {} vertex / {} index buffer binds",
             c.flushes / 300, c.framebufferChanges / 300, c.pipelineBinds / 300, c.vsUploads / 300, c.psUploads / 300, c.sharedUploads / 300,
@@ -3461,7 +3615,7 @@ void Video::Present()
                 creates, g_pipelinesPrecompiledUsed.exchange(0), g_pipelinesTotal.load(), g_pipelineCreateNs.exchange(0) / 1e6, g_pipelineCreateMaxNs.exchange(0) / 1e6);
         }
         g_renderCounters = {};
-        s_recordWaitMs = s_swapWaitMs = s_fenceWaitMs = s_presentThreadWaitMs = s_gpuMs = s_gpuMaxMs = 0;
+        s_recordWaitMs = s_swapWaitMs = s_fenceWaitMs = s_presentThreadWaitMs = s_gpuMs = s_gpuMaxMs = s_guestCpuMs = s_swapAcquireMs = 0;
         s_statFrames = 0;
     }
 
@@ -3471,7 +3625,11 @@ void Video::Present()
     g_triangleFanIndexData.reset();
     g_quadIndexData.reset();
 
-    CheckSwapChain();
+    {
+        auto acqStart = std::chrono::steady_clock::now();
+        CheckSwapChain();
+        s_swapAcquireMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - acqStart).count();
+    }
 
     cmd.type = RenderCommandType::BeginCommandList;
     g_renderQueue.enqueue(cmd);
@@ -3502,6 +3660,7 @@ void Video::Present()
     }
 
     g_presentProfiler.Reset();
+    s_presentExitTime = std::chrono::steady_clock::now();
 }
 
 static void PrecompileRecordedPipelines();
@@ -3521,9 +3680,27 @@ static void SetRootDescriptor(const UploadAllocation& allocation, size_t index)
         commandList->setGraphicsRootDescriptor(allocation.buffer->at(allocation.offset), index);
 }
 
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+namespace plume {
+    bool PlumeMetalFXUpscale(RenderDevice* device, RenderCommandList* commandList,
+        const RenderTexture* src, uint32_t srcContentW, uint32_t srcContentH,
+        const RenderTexture* dst, uint32_t dstW, uint32_t dstH);
+}
+#endif
+
 static void ProcExecuteCommandList(const RenderCommand& cmd)
 {    
     struct ResetImGui { ~ResetImGui() { g_imGuiOverSwapChain = false; } } resetImGui;
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+    if (g_swapChainValid)
+    {
+        auto acqStart = std::chrono::steady_clock::now();
+        g_swapChainAcquireProfiler.Begin();
+        g_swapChainValid = AcquireBackBuffer();
+        g_swapChainAcquireProfiler.End();
+        s_swapAcquireMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - acqStart).count();
+    }
+#endif
     if (g_swapChainValid)
     {
         auto swapChainTexture = g_swapChain->getTexture(g_backBufferIndex);
@@ -3568,7 +3745,11 @@ static void ProcExecuteCommandList(const RenderCommand& cmd)
             // The frontbuffer region in host texels (EDRAM surfaces are rendered at the internal scale).
             constants.contentWidth = XenosBridge::g_presentSurface != nullptr ? int32_t(XenosBridge::g_presentWidth * XenosBridge::g_presentSurface->scale) : 0;
             constants.contentHeight = XenosBridge::g_presentSurface != nullptr ? int32_t(XenosBridge::g_presentHeight * XenosBridge::g_presentSurface->scale) : 0;
-            constants.smoothScaling = Config::SmoothScaling ? 1 : 0;
+            #if defined(__APPLE__) && TARGET_OS_IPHONE
+            constants.smoothScaling = (Config::UpscaleMode == 2 ? 3u : 1u);
+#else
+            constants.smoothScaling = Config::SmoothScaling ? 1u : 0u;
+#endif
 
             auto &framebuffer = g_backBuffer->framebuffers[swapChainTexture];
             if (!framebuffer)
@@ -3579,24 +3760,52 @@ static void ProcExecuteCommandList(const RenderCommand& cmd)
                 framebuffer = g_device->createFramebuffer(desc);
             }
 
+            auto &commandList = g_commandLists[g_frame];
+            RenderTexture* presentSrcTex = XenosBridge::g_presentSurface != nullptr ? XenosBridge::g_presentSurface->texture : g_intermediaryBackBufferTexture.get();
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+            if (Config::UpscaleMode == 1 && g_backend == Backend::METAL && XenosBridge::g_presentSurface != nullptr &&
+                g_intermediaryBackBufferTexture != nullptr &&
+                constants.contentWidth > 0 && constants.contentHeight > 0 &&
+                (constants.contentWidth < constants.viewportWidth || constants.contentHeight < constants.viewportHeight))
+            {
+                RenderTextureBarrier mfxBarrier(XenosBridge::g_presentSurface->texture, RenderTextureLayout::SHADER_READ);
+                commandList->barriers(RenderBarrierStage::GRAPHICS, &mfxBarrier, 1);
+                if (plume::PlumeMetalFXUpscale(g_device.get(), commandList.get(),
+                        XenosBridge::g_presentSurface->texture,
+                        uint32_t(constants.contentWidth), uint32_t(constants.contentHeight),
+                        g_intermediaryBackBufferTexture.get(),
+                        uint32_t(constants.viewportWidth), uint32_t(constants.viewportHeight)))
+                {
+                    presentSrcTex = g_intermediaryBackBufferTexture.get();
+                    constants.textureDescriptorIndex = g_intermediaryBackBufferTextureDescriptorIndex;
+                    constants.contentWidth = constants.viewportWidth;
+                    constants.contentHeight = constants.viewportHeight;
+                    constants.smoothScaling = 0u;
+                }
+            }
+#endif
             RenderTextureBarrier srcBarriers[] =
             {
-                RenderTextureBarrier(XenosBridge::g_presentSurface != nullptr ? XenosBridge::g_presentSurface->texture : g_intermediaryBackBufferTexture.get(), RenderTextureLayout::SHADER_READ),
+                RenderTextureBarrier(presentSrcTex, RenderTextureLayout::SHADER_READ),
                 RenderTextureBarrier(swapChainTexture, RenderTextureLayout::COLOR_WRITE)
             };
 
-            auto &commandList = g_commandLists[g_frame];
             commandList->barriers(RenderBarrierStage::GRAPHICS, srcBarriers, std::size(srcBarriers));
             commandList->setGraphicsPipelineLayout(g_pipelineLayout.get());
             commandList->setPipeline(g_gammaCorrectionPipeline.get());
             commandList->setGraphicsDescriptorSet(g_textureDescriptorSet.get(), 0);
             SetRootDescriptor(g_uploadAllocators[g_frame].allocate<false>(&constants, sizeof(constants), 0x100), 2);
             commandList->setFramebuffer(framebuffer.get());
-            commandList->setViewports(RenderViewport(0.0f, 0.0f, g_swapChain->getWidth(), g_swapChain->getHeight()));
+            commandList->clearColor(0, RenderColor(0.0f, 0.0f, 0.0f, 1.0f));
+            commandList->setViewports(RenderViewport(0.0f, 0.0f, float(g_swapChain->getWidth()), float(g_swapChain->getHeight())));
             commandList->setScissors(RenderRect(0, 0, g_swapChain->getWidth(), g_swapChain->getHeight()));
             commandList->drawInstanced(6, 1, 0, 0);
             if (g_imGuiOverSwapChain)
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+                RecordImGui(0, 0);
+#else
                 RecordImGui(constants.viewportOffsetX, constants.viewportOffsetY);
+#endif
             commandList->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(swapChainTexture, RenderTextureLayout::PRESENT));
         }
         else
@@ -3677,7 +3886,20 @@ void Video::ComputeViewportDimensions()
     {
         case EAspectRatio::Fit:
         {
-            if (aspectRatio > WIDE_ASPECT_RATIO)
+            if (Config::FillScreen)
+            {
+                if (aspectRatio > WIDE_ASPECT_RATIO)
+                {
+                    s_viewportWidth = width;
+                    s_viewportHeight = width * 9 / 16;
+                }
+                else
+                {
+                    s_viewportWidth = height * 16 / 9;
+                    s_viewportHeight = height;
+                }
+            }
+            else if (aspectRatio > WIDE_ASPECT_RATIO)
             {
                 s_viewportWidth = height * 16 / 9;
                 s_viewportHeight = height;
@@ -4370,7 +4592,7 @@ static void SetFramebufferImpl(GuestSurface* renderTarget, GuestSurface* depthSt
 
         auto& commandList = g_commandLists[g_frame];
 
-        if (renderTarget != nullptr && g_extraRenderTargets[0] != nullptr)
+        if (!settingForClear && renderTarget != nullptr && g_extraRenderTargets[0] != nullptr)
         {
             // Multiple render targets: framebuffers cached by their attachments (g_mrtFramebuffers).
             const RenderTexture* attachments[4] = { renderTarget->texture };
@@ -4397,6 +4619,7 @@ static void SetFramebufferImpl(GuestSurface* renderTarget, GuestSurface* depthSt
                 commandList->setFramebuffer(framebuffer.get());
                 g_framebuffer = framebuffer.get();
             }
+            g_lastActiveColorTarget = nullptr;
         }
         else if (framebufferContainer != nullptr)
         {
@@ -4423,11 +4646,13 @@ static void SetFramebufferImpl(GuestSurface* renderTarget, GuestSurface* depthSt
                 commandList->setFramebuffer(framebuffer.get());
                 g_framebuffer = framebuffer.get();
             }
+            g_lastActiveColorTarget = (!settingForClear && renderTarget != nullptr && depthStencil != nullptr) ? renderTarget : nullptr;
         }
         else if (g_framebuffer != nullptr)
         {
             commandList->setFramebuffer(nullptr);
             g_framebuffer = nullptr;
+            g_lastActiveColorTarget = nullptr;
         }
 
         if (g_halfPixelOffsetOverride)
@@ -4716,7 +4941,7 @@ static RenderShader* GetOrLinkShader(GuestShader* guestShader, uint32_t specCons
     return shader;
 }
 
-static void SanitizePipelineState(PipelineState& pipelineState)
+static void SanitizePipelineState(PipelineState& pipelineState, bool keepColorFormat = false)
 {
     if (!pipelineState.zEnable && !pipelineState.stencilEnable)
     {
@@ -4773,7 +4998,7 @@ static void SanitizePipelineState(PipelineState& pipelineState)
     if (!pipelineState.colorWriteEnable)
     {
         pipelineState.alphaBlendEnable = false;
-        if (!extraTargetWrites)
+        if (!extraTargetWrites && !keepColorFormat)
             pipelineState.renderTargetFormat = RenderFormat::UNKNOWN;
     }
 
@@ -5011,9 +5236,9 @@ static void RecordPipeline(const PipelineState& state)
     fflush(g_pipelineFile);
 }
 
-static RenderPipeline* CreateGraphicsPipelineInRenderThread(PipelineState pipelineState)
+static RenderPipeline* CreateGraphicsPipelineInRenderThread(PipelineState pipelineState, bool keepColorFormat = false)
 {
-    SanitizePipelineState(pipelineState);
+    SanitizePipelineState(pipelineState, keepColorFormat);
 
     XXH64_hash_t hash = XXH3_64bits(&pipelineState, sizeof(pipelineState));
     auto& pipeline = g_pipelines[hash];
@@ -5431,7 +5656,35 @@ static void FlushRenderStateForRenderThread()
     const bool extraTargetWrites = (g_extraRenderTargets[0] != nullptr && g_pipelineState.extraColorWriteEnable[0] != 0) ||
         (g_extraRenderTargets[1] != nullptr && g_pipelineState.extraColorWriteEnable[1] != 0) ||
         (g_extraRenderTargets[2] != nullptr && g_pipelineState.extraColorWriteEnable[2] != 0);
-    auto renderTarget = (g_pipelineState.colorWriteEnable || extraTargetWrites) ? g_renderTarget : nullptr;
+    GuestSurface* stencilColorTarget = nullptr;
+    if (!g_pipelineState.colorWriteEnable && !extraTargetWrites &&
+        g_depthStencil != nullptr && g_extraRenderTargets[0] == nullptr &&
+        g_framebuffer != nullptr && g_lastActiveColorTarget != nullptr)
+    {
+        auto itFb = g_depthStencil->framebuffers.find(g_lastActiveColorTarget->texture);
+        if (itFb != g_depthStencil->framebuffers.end() && itFb->second.get() == g_framebuffer)
+        {
+            bool sampled = false;
+            for (const auto* t : g_textures)
+            {
+                if (t != nullptr && t->texture == g_lastActiveColorTarget->texture)
+                {
+                    sampled = true;
+                    break;
+                }
+            }
+            if (!sampled)
+                stencilColorTarget = g_lastActiveColorTarget;
+        }
+    }
+    const bool keepColorForStencil = stencilColorTarget != nullptr;
+    static bool s_lastKeepColorForStencil = false;
+    if (keepColorForStencil != s_lastKeepColorForStencil)
+    {
+        g_dirtyStates.pipelineState = true;
+        s_lastKeepColorForStencil = keepColorForStencil;
+    }
+    auto renderTarget = (g_pipelineState.colorWriteEnable || extraTargetWrites) ? g_renderTarget : stencilColorTarget;
     auto depthStencil = g_pipelineState.zEnable || g_pipelineState.stencilEnable ? g_depthStencil : nullptr;
 
     bool foundAny = PopulateBarriersForStretchRect(renderTarget, depthStencil);
@@ -5511,7 +5764,10 @@ static void FlushRenderStateForRenderThread()
     if (g_dirtyStates.pipelineState)
     {
         ++g_renderCounters.pipelineBinds;
-        commandList->setPipeline(CreateGraphicsPipelineInRenderThread(g_pipelineState));
+        PipelineState ps = g_pipelineState;
+        if (keepColorForStencil)
+            ps.renderTargetFormat = stencilColorTarget->format;
+        commandList->setPipeline(CreateGraphicsPipelineInRenderThread(ps, keepColorForStencil));
 
         // D3D12 resets the depth bias values. Check if they need to be set again.
         if (g_capabilities.dynamicDepthBias && g_backend == Backend::D3D12)

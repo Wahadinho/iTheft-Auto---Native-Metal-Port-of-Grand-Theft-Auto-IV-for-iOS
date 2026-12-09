@@ -1,189 +1,116 @@
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/logo/reliberty-logo-dark.svg">
-    <img src="docs/logo/reliberty-logo-light.svg" width="600" alt="reliberty">
-  </picture>
-</p>
+# iTheft Auto — Native Metal Port of Grand Theft Auto IV for iOS & iPadOS
 
-A native PC port of **Grand Theft Auto IV** (Xbox 360) for **Linux** (x86_64 and arm64) and
-**Windows** (x64), made by static recompilation: the game's PowerPC code is translated ahead of
-time to C++ and its Xenos GPU shaders to SPIR-V, and the console's kernel, GPU and audio hardware
-are reimplemented around them. It renders with Vulkan, from handhelds (Retroid Pocket 6, Adreno 740)
-to desktop GPUs at 4K.
+A high-performance, native Apple Metal static recompilation port of **Grand Theft Auto IV (Xbox 360)** for **iOS & iPadOS**, forked from [reliberty](https://github.com/reliberty) and heavily optimized for Apple Silicon mobile GPUs (A15 / A16 / A17 Pro / M-series).
 
-reliberty contains **no game code or data**. You build the game yourself from your own copy of the
-Xbox 360 disc; [reliberty-builder](#getting-started) does that in a few minutes.
+> **Legal Notice:** This repository contains **zero** copyrighted game assets, executables, or binaries from Rockstar Games. You must provide your own legally owned Xbox 360 copy of *Grand Theft Auto IV*.
 
-## Status
+---
 
-The game is playable: it boots, plays, loads and writes saves, and runs at its full 60 fps on
-desktop GPUs. Rendering matches the console closely, with modern options on top (higher
-resolutions, anti-aliasing, filtered shadows).
+## Highlights (v1.0.0)
 
-Known limits:
+- **55–60 FPS on Apple A16 iPad** (`2360x1640` display, 5-core GPU, 4 GB RAM) — up from 30–40 FPS before iOS Metal optimizations.
+- **Native MetalFX Spatial Upscaling + 5-Tap AMD CAS** sharpening (`960x540` internal → `1180x663` half-Retina swapchain) with crisp image quality and zero grid artifacts.
+- **Liquid Glass Touch Controls** with automatic context switching (`FOOT`, `CAR`, `MENU`), unified opacity (`35% / 55% / 75% / 100%`), and a **3-state `HIDE` pill** (`All` → `Hide Top Bar` → `Controller-Only Mode`).
+- **Live Drag-and-Drop Touch Layout Customizer** (`Recomp Settings → Touch → Customize layout`), saved persistently to `touch_layout.cfg`.
+- **Full MFi / DualSense / Xbox Controller Support** alongside touch controls.
+- **Live Performance Controls**: Real-time `Draw Distance` (`50% / 70% / 85% / 100%`), `Car Reflections` (`Off / 30 Hz / 60 Hz`), `30 Hz Sun Shadows`, and unlocked `0.75x / 0.85x` resolution scales.
+- **Touch-Friendly Cheats Menu**: Direct `Open Cheats Menu` button in `Recomp Settings → Extras` (no keyboard `F5` required).
+- **iOS Game Mode & ProMotion Ready**: Configured with `GCSupportsGameMode`, `LSSupportsGameMode`, and `CADisableMinimumFrameDurationOnPhone`.
 
-- 60 fps is the ceiling: the game's audio thread paces the simulation
-  ([engine notes](docs/engine-notes.md#frame-rate-locked-to-60-2026-11-27)).
-- Only the disc version of GTA IV is supported (see
-  [`recomp/config/supported-xex.txt`](recomp/config/supported-xex.txt)), not the Episodes from
-  Liberty City.
-- Release bundles exist for Linux x64 and Windows x64; on Linux arm64, build from source.
+---
 
-## Features
+## Measured Performance (Apple A16 iPad)
 
-**Graphics**
+| Build State | Settings | Draw Calls | GPU Frame Time | Median Frame Time (p50) | FPS |
+| :--- | :--- | :---: | :---: | :---: | :---: |
+| Pre-Optimization (`perf 117`) | Res `1.00x`, Stock Draw Distance | 2,441–3,536 | 20.66–26.07 ms | 24.3–33.2 ms | **30–40 FPS** |
+| **v1.0.0** (`perf 119`) | Res `0.75x` + MetalFX + CAS, Draw `70%` | 1,250–1,683 | 15.19–15.54 ms | 16.6–16.9 ms | **58–60 FPS** |
+| **v1.0.0 Dense City** (`perf 119`) | Res `0.75x` + MetalFX + CAS, Draw `70%` | 1,800–2,520 | 15.80–18.45 ms | 17.0–18.6 ms | **54–59 FPS** |
 
-- Render resolution from the console's 1280x720 up to 3840x2160, any window size and aspect ratio
-  (16:9 with bars, or stretched), sharp or smooth scaling.
-- Anti-aliasing: the game's own edge blend fed from scene depth, temporal anti-aliasing, or both.
-- Filtered (soft-edged) sun shadows, with a shadow map that follows the render resolution.
-- Anisotropic filtering up to 16x.
-- The console's display gamma and tone mapping, as on a TV.
-- VSync, triple buffering and frame pacing locked to the display; 30 or 60 fps limit; FPS counter.
-- No shader compile stutter on repeat: pipelines the game has used are recorded and compiled at
-  startup on worker threads.
+---
 
-**Controls**
+## Recommended In-Game Settings
 
-- Controllers through SDL3, with the console's layouts.
-- Keyboard and mouse: 1:1 mouse look and freely rebindable keys and buttons for every action.
-- Native gyro aiming for controllers with a gyro (DualSense, DualShock 4, Switch Pro, ...), with the
-  stick for big turns; the sniper scope's mouse and gyro sensitivity follow the zoom.
+### Apple A15 / A16 (4–6 GB RAM)
+- **Resolution Scale:** `0.75x` (MetalFX Spatial upscales cleanly to half-Retina)
+- **Draw Distance:** `70% (Fast)`
+- **Car Reflections:** `Off (Fastest)` or `30 Hz (Fast)`
+- **Anti-Aliasing:** `Off`
+- **Extras → Skip intro:** `On` (recommended on Apple8 GPUs; see Known Issues)
 
-**In the game**
+### Apple A17 Pro / A18 / M1–M4 iPads
+- **Resolution Scale:** `0.85x` or `1.00x`
+- **Draw Distance:** `85%` or `100% (Stock)`
+- **Car Reflections:** `30 Hz (Fast)` or `60 Hz (Quality)`
 
-- **Pause > Game > PC settings**: a full-screen menu for everything above (tabs Graphics, Keymap,
-  Mouse & gyro, Extras), usable with a pad, keyboard or mouse. Changes apply at once and are saved.
-- **Pause > Game > Exit to Linux / Windows**; closing the window or SIGTERM exit just as cleanly, and
-  a save being written is allowed to finish first.
-- Skip the legal screen and logos at boot (about 16 s faster to the game).
-- An optional [cheats menu](#cheats-menu): teleport bookmarks, god mode, wanted level, time and
-  weather, weapons, vehicles.
-- Adjustable menu size for small screens.
-- Portable mode: settings and saves next to the game instead of the user folder.
+---
 
-**For players and developers**
+## Building & Sideloading
 
-- [reliberty-builder](docs/builder.md): a small window that checks your game files and builds the
-  game on your machine with a bundled compiler; nothing else to install.
-- Everything builds in containers with one LLVM toolchain, for every target from one Linux host.
-- Development builds come with traces, frame captures, input recording and replay, and live
-  switches ([docs/debugging.md](docs/debugging.md)).
+### Prerequisites
+- macOS on Apple Silicon with **Xcode** (iOS SDK + Metal toolchain) and CMake/Ninja installed.
+- A legally obtained Xbox 360 copy of *Grand Theft Auto IV*.
+- A sideloading tool: **Sideloadly**, **AltStore**, **SideStore**, or **TrollStore**.
 
-## Getting started
-
-You need your own copy of GTA IV for the Xbox 360: the contents of the disc (extract the ISO of a
-copy you own, e.g. with `extract-xiso`). See [`gamefiles/README.md`](gamefiles/README.md) for the
-layout.
-
-### With reliberty-builder (Linux x64, Windows x64)
-
-1. Download reliberty-builder for your system from the
-   [releases](https://github.com/azhvibes/reliberty/releases): one file,
-   `reliberty-builder-<version>-linux-x86_64.AppImage` or `…-windows-x64.exe`.
-2. Start it. On Linux, make the AppImage executable first (`chmod +x`, or in the file's
-   properties). On Windows, the first start unpacks it (a few seconds), and the file is not
-   signed, so SmartScreen may ask: "More info", then "Run anyway".
-3. Choose the folder with the game files and an install folder, then **Build**. It takes about
-   2-3 minutes on a recent 8-core machine and needs about 3 GB (plus the game files, if you copy
-   them).
-4. **Play**.
-
-Linux needs glibc 2.38 or newer, Windows needs Windows 10 1903 or newer, and both a Vulkan 1.2
-GPU. The command line does the same: `reliberty-builder-….AppImage --cli`, or on Windows
-`reliberty-builder-cli.exe` in the unpacked folder. Details:
-[docs/builder.md](docs/builder.md).
-
-The built game contains code recompiled from your `default.xex`, so it is for you only: don't
-share the install folder.
-
-### From source
-
-Needs only `podman`; everything else runs in a container.
-
-```
-git clone --recursive https://github.com/azhvibes/reliberty.git && cd reliberty
-# put your game files into gamefiles/ first
-tools/build/build.sh linux-x64-prod
+### Build the `.ipa`
+```bash
+git clone https://github.com/Wahadinho/iTheft-Auto---Native-Metal-Port-of-Grand-Theft-Auto-IV-for-iOS.git reliberty
+cd reliberty
+./build_ios_metal.sh
 ```
 
-| Preset | For |
-|---|---|
-| `linux-x64-prod`, `linux-arm64-prod`, `windows-x64-prod` | playing: optimised, debug tools compiled out |
-| `linux-x64-dev`, `linux-arm64-dev`, `windows-x64-dev` | development: debug info, traces, captures, live switches |
+The build script packages an unsigned `iTheft_Auto_Lite.ipa` (Bundle ID: `www.vrkutak.com.gtaiv`, Display Name: `GTA IV`) into `~/Downloads/iTheft_Auto_Lite.ipa`.
 
-The game is `build/<preset>/dist/reliberty` (`reliberty.exe` for Windows). `--bundle` builds an
-engine bundle for reliberty-builder instead. See [docs/building.md](docs/building.md).
+### Installing Game Data
+1. Sideload `iTheft_Auto_Lite.ipa` onto your iPhone or iPad.
+2. Open the **Files** app (or Finder/iTunes File Sharing) and navigate to **On My iPad / iPhone → GTA IV**.
+3. Copy your extracted Xbox 360 `game` data folder into the app's Documents directory.
+4. Launch **GTA IV**, open **Recomp Settings**, and configure your preferred graphics and touch layout.
 
-## Running
+---
 
-The game files are looked up in `--gamefiles <folder>`, `$RELIBERTY_GAMEFILES`, `gamefiles/` next
-to the executable, then `gamefiles/` in the saves folder.
+## Touch Controls & Customizer
 
-| | Linux | Windows |
-|---|---|---|
-| Settings (`config.toml`) | `~/.config/reliberty/` | `%APPDATA%\reliberty\` |
-| Saves, bookmarks | `~/.local/share/reliberty/` | `%LOCALAPPDATA%\reliberty\` |
+- **Context-Aware Layouts:** Automatically switches between **On-Foot**, **In-Vehicle**, and **Menu** controls.
+- **3-State `HIDE` Button (Top-Right):**
+  1. **All Visible** (default)
+  2. **`HIDE+`** — hides the top utility bar while keeping gameplay controls active
+  3. **`SHOW`** — hides and disables all touch inputs for physical controller play (leaving a subtle `SHOW` pill to restore)
+- **Custom Layout Editor:** Go to `Recomp Settings → Touch → Customize layout` to drag and reposition the analog stick, D-pad, top dock, `HIDE` button, and individual On-Foot / In-Vehicle buttons. Tap `EDIT: CAR/FOOT` to switch layers, `RESET` to restore defaults, or `DONE` to save to `touch_layout.cfg`.
 
-A `portable.txt` next to the executable keeps both in that folder instead.
+---
 
-`--skip-intro` (or **Skip intro** in PC settings > Extras, `SkipIntro = true` under `[System]`)
-goes straight from the start to loading the save.
+## Known Issues & v1.1 Roadmap
 
-Most settings are in the PC settings menu. A few more are only in `config.toml`:
+### Known Issues in v1.0.0
+- **Green tint on legal screen & intro logos (Apple8 / A15–A16 GPUs):** Startup `BC1`/`BC3` intro textures can render with a green color cast on A15/A16 hardware. Gameplay rendering is unaffected. **Workaround:** Enable `Recomp Settings → Extras → Skip intro`.
 
-| Setting | Default | |
-|---|---|---|
-| `[Graphics] ExposureScale` | `1.0` | extra tone-mapping exposure divisor; 1 renders as the console |
-| `[Graphics] DisplayGammaRamp` | `true` | apply the gamma ramp the game programs for the TV, as on the console |
-| `[Graphics] DisplayGammaType` | `2` | the TV the game is told about: 1 sRGB, 2 BT.709 (HDTV), 3 power 2.22 |
-| `[Graphics] AdrenoGmemRendering` | `false` | let Turnip use tiled (GMEM) rendering; direct rendering is faster here |
-| `[Video] TripleBuffering` | `Auto` | `On`, `Off` or `Auto` |
-| `[Gyro] GyroStickSpeed` | `3` | how much faster the stick turns the aiming camera while gyro aim is on |
-| `[System] ShowConsole` | `false` | a console window for the log (Windows) |
+### Planned for v1.1.0
+- [ ] Root-cause fix for Apple8 (A15/A16) green intro/legal screen textures (`B5G6R5_UNORM` vs `RGBA8` & `fmt=20` startup shader path).
+- [ ] Dedicated **Bloom & Depth of Field (DOF)** toggle via `rage_postfx` constant registers.
+- [ ] Optimized CPU `BC1`/`BC3` texture streaming decoder to reduce brief hitches when exiting interiors.
+- [ ] Native aspect ratio camera & HUD scaling patch for 4:3 / 3:2 iPad displays.
 
-## Cheats menu
-
-An optional menu for testing and for fun, drawn over the game. It is off by default: turn it on
-in **PC settings > Extras** (or `CheatsMenu = true` under `[Cheats]`). Then **F5** (changeable in the
-same place) opens and closes it during play. While it is open the game keeps running but gets no
-input: the menu takes the mouse, keyboard (arrows, Enter, Esc) and pad (D-pad or left stick, A to
-select, LB/RB for the tabs, B or Back to close).
-
-| Tab | |
-|---|---|
-| Teleport | save the current position as a bookmark, go back to one, delete it |
-| Misc | god mode, wanted level (up, down, locked, or never), time of day (stopped or running), weather |
-| Weapons | max ammo, infinite ammo, equip any weapon |
-| Vehicles | spawn any vehicle (and get in), indestructible cars |
-
-Toggles are off again at every start. Cheats can break missions (a teleport can fail one) and
-forced time or weather can end up in a save, so keep a save without them.
-
-Bookmarks are named after the date and time they were saved (`2026-12-01 14:05`) and kept in
-`bookmarks.txt` in the saves folder, one per line: the name, a tab, then x, y, z, heading and the
-view angle. To report a problem at a place, quote the bookmark's line.
+---
 
 ## Documentation
 
-| | |
-|---|---|
-| [docs/building.md](docs/building.md) | toolchain, presets, containers, what the build generates |
-| [docs/builder.md](docs/builder.md) | engine bundles and reliberty-builder |
-| [docs/debugging.md](docs/debugging.md) | debug switches, live triggers, captures, frame dumps |
-| [docs/engine-notes.md](docs/engine-notes.md) | what was found inside the game and the console, and why the code looks the way it does |
-| [test/README.md](test/README.md) | headless runs, input replays, device tests |
-| [docs/workflow.md](docs/workflow.md) | how to contribute: issues, branches, pull requests, testing |
+- [Build & Install Guide (Standalone + Fork)](docs/BUILD_AND_INSTALL.md)
+- [Post-Mortem & Technical Optimizations](docs/POST_MORTEM_AND_OPTIMIZATIONS.md)
+- [Troubleshooting Guide](docs/TROUBLESHOOTING.md)
+- [Changelog](CHANGELOG.md)
 
-## Credits
+---
 
-reliberty started from [LibertyRecomp](https://github.com/OZORDI/LibertyRecomp), which builds on
-hedge-dev's [XenonRecomp](https://github.com/hedge-dev/XenonRecomp) and
-[XenosRecomp](https://github.com/hedge-dev/XenosRecomp) and the UnleashedRecomp and MarathonRecomp
-projects. [Xenia](https://xenia.jp) was the reference for much of the console's hardware.
-Third-party components and their licenses are listed in [NOTICE](NOTICE).
+## Credits & Acknowledgments
+
+- **The `reliberty` authors and contributors** — for making native static recompilation of *Grand Theft Auto IV* possible.
+- **The `XenonRecomp` / `XenosRecomp` and `plume` developers** — for the PowerPC-to-C++ recompilation pipeline, Xenos shader translation, and cross-platform graphics abstraction.
+- **Rockstar North** — for creating *Grand Theft Auto IV*.
+- **The iOS & Xbox 360 recompilation community** — for testing, profiling, and sharing insights across Apple Silicon hardware.
+
+---
 
 ## License
 
-GPL-3.0, see [COPYING](COPYING). Grand Theft Auto IV is a trademark of Take-Two Interactive; this
-project is not affiliated with or endorsed by Take-Two Interactive or Rockstar Games.
+See [LICENSE-iOS-PORT.md](LICENSE-iOS-PORT.md) for details. Upstream `reliberty` and third-party dependencies retain their respective licenses.

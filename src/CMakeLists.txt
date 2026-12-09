@@ -1,7 +1,7 @@
 project("reliberty")
 
-if (NOT CMAKE_SYSTEM_NAME MATCHES "Linux" AND NOT WIN32)
-    message(FATAL_ERROR "reliberty builds for Linux (x86_64 and aarch64) and Windows x64.")
+if (NOT CMAKE_SYSTEM_NAME MATCHES "Linux" AND NOT WIN32 AND NOT APPLE)
+    message(FATAL_ERROR "reliberty builds for Linux, Windows and Apple platforms.")
 endif()
 
 add_compile_options(
@@ -56,6 +56,11 @@ set(RELIBERTY_CXX_SOURCES
     "$<$<PLATFORM_ID:Windows>:os/windows/process_windows.cpp>"
     "$<$<PLATFORM_ID:Windows>:os/windows/user_windows.cpp>"
     "$<$<PLATFORM_ID:Windows>:os/windows/version_windows.cpp>"
+    "$<$<BOOL:${APPLE}>:os/macos/logger_macos.cpp>"
+    "$<$<BOOL:${APPLE}>:os/macos/media_macos.cpp>"
+    "$<$<BOOL:${APPLE}>:os/macos/process_macos.cpp>"
+    "$<$<BOOL:${APPLE}>:os/macos/user_macos.cpp>"
+    "$<$<BOOL:${APPLE}>:os/macos/version_macos.cpp>"
 
     "cpu/guest_thread.cpp"
 
@@ -93,6 +98,7 @@ set(RELIBERTY_CXX_SOURCES
     "ui/game_window.cpp"
     "ui/cheats_menu.cpp"
     "ui/imgui_menu.cpp"
+    "ui/ios_touch.cpp"
     "ui/settings_menu.cpp"
 
     "user/config.cpp"
@@ -155,6 +161,9 @@ add_library(reliberty_engine STATIC ${RELIBERTY_CXX_SOURCES} ${RELIBERTY_THIRDPA
 
 if (RELIBERTY_DEBUG_TOOLS)
     target_compile_definitions(reliberty_engine PRIVATE RELIBERTY_DEBUG_TOOLS=1)
+endif()
+if (APPLE)
+    target_compile_definitions(reliberty_engine PRIVATE USE_PTHREAD=1 SDL_VULKAN_ENABLED=1)
 endif()
 
 if (CMAKE_SYSTEM_NAME MATCHES "Linux")
@@ -297,4 +306,29 @@ target_link_libraries(reliberty PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,reliberty_
 # keep theirs for the log.
 if (WIN32 AND NOT RELIBERTY_DEBUG_TOOLS)
     set_target_properties(reliberty PROPERTIES WIN32_EXECUTABLE TRUE)
+endif()
+
+if (IOS)
+    target_include_directories(reliberty_engine PRIVATE "/Users/wahad/reliberty/build/ios-metal-shaders")
+    target_include_directories(reliberty PRIVATE "/Users/wahad/reliberty/build/ios-metal-shaders")
+    target_link_libraries(reliberty PRIVATE
+        "-framework UIKit"
+        "-framework IOSurface"
+        "-framework CoreGraphics"
+        "-framework CoreMotion"
+        "-framework QuartzCore"
+        "-framework Metal"
+        "-framework MetalFX"
+        "-framework GameController"
+        "-framework CoreHaptics"
+        "-framework AVFoundation"
+        "-framework AudioToolbox"
+        "-framework CoreAudio"
+        "-framework CoreMedia"
+        "-framework VideoToolbox"
+        "-framework CoreVideo"
+        "-framework Security"
+        "-lc++"
+    )
+    target_link_options(reliberty PRIVATE "-Wl,-stack_size,0x800000")
 endif()

@@ -1,3 +1,6 @@
+#include <user/config.h>
+#include <algorithm>
+#include <cstring>
 // Streaming request timing (issue #34). The game's file streamer queues requests of 1556 bytes
 // (sub_827DEAF8 builds one and returns its id or -1; sub_827DE7B0 copies it into the reader's ring
 // of 16 at 0x83101BA0 + device * 24944, which refuses a 16th): +0 file handle, +4 up to 128 chunks
@@ -355,6 +358,17 @@ extern "C" PPC_FUNC(__imp__sub_8222AF80);
 PPC_FUNC(sub_8222AF80)
 {
     __imp__sub_8222AF80(ctx, base);
+    const float distScale = std::clamp(float(Config::DrawDistance), 0.45f, 1.0f);
+    if (distScale < 0.99f)
+    {
+        const uint32_t scene = GuestU32(0x82F1CE28);
+        if (scene >= 0x10000)
+        {
+            const float cur = GuestF32(scene + 2340);
+            const uint32_t be = __builtin_bswap32(std::bit_cast<uint32_t>(cur * distScale));
+            std::memcpy(base + scene + 2340, &be, 4);
+        }
+    }
     if (TraceMode() == 0)
         return;
     static uint64_t s_second = 0;

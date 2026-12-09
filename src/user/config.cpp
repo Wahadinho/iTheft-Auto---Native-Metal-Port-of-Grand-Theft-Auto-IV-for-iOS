@@ -717,7 +717,7 @@ void Config::CreateCallbacks()
     Config::ResolutionScale.Callback = [](ConfigDef<float>* def)
     {
         // The renderer supports 1 (1280x720), 1.5 (1920x1080), 2 (2560x1440) and 3 (3840x2160).
-        static constexpr float kScales[] = { 1.0f, 1.5f, 2.0f, 3.0f };
+        static constexpr float kScales[] = { 0.75f, 0.85f, 1.0f, 1.5f, 2.0f, 3.0f };
         float best = 1.0f;
         for (float candidate : kScales)
             if (std::fabs(candidate - def->Value) < std::fabs(best - def->Value))

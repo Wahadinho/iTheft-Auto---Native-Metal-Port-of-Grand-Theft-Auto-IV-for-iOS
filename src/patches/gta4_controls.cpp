@@ -1,3 +1,6 @@
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
 // Keyboard and mouse controls (issue #6). The game keeps one ioValue per player action in CControl
 // (player 0 at 0x82ACC138, 4220 bytes): action i (the INPUT_* index, gta4_actions.inl) at
 // +2328 + 12 * i. CControl's setup (sub_821ED1D0) maps pad buttons and axes onto them per the
@@ -315,7 +318,12 @@ void GTA4_InjectControls(PPCRegister& r31)
     }
 
     int keyCount = 0;
-    InputState input{ SDL_GetKeyboardState(&keyCount), 0, SDL_GetMouseState(nullptr, nullptr), false, false };
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+    const SDL_MouseButtonFlags mouseButtons = 0; // Touch is handled by IOSTouch; never inject synthetic left-click as punch/fire
+#else
+    const SDL_MouseButtonFlags mouseButtons = SDL_GetMouseState(nullptr, nullptr);
+#endif
+    InputState input{ SDL_GetKeyboardState(&keyCount), 0, mouseButtons, false, false };
     input.keyCount = keyCount;
     input.wheelUp = s_wheelUp.Step(s_pendingUp);
     input.wheelDown = s_wheelDown.Step(s_pendingDown);
