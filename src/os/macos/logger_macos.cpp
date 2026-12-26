@@ -51,8 +51,25 @@ static void CrashHandler(int sig)
     raise(sig);
 }
 
+static bool IsPerfLogEnabled()
+{
+#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+    static int s_enabled = -1;
+    if (s_enabled < 0)
+    {
+        const char* home = getenv("HOME");
+        std::string flagPath = home ? (std::string(home) + "/Documents/enable_perf.txt") : "enable_perf.txt";
+        s_enabled = (access(flagPath.c_str(), F_OK) == 0) ? 1 : 0;
+    }
+    return s_enabled == 1;
+#else
+    return true;
+#endif
+}
+
 static FILE* LogFileLocked()
 {
+    if (!IsPerfLogEnabled()) return nullptr;
     if (!g_logFile)
     {
         const char* home = getenv("HOME");
@@ -85,7 +102,7 @@ void os::logger::Init()
             fflush(f);
         }
     }
-    if (!g_heartbeatStarted.exchange(true))
+    if (IsPerfLogEnabled() && !g_heartbeatStarted.exchange(true))
     {
         std::thread([] {
             uint64_t pr = 0, pb = 0, pf = 0;

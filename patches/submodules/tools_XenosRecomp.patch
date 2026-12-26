@@ -1,5 +1,5 @@
 diff --git a/XenosRecomp/air_compiler.cpp b/XenosRecomp/air_compiler.cpp
-index adea4d9..5f63f59 100644
+index adea4d9..567cd86 100644
 --- a/XenosRecomp/air_compiler.cpp
 +++ b/XenosRecomp/air_compiler.cpp
 @@ -54,7 +54,7 @@ std::vector<uint8_t> AirCompiler::compile(const std::string& shaderSource)
@@ -7,7 +7,7 @@ index adea4d9..5f63f59 100644
  
      const char* compileCommand[] = {
 -        "/usr/bin/xcrun", "-sdk", "macosx", "metal", "-o", irPath.path.c_str(), "-c", sourcePath.path.c_str(), "-Wno-unused-variable", "-frecord-sources", "-gline-tables-only", "-fmetal-math-mode=relaxed", "-D__air__",
-+        "/usr/bin/xcrun", "-sdk", "iphoneos", "metal", "-miphoneos-version-min=16.0", "-o", irPath.path.c_str(), "-c", sourcePath.path.c_str(), "-Wno-unused-variable", "-frecord-sources", "-gline-tables-only", "-fmetal-math-mode=relaxed", "-D__air__",
++        "/usr/bin/xcrun", "-sdk", "iphoneos", "metal", "-miphoneos-version-min=16.0", "-o", irPath.path.c_str(), "-c", sourcePath.path.c_str(), "-Wno-unused-variable", "-fmetal-math-mode=relaxed", "-D__air__",
  #ifdef UNLEASHED_RECOMP
          "-DUNLEASHED_RECOMP",
  #endif
@@ -172,7 +172,7 @@ index a8b87a6..74bfc60 100644
          writeAllBytes(output, f.out.data(), f.out.size());
      }
 diff --git a/XenosRecomp/shader_common.h b/XenosRecomp/shader_common.h
-index e54c999..eb00d15 100644
+index e54c999..562ab0d 100644
 --- a/XenosRecomp/shader_common.h
 +++ b/XenosRecomp/shader_common.h
 @@ -4,6 +4,23 @@
@@ -451,7 +451,7 @@ index e54c999..eb00d15 100644
  float2 getWeights2D(uint resourceDescriptorIndex, uint samplerDescriptorIndex, float2 texCoord, float2 offset)
  {
      Texture2D<float4> texture = g_Texture2DDescriptorHeap[resourceDescriptorIndex];
-@@ -465,6 +646,59 @@ float4 tfetch2DBicubic(uint resourceDescriptorIndex, uint samplerDescriptorIndex
+@@ -465,6 +646,61 @@ float4 tfetch2DBicubic(uint resourceDescriptorIndex, uint samplerDescriptorIndex
  
  #endif
  
@@ -473,16 +473,18 @@ index e54c999..eb00d15 100644
 +    if (filter == 0)
 +        return texture.sample(samplerState, texCoord, level(0.0)).x >= ref ? 1.0 : 0.0;
 +    float2 dimensions = float2(getTexture2DDimensions(texture));
-+    float2 position = texCoord * dimensions - 0.5;
-+    float2 base = floor(position);
-+    float2 t = position - base;
-+    float2 c = (base + 0.5) / dimensions;
-+    float2 d = 1.0 / dimensions;
-+    float a = texture.sample(samplerState, c, level(0.0)).x >= ref ? 1.0 : 0.0;
-+    float b = texture.sample(samplerState, c + float2(d.x, 0.0), level(0.0)).x >= ref ? 1.0 : 0.0;
-+    float e = texture.sample(samplerState, c + float2(0.0, d.y), level(0.0)).x >= ref ? 1.0 : 0.0;
-+    float f = texture.sample(samplerState, c + d, level(0.0)).x >= ref ? 1.0 : 0.0;
-+    return mix(mix(a, b, t.x), mix(e, f, t.x), t.y);
++    float2 d = 1.5 / dimensions;
++    float sum = 0.0;
++    sum += (texture.sample(samplerState, texCoord + float2(-d.x, -d.y), level(0.0)).x >= ref ? 1.0 : 0.0) * 1.0;
++    sum += (texture.sample(samplerState, texCoord + float2( 0.0, -d.y), level(0.0)).x >= ref ? 1.0 : 0.0) * 2.0;
++    sum += (texture.sample(samplerState, texCoord + float2( d.x, -d.y), level(0.0)).x >= ref ? 1.0 : 0.0) * 1.0;
++    sum += (texture.sample(samplerState, texCoord + float2(-d.x,  0.0), level(0.0)).x >= ref ? 1.0 : 0.0) * 2.0;
++    sum += (texture.sample(samplerState, texCoord,                      level(0.0)).x >= ref ? 1.0 : 0.0) * 4.0;
++    sum += (texture.sample(samplerState, texCoord + float2( d.x,  0.0), level(0.0)).x >= ref ? 1.0 : 0.0) * 2.0;
++    sum += (texture.sample(samplerState, texCoord + float2(-d.x,  d.y), level(0.0)).x >= ref ? 1.0 : 0.0) * 1.0;
++    sum += (texture.sample(samplerState, texCoord + float2( 0.0,  d.y), level(0.0)).x >= ref ? 1.0 : 0.0) * 2.0;
++    sum += (texture.sample(samplerState, texCoord + float2( d.x,  d.y), level(0.0)).x >= ref ? 1.0 : 0.0) * 1.0;
++    return sum * (1.0 / 16.0);
 +}
 +#define SHADOW_PCF(resource, samplerIndex, texCoord, ref) shadowPcf(g_Texture2DDescriptorHeap, g_SamplerDescriptorHeap, resource, samplerIndex, texCoord, ref, g_ShadowFilter, g_ShadowBias)
 +#else

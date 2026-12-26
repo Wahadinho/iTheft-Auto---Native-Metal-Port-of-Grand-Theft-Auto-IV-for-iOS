@@ -975,6 +975,62 @@ static void ApplyCPUSwizzleRGBA8(uint8_t* rgba, size_t byteSize, uint32_t swizzl
     }
 }
 
+static void DecodeBCAlphaBlockStrided(const uint8_t* src, uint8_t* dst, size_t dstPitch, size_t pixelStride, size_t channelOffset)
+{
+    uint8_t a[8];
+    a[0] = src[0]; a[1] = src[1];
+    if (a[0] > a[1]) {
+        for (int i = 1; i <= 6; ++i) a[i + 1] = ((7 - i) * a[0] + i * a[1]) / 7;
+    } else {
+        for (int i = 1; i <= 4; ++i) a[i + 1] = ((5 - i) * a[0] + i * a[1]) / 5;
+        a[6] = 0; a[7] = 255;
+    }
+    uint64_t bits = 0;
+    for (int i = 0; i < 6; ++i) bits |= uint64_t(src[2 + i]) << (8 * i);
+    for (int py = 0; py < 4; ++py) {
+        for (int px = 0; px < 4; ++px) {
+            int idx = (bits >> (3 * (py * 4 + px))) & 7;
+            dst[py * dstPitch + px * pixelStride + channelOffset] = a[idx];
+        }
+    }
+}
+
+static uint8_t* DecodeBC4ToR8(const uint8_t* untiled, uint32_t w, uint32_t h, uint32_t& outSize, uint32_t& outPitch)
+{
+    const uint32_t bw = (w + 3) / 4, bh = (h + 3) / 4;
+    const uint32_t decW = bw * 4, decH = bh * 4;
+    outPitch = decW;
+    outSize = decW * decH;
+    uint8_t* dst = reinterpret_cast<uint8_t*>(g_intermediaryUploadAllocator.allocate(outSize));
+    for (uint32_t by = 0; by < bh; ++by) {
+        for (uint32_t bx = 0; bx < bw; ++bx) {
+            const uint8_t* s = untiled + (size_t(by) * bw + bx) * 8;
+            uint8_t* d = dst + size_t(by * 4) * decW + size_t(bx * 4);
+            DecodeBCAlphaBlockStrided(s, d, decW, 1, 0);
+        }
+    }
+    return dst;
+}
+
+static uint8_t* DecodeBC5ToRG8(const uint8_t* untiled, uint32_t w, uint32_t h, uint32_t& outSize, uint32_t& outPitch)
+{
+    const uint32_t bw = (w + 3) / 4, bh = (h + 3) / 4;
+    const uint32_t decW = bw * 4, decH = bh * 4;
+    outPitch = decW;
+    outSize = decW * decH * 2;
+    uint8_t* dst = reinterpret_cast<uint8_t*>(g_intermediaryUploadAllocator.allocate(outSize));
+    const size_t pitchBytes = size_t(decW) * 2;
+    for (uint32_t by = 0; by < bh; ++by) {
+        for (uint32_t bx = 0; bx < bw; ++bx) {
+            const uint8_t* s = untiled + (size_t(by) * bw + bx) * 16;
+            uint8_t* d = dst + size_t(by * 4) * pitchBytes + size_t(bx * 4) * 2;
+            DecodeBCAlphaBlockStrided(s, d, pitchBytes, 2, 0);
+            DecodeBCAlphaBlockStrided(s + 8, d, pitchBytes, 2, 1);
+        }
+    }
+    return dst;
+}
+
 static uint8_t* DecodeBCToRGBA8IfNeeded(RenderFormat fmt, const uint8_t* untiled, uint32_t w, uint32_t h, uint32_t& outSize, uint32_t& outPitch)
 {
 #if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
@@ -2742,8 +2798,11 @@ static uint8_t* DecodeBCToRGBA8IfNeeded(RenderFormat fmt, const uint8_t* untiled
 #if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
             if (actualFormat == RenderFormat::BC1_UNORM)
                 actualFormat = (Config::TextureRGBA8Compat || BC1HasPunchThroughAlpha(source, sourceSize, endian)) ? RenderFormat::R8G8B8A8_UNORM : RenderFormat::B5G6R5_UNORM;
-            else if (actualFormat == RenderFormat::BC2_UNORM ||
-                actualFormat == RenderFormat::BC3_UNORM || actualFormat == RenderFormat::BC4_UNORM || actualFormat == RenderFormat::BC5_UNORM)
+            else if (actualFormat == RenderFormat::BC4_UNORM)
+                actualFormat = Config::TextureRGBA8Compat ? RenderFormat::R8G8B8A8_UNORM : RenderFormat::R8_UNORM;
+            else if (actualFormat == RenderFormat::BC5_UNORM)
+                actualFormat = Config::TextureRGBA8Compat ? RenderFormat::R8G8B8A8_UNORM : RenderFormat::R8G8_UNORM;
+            else if (actualFormat == RenderFormat::BC2_UNORM || actualFormat == RenderFormat::BC3_UNORM)
                 actualFormat = RenderFormat::R8G8B8A8_UNORM;
 #endif
             texture->textureHolder = ::g_device->createTexture(RenderTextureDesc::Texture2D(width, height, mipLevels, actualFormat));
@@ -2766,7 +2825,7 @@ static uint8_t* DecodeBCToRGBA8IfNeeded(RenderFormat fmt, const uint8_t* untiled
         }
 
         // Untile into a linear copy (in the intermediary allocator, alive until the frame ends).
-        std::vector<uint8_t> swapped(source, source + sourceSize);
+        thread_local std::vector<uint8_t> swapped; swapped.assign(source, source + sourceSize);
         EndianSwap(swapped.data(), swapped.size(), endian);
         uint8_t* output = reinterpret_cast<uint8_t*>(g_intermediaryUploadAllocator.allocate(swapped.data(), uint32_t(outputSize)));
         const uint32_t log2Bpp = std::countr_zero(info.bytesPerBlock);
@@ -2799,6 +2858,10 @@ static uint8_t* DecodeBCToRGBA8IfNeeded(RenderFormat fmt, const uint8_t* untiled
         uint32_t upSize0 = uint32_t(outputSize), upPitch0 = blocksX * info.blockSize;
         if (cached.texture->format == RenderFormat::B5G6R5_UNORM)
             output = DecodeBC1To565(output, width, height, upSize0, upPitch0);
+        else if (info.format == RenderFormat::BC4_UNORM && cached.texture->format == RenderFormat::R8_UNORM)
+            output = DecodeBC4ToR8(output, width, height, upSize0, upPitch0);
+        else if (info.format == RenderFormat::BC5_UNORM && cached.texture->format == RenderFormat::R8G8_UNORM)
+            output = DecodeBC5ToRG8(output, width, height, upSize0, upPitch0);
         else if (uint8_t* decoded0 = DecodeBCToRGBA8IfNeeded(info.format, output, width, height, upSize0, upPitch0))
             output = decoded0;
         UploadArgs args{ cached.texture, output, upSize0, upPitch0 };
@@ -2822,7 +2885,7 @@ static uint8_t* DecodeBCToRGBA8IfNeeded(RenderFormat fmt, const uint8_t* untiled
             const uint8_t* levelSource = g_memory.base + GpuCP::GpuToGuest(mipAddress) + levelOffset;
             levelOffset += levelSize;
 
-            std::vector<uint8_t> levelSwapped(levelSource, levelSource + levelSize);
+            thread_local std::vector<uint8_t> levelSwapped; levelSwapped.assign(levelSource, levelSource + levelSize);
             EndianSwap(levelSwapped.data(), levelSwapped.size(), endian);
             const size_t levelOutputSize = size_t(levelBlocksX) * levelBlocksY * info.bytesPerBlock;
             auto* levelOutput = reinterpret_cast<uint8_t*>(g_intermediaryUploadAllocator.allocate(uint32_t(levelOutputSize)));
@@ -2847,6 +2910,10 @@ static uint8_t* DecodeBCToRGBA8IfNeeded(RenderFormat fmt, const uint8_t* untiled
             uint32_t upSizeM = uint32_t(levelOutputSize), upPitchM = levelBlocksX * info.blockSize;
             if (cached.texture->format == RenderFormat::B5G6R5_UNORM)
                 levelOutput = DecodeBC1To565(levelOutput, levelWidth, levelHeight, upSizeM, upPitchM);
+            else if (info.format == RenderFormat::BC4_UNORM && cached.texture->format == RenderFormat::R8_UNORM)
+                levelOutput = DecodeBC4ToR8(levelOutput, levelWidth, levelHeight, upSizeM, upPitchM);
+            else if (info.format == RenderFormat::BC5_UNORM && cached.texture->format == RenderFormat::R8G8_UNORM)
+                levelOutput = DecodeBC5ToRG8(levelOutput, levelWidth, levelHeight, upSizeM, upPitchM);
             else if (uint8_t* decodedM = DecodeBCToRGBA8IfNeeded(info.format, levelOutput, levelWidth, levelHeight, upSizeM, upPitchM))
                 levelOutput = decodedM;
             UploadArgs levelArgs{ cached.texture, levelOutput, upSizeM, upPitchM, level, levelWidth, levelHeight };
