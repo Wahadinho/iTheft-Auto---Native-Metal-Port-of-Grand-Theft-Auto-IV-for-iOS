@@ -477,6 +477,7 @@ int RealMain(int argc, char *argv[])
     Config::ShadowFiltering = false;
     Config::AnisotropicFiltering = 1;
     // Keep full 720p (ResolutionScale = 1.0)
+    Config::ResolutionScale = 1.0f;
     setenv("RELIBERTY_XENOS_SHADOW_MAP_SCALE", "0.5", 1);
 #endif
     App::s_isSkipIntro = App::s_isSkipIntro || Config::SkipIntro;

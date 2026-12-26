@@ -2,6 +2,22 @@
 
 All notable changes to **iTheft Auto (iOS & iPadOS Metal Port)** are documented here.
 
+## [1.2.0] — 2026-12-26
+
+### Fresh Install / Infinite Loading & Stability Fixes
+- Fixed ARM64 atomic wait deadlocks in `RtlEnterCriticalSection` and `Event::Wait` (`compare_exchange_strong` + `notify_all()`), resolving random freezes and infinite loading on fresh installations / new game start.
+- Fixed an iOS freeze when pulling down Control Center or briefly losing focus by pumping SDL events inside `sub_829CFED0` and clearing `s_inBackground` on `SDL_EVENT_WINDOW_FOCUS_GAINED`.
+
+### Audio Stability Fix
+- Assigned Mach real-time priority (`THREAD_TIME_CONSTRAINT_POLICY`) to `AudioThread` and `QOS_CLASS_USER_INTERACTIVE` to `XmaHw::WorkerThread` to eliminate audio crackling and priority inversion under heavy load.
+- Removed the busy-wait spin loop in `sdl_driver.cpp` to reduce P-core heat and delay thermal throttling.
+- Increased iOS audio queue headroom (`MAX_LATENCY = 20`, target `14` frames) for zero underruns (`empty 0 / low 0`).
+
+### Performance Optimizations
+- Vectorized `ByteSwapConstants` with ARM64 NEON (`vrev32q_u8`), reducing render thread wait times below 1 ms.
+- Enforced native 720p (`ResolutionScale = 1.0`) by default on iOS to prevent thermal spikes.
+- Restricted `MetalFX SpatialScaler` to only engage when upscaling by more than 15%, saving ~1.5–2 ms of GPU time at 1.0x scale.
+
 ## [1.0.0] — Initial Public iOS / iPadOS Release
 
 ### Performance & Metal Backend

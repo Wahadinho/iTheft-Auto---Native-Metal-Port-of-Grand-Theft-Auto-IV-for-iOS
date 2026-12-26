@@ -28,15 +28,19 @@ namespace {
     constexpr ImU32 kGlassAmber = IM_COL32(250, 204, 82,  255);
 
     std::atomic<uint16_t> g_touchButtons{ 0 };
-    std::atomic<int16_t> g_touchLX{ 0 }, g_touchLY{ 0 };
+    std::atomic<int16_t> g_touchLX{ 0 }, g_touchLY{ 0 }, g_touchRX{ 0 }, g_touchRY{ 0 };
     std::atomic<uint8_t> g_touchLT{ 0 }, g_touchRT{ 0 };
     std::atomic<bool> g_touchUsed{ false };
     std::atomic<uint64_t> g_lastOnFootTickMs{ 0 };
     std::atomic<bool> g_customizeMode{ false };
 
-    SDL_FingerID g_leftStickFinger = 0, g_lookFinger = 0;
-    ImVec2 g_leftStickOrigin{ 0.0f, 0.0f }, g_lastLookPos{ 0.0f, 0.0f };
+    SDL_FingerID g_leftStickFinger = 0, g_rightStickFinger = 0, g_lookFinger = 0, g_ltFinger = 0, g_rtFinger = 0;
+    ImVec2 g_leftStickOrigin{ 0.0f, 0.0f }, g_rightStickOrigin{ 0.0f, 0.0f }, g_lastLookPos{ 0.0f, 0.0f };
+    float g_ltOriginY = 0.0f, g_rtOriginY = 0.0f;
+    bool g_ltSlid = false;
     bool g_optsWasDown = false, g_modeToggleWasDown = false, g_hideToggleWasDown = false;
+    bool g_aimLocked = false, g_aimBtnWasDown = false;
+    uint64_t g_lastAimToggleMs = 0;
     int g_manualMode = 0; // 0=auto, 1=foot, 2=car
     int g_hideMode = 0;   // 0=all visible, 1=top bar hidden, 2=all controls hidden
 
@@ -100,11 +104,14 @@ namespace {
     }
 
     void ResetTouchState() {
-        g_leftStickFinger = 0; g_lookFinger = 0;
+        g_leftStickFinger = 0; g_rightStickFinger = 0; g_lookFinger = 0; g_ltFinger = 0; g_rtFinger = 0; g_ltSlid = false;
         g_optsWasDown = false; g_modeToggleWasDown = false; g_hideToggleWasDown = false;
+        g_aimLocked = false; g_aimBtnWasDown = false;
         g_touchButtons.store(0, std::memory_order_relaxed);
         g_touchLX.store(0, std::memory_order_relaxed);
         g_touchLY.store(0, std::memory_order_relaxed);
+        g_touchRX.store(0, std::memory_order_relaxed);
+        g_touchRY.store(0, std::memory_order_relaxed);
         g_touchLT.store(0, std::memory_order_relaxed);
         g_touchRT.store(0, std::memory_order_relaxed);
     }
@@ -244,6 +251,8 @@ void IOSTouch::MergeInput(XAMINPUT_GAMEPAD& pad) {
     if (btns != 0) { pad.wButtons |= btns; g_touchUsed.store(true, std::memory_order_relaxed); }
     if (int16_t v = g_touchLX.load(std::memory_order_relaxed)) { pad.sThumbLX = v; g_touchUsed.store(true, std::memory_order_relaxed); }
     if (int16_t v = g_touchLY.load(std::memory_order_relaxed)) { pad.sThumbLY = v; g_touchUsed.store(true, std::memory_order_relaxed); }
+    if (int16_t v = g_touchRX.load(std::memory_order_relaxed)) { pad.sThumbRX = v; g_touchUsed.store(true, std::memory_order_relaxed); }
+    if (int16_t v = g_touchRY.load(std::memory_order_relaxed)) { pad.sThumbRY = v; g_touchUsed.store(true, std::memory_order_relaxed); }
     if (uint8_t v = g_touchLT.load(std::memory_order_relaxed)) { pad.bLeftTrigger = std::max(pad.bLeftTrigger, v); g_touchUsed.store(true, std::memory_order_relaxed); }
     if (uint8_t v = g_touchRT.load(std::memory_order_relaxed)) { pad.bRightTrigger = std::max(pad.bRightTrigger, v); g_touchUsed.store(true, std::memory_order_relaxed); }
 }
@@ -274,6 +283,9 @@ void IOSTouch::DrawOverlay() {
 
     const float stickOuterR = 52.0f * u, stickInnerR = 19.5f * u;
     const ImVec2 stickBase = ApplyOffset("stick", { 92.0f * u, h - 102.0f * u }, w, h, stickOuterR + 4.0f * u, stickOuterR + 4.0f * u);
+    const bool useRightStick = bool(Config::TouchRightStick);
+    const float rStickOuterR = 46.0f * u, rStickInnerR = 17.5f * u;
+    const ImVec2 rStickBase = ApplyOffset("rstick", { w - 216.0f * u, h - 98.0f * u }, w, h, rStickOuterR + 4.0f * u, rStickOuterR + 4.0f * u);
     const float dpadOuterR = 38.0f * u, dpadArm = 21.5f * u;
     const ImVec2 dpadCenter = ApplyOffset("dpad", { 206.0f * u, h - 66.0f * u }, w, h, dpadOuterR + 4.0f * u, dpadOuterR + 4.0f * u);
 
@@ -318,6 +330,7 @@ void IOSTouch::DrawOverlay() {
         addPill  ("c_lb", "SHOOT", "LB", { 66.0f * u,      h - 186.0f * u }, 31.0f * u, 16.0f * u, XAMINPUT_GAMEPAD_LEFT_SHOULDER,  false, false, IM_COL32(245, 160, 75, 255));
         addPill  ("c_x",  "WEAP",  "X",  { 136.0f * u,     h - 186.0f * u }, 25.0f * u, 15.0f * u, XAMINPUT_GAMEPAD_X, false, false, kGlassBlue);
         addCircle("c_b",  "CINE",  "B",  { w - 200.0f * u, h - 72.0f * u  }, 18.0f * u, XAMINPUT_GAMEPAD_B, kGlassIce);
+        addCircle("c_a",  "ANS",   "A",  { w - 200.0f * u, h - 130.0f * u }, 19.5f * u, XAMINPUT_GAMEPAD_A, kGlassGreen);
     } else {
         const ImVec2 fc(w - 94.0f * u, h - 98.0f * u);
         const float sp = 41.0f * u, fr = 21.0f * u;
@@ -325,9 +338,9 @@ void IOSTouch::DrawOverlay() {
         addCircle("f_b",  "HIT",   "B",  { fc.x + sp, fc.y      }, fr, XAMINPUT_GAMEPAD_B, kGlassRed);
         addCircle("f_x",  "JUMP",  "X",  { fc.x - sp, fc.y      }, fr, XAMINPUT_GAMEPAD_X, kGlassBlue);
         addCircle("f_y",  "CAR",   "Y",  { fc.x,      fc.y - sp }, fr, XAMINPUT_GAMEPAD_Y, kGlassAmber);
-        addPill  ("f_rt", "FIRE",  "RT", { w - 62.0f * u,  h - 190.0f * u }, 29.0f * u, 17.5f * u, 0, false, true,  kGlassAmber);
+        addPill  ("f_rt", "FIRE",  "RT", { w - 62.0f * u,  h - 204.0f * u }, 32.0f * u, 19.0f * u, 0, false, true,  kGlassAmber);
         addPill  ("f_rb", "COVER", "RB", { w - 128.0f * u, h - 190.0f * u }, 27.0f * u, 15.0f * u, XAMINPUT_GAMEPAD_RIGHT_SHOULDER, false, false, kGlassIce);
-        addPill  ("f_lt", "AIM",   "LT", { 62.0f * u,      h - 190.0f * u }, 29.0f * u, 17.5f * u, 0, true,  false, kGlassAmber);
+        addPill  ("f_lt", g_aimLocked ? "LOCK" : "AIM", "LT", { 62.0f * u, h - 204.0f * u }, 32.0f * u, 19.0f * u, 0, true, false, kGlassAmber);
         addPill  ("f_lb", "ACT",   "LB", { 128.0f * u,     h - 190.0f * u }, 25.0f * u, 15.0f * u, XAMINPUT_GAMEPAD_LEFT_SHOULDER,  false, false, kGlassIce);
     }
 
@@ -372,6 +385,7 @@ void IOSTouch::DrawOverlay() {
                         if (hit) { picked = b.key; break; }
                     }
                 }
+                if (picked.empty() && useRightStick && std::hypot(f.x - rStickBase.x, f.y - rStickBase.y) <= rStickOuterR * 1.25f) picked = "rstick";
                 if (picked.empty() && std::hypot(f.x - dpadCenter.x, f.y - dpadCenter.y) <= dpadOuterR * 1.25f) picked = "dpad";
                 if (picked.empty() && std::hypot(f.x - stickBase.x, f.y - stickBase.y) <= stickOuterR * 1.25f) picked = "stick";
 
@@ -408,6 +422,12 @@ void IOSTouch::DrawOverlay() {
         DrawLiquidGlassCircle(dl, stickBase, stickInnerR, g_dragKey == "stick", kGlassAmber, u);
         drawEditRing(stickBase, stickOuterR, g_dragKey == "stick");
 
+        if (useRightStick) {
+            DrawLiquidGlassCircle(dl, rStickBase, rStickOuterR, g_dragKey == "rstick", kGlassIce, u);
+            DrawLiquidGlassCircle(dl, rStickBase, rStickInnerR, g_dragKey == "rstick", kGlassBlue, u);
+            DrawCenteredLabel(dl, font, 10.0f * u, rStickBase, "R", IM_COL32(255, 255, 255, 230));
+            drawEditRing(rStickBase, rStickOuterR, g_dragKey == "rstick");
+        }
         DrawLiquidGlassCircle(dl, dpadCenter, dpadOuterR, g_dragKey == "dpad", kGlassIce, u);
         drawEditRing(dpadCenter, dpadOuterR, g_dragKey == "dpad");
         for (int dir = 0; dir < 4; ++dir) {
@@ -453,8 +473,13 @@ void IOSTouch::DrawOverlay() {
     }
 
     // --- NORMAL GAMEPLAY MODE ---
-    uint16_t buttons = 0; uint8_t lt = 0, rt = 0; float lx = 0.0f, ly = 0.0f;
-    bool leftStickStillDown = false, lookStillDown = false, optsDownNow = false, modeDownNow = false, hideDownNow = false;
+    uint16_t buttons = 0; uint8_t lt = 0, rt = 0; float lx = 0.0f, ly = 0.0f, rx = 0.0f, ry = 0.0f;
+    bool leftStickStillDown = false, rightStickStillDown = false, lookStillDown = false, ltStillDown = false, rtStillDown = false, optsDownNow = false, modeDownNow = false, hideDownNow = false, aimBtnDownNow = false;
+    auto calcAnalogTrigger = [&](float dy) -> uint8_t {
+        const float dz = 10.0f * u, rng = 64.0f * u;
+        if (dy <= dz) return 255;
+        return static_cast<uint8_t>(std::clamp(1.0f - (dy - dz) / rng, 0.08f, 1.0f) * 255.0f + 0.5f);
+    };
 
     for (const auto& f : fingers) {
         if (std::abs(f.x - hideCenter.x) <= hideHalfW * 1.35f && std::abs(f.y - hideCenter.y) <= hideHalfH * 1.55f) {
@@ -469,12 +494,32 @@ void IOSTouch::DrawOverlay() {
             ly = std::clamp(-(f.y - g_leftStickOrigin.y) / stickOuterR, -1.0f, 1.0f);
             continue;
         }
-        if (g_lookFinger != 0 && f.id == g_lookFinger) {
+        if (useRightStick && g_rightStickFinger != 0 && f.id == g_rightStickFinger) {
+            rightStickStillDown = true;
+            rx = std::clamp((f.x - g_rightStickOrigin.x) / rStickOuterR, -1.0f, 1.0f);
+            ry = std::clamp(-(f.y - g_rightStickOrigin.y) / rStickOuterR, -1.0f, 1.0f);
+            continue;
+        }
+        if (!useRightStick && g_lookFinger != 0 && f.id == g_lookFinger) {
             lookStillDown = true;
             float dx = f.x - g_lastLookPos.x, dy = f.y - g_lastLookPos.y;
             g_lastLookPos = { f.x, f.y };
             const float sens = 0.0036f / std::max(u, 0.5f);
             hid::AddLookDelta(dx * sens, -dy * sens);
+            continue;
+        }
+        if (g_ltFinger != 0 && f.id == g_ltFinger) {
+            ltStillDown = true;
+            float dy = f.y - g_ltOriginY;
+            if (dy > 10.0f * u) g_ltSlid = true;
+            if (g_ltSlid) { lt = calcAnalogTrigger(dy); g_aimLocked = false; }
+            else if (!inVehicle && !pauseMenu && Config::TouchAimToggle) aimBtnDownNow = true;
+            else lt = 255;
+            continue;
+        }
+        if (g_rtFinger != 0 && f.id == g_rtFinger) {
+            rtStillDown = true;
+            rt = calcAnalogTrigger(f.y - g_rtOriginY);
             continue;
         }
 
@@ -490,12 +535,18 @@ void IOSTouch::DrawOverlay() {
         bool hitBtn = false;
         for (const auto& b : layout) {
             bool hit = b.isPill
-                ? (std::abs(f.x - b.pos.x) <= b.halfW * 1.2f && std::abs(f.y - b.pos.y) <= b.halfH * 1.25f)
+                ? (std::abs(f.x - b.pos.x) <= b.halfW * 1.30f && std::abs(f.y - b.pos.y) <= b.halfH * 1.35f)
                 : (std::hypot(f.x - b.pos.x, f.y - b.pos.y) <= b.r * 1.25f);
             if (hit) {
                 buttons |= b.mask;
-                if (b.isLT) lt = 255;
-                if (b.isRT) rt = 255;
+                if (b.isLT) {
+                    if (g_ltFinger == 0) { g_ltFinger = f.id; g_ltOriginY = f.y; g_ltSlid = false; ltStillDown = true; }
+                    if (!inVehicle && !pauseMenu && Config::TouchAimToggle) aimBtnDownNow = true; else lt = 255;
+                }
+                if (b.isRT) {
+                    if (g_rtFinger == 0) { g_rtFinger = f.id; g_rtOriginY = f.y; rtStillDown = true; }
+                    rt = 255;
+                }
                 hitBtn = true;
                 break;
             }
@@ -512,7 +563,7 @@ void IOSTouch::DrawOverlay() {
             continue;
         }
 
-        if (g_leftStickFinger == 0 && std::hypot(f.x - stickBase.x, f.y - stickBase.y) <= stickOuterR * 1.60f) {
+        if (g_leftStickFinger == 0 && std::hypot(f.x - stickBase.x, f.y - stickBase.y) <= stickOuterR * 1.25f) {
             g_leftStickFinger = f.id;
             g_leftStickOrigin = ImVec2(
                 std::clamp(f.x, stickOuterR + 10.0f * u, std::max(stickOuterR + 10.0f * u, w - stickOuterR - 10.0f * u)),
@@ -523,7 +574,15 @@ void IOSTouch::DrawOverlay() {
             continue;
         }
 
-        if (g_lookFinger == 0 && f.x > w * 0.28f && f.y > 46.0f * u) {
+        if (useRightStick && g_rightStickFinger == 0 && std::hypot(f.x - rStickBase.x, f.y - rStickBase.y) <= rStickOuterR * 1.35f) {
+            g_rightStickFinger = f.id;
+            g_rightStickOrigin = rStickBase;
+            rightStickStillDown = true;
+            rx = std::clamp((f.x - g_rightStickOrigin.x) / rStickOuterR, -1.0f, 1.0f);
+            ry = std::clamp(-(f.y - g_rightStickOrigin.y) / rStickOuterR, -1.0f, 1.0f);
+            continue;
+        }
+        if (!useRightStick && g_lookFinger == 0 && f.x > w * 0.28f && f.y > 46.0f * u) {
             g_lookFinger = f.id;
             g_lastLookPos = { f.x, f.y };
             lookStillDown = true;
@@ -531,7 +590,10 @@ void IOSTouch::DrawOverlay() {
     }
 
     if (!leftStickStillDown) { g_leftStickFinger = 0; g_leftStickOrigin = stickBase; }
+    if (!rightStickStillDown || !useRightStick) { g_rightStickFinger = 0; g_rightStickOrigin = rStickBase; }
     if (!lookStillDown) { g_lookFinger = 0; }
+    if (!ltStillDown) { g_ltFinger = 0; g_ltSlid = false; }
+    if (!rtStillDown) { g_rtFinger = 0; }
 
     if (optsDownNow && !g_optsWasDown) { ResetTouchState(); SettingsMenu::SetOpen(true); return; }
     g_optsWasDown = optsDownNow;
@@ -541,15 +603,26 @@ void IOSTouch::DrawOverlay() {
         g_hideMode = (g_hideMode + 1) % 3;
         if (g_hideMode == 2) {
             g_leftStickFinger = 0;
-            g_lookFinger = 0;
-            buttons = 0; lt = 0; rt = 0; lx = 0.0f; ly = 0.0f;
+            g_rightStickFinger = 0;
+            g_lookFinger = 0; g_ltFinger = 0; g_rtFinger = 0; g_ltSlid = false;
+            buttons = 0; lt = 0; rt = 0; lx = 0.0f; ly = 0.0f; rx = 0.0f; ry = 0.0f;
         }
     }
     g_hideToggleWasDown = hideDownNow;
+    if (pauseMenu || !Config::TouchAimToggle || g_hideMode == 2 || g_manualMode == 2 || (autoInVehicle && nowMs > lastOnFoot + 1500)) {
+        g_aimLocked = false;
+    } else if (aimBtnDownNow && !g_aimBtnWasDown && (nowMs - g_lastAimToggleMs >= 250)) {
+        g_aimLocked = !g_aimLocked;
+        g_lastAimToggleMs = nowMs;
+    }
+    g_aimBtnWasDown = aimBtnDownNow;
+    if (g_aimLocked && !inVehicle && !pauseMenu) lt = 255;
 
     g_touchButtons.store(buttons, std::memory_order_relaxed);
     g_touchLX.store(FloatToThumb(lx), std::memory_order_relaxed);
     g_touchLY.store(FloatToThumb(ly), std::memory_order_relaxed);
+    g_touchRX.store(FloatToThumb(rx), std::memory_order_relaxed);
+    g_touchRY.store(FloatToThumb(ry), std::memory_order_relaxed);
     g_touchLT.store(lt, std::memory_order_relaxed);
     g_touchRT.store(rt, std::memory_order_relaxed);
 
@@ -571,6 +644,13 @@ void IOSTouch::DrawOverlay() {
         }
         ImVec2 knobPos(activeCenter.x + lx * stickOuterR * 0.58f, activeCenter.y - ly * stickOuterR * 0.58f);
         DrawLiquidGlassCircle(dl, knobPos, stickInnerR, g_leftStickFinger != 0, kGlassAmber, u);
+        if (useRightStick) {
+            const ImVec2 rCenter = (g_rightStickFinger != 0) ? g_rightStickOrigin : rStickBase;
+            DrawLiquidGlassCircle(dl, rCenter, rStickOuterR, g_rightStickFinger != 0, kGlassIce, u);
+            ImVec2 rKnob(rCenter.x + rx * rStickOuterR * 0.58f, rCenter.y - ry * rStickOuterR * 0.58f);
+            DrawLiquidGlassCircle(dl, rKnob, rStickInnerR, g_rightStickFinger != 0, kGlassBlue, u);
+            DrawCenteredLabel(dl, font, 10.0f * u, rKnob, "R", ColA(255, 255, 255, 225));
+        }
 
         const uint16_t dpadMask = XAMINPUT_GAMEPAD_DPAD_UP | XAMINPUT_GAMEPAD_DPAD_DOWN | XAMINPUT_GAMEPAD_DPAD_LEFT | XAMINPUT_GAMEPAD_DPAD_RIGHT;
         DrawLiquidGlassCircle(dl, dpadCenter, dpadOuterR, (buttons & dpadMask) != 0, kGlassIce, u);
@@ -592,6 +672,12 @@ void IOSTouch::DrawOverlay() {
             ImU32 txtCol = pressed ? ColA(255, 255, 255, 255) : ColA(246, 251, 255, 236);
             if (b.isPill) {
                 DrawLiquidGlassPill(dl, b.pos, b.halfW, b.halfH, pressed, b.tint, u);
+                uint8_t tv = b.isLT ? lt : (b.isRT ? rt : 0);
+                if (tv > 0 && tv < 255) {
+                    float bw = (b.halfW * 2.0f - 10.0f * u) * (tv / 255.0f);
+                    float bx = b.pos.x - b.halfW + 5.0f * u, by = b.pos.y + b.halfH - 3.5f * u;
+                    dl->AddRectFilled(ImVec2(bx, by - 2.0f * u), ImVec2(bx + bw, by), ColA(255, 255, 255, 225), 1.5f * u);
+                }
                 DrawDualLabel(dl, font, 11.5f * u, 8.8f * u, b.pos, b.label, b.sub, txtCol);
             } else {
                 DrawLiquidGlassCircle(dl, b.pos, b.r, pressed, b.tint, u);

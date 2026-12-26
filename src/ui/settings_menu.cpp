@@ -323,6 +323,33 @@ namespace
             }
         }
         {
+            static constexpr const char* names[] = { "RGBA8 (No green)", "16-bit (Fastest)" };
+            int index = Config::TextureRGBA8Compat ? 0 : 1;
+            if (Choice("BC1 textures (restart)", &index, names, 2))
+            {
+                Config::TextureRGBA8Compat = (index == 0);
+                Changed("bc1 textures", names[index]);
+            }
+        }
+        {
+            static constexpr const char* names[] = { "On", "Off (Sharp)" };
+            int index = Config::DisableDOF ? 1 : 0;
+            if (Choice("Depth of Field", &index, names, 2))
+            {
+                Config::DisableDOF = (index == 1);
+                Changed("depth of field", names[index]);
+            }
+        }
+        {
+            static constexpr const char* names[] = { "On", "Off (Sharp)" };
+            int index = Config::DisableMotionBlur ? 1 : 0;
+            if (Choice("Motion Blur", &index, names, 2))
+            {
+                Config::DisableMotionBlur = (index == 1);
+                Changed("motion blur", names[index]);
+            }
+        }
+        {
             static constexpr float dists[] = { 0.50f, 0.70f, 0.85f, 1.0f };
             static constexpr const char* names[] = { "50%", "70% (Fast)", "85%", "100% (Stock)" };
             int index = Nearest(dists, float(Config::DrawDistance));
@@ -367,6 +394,24 @@ namespace
             {
                 Config::TouchOpacity = ops[index];
                 Changed("touch opacity", names[index]);
+            }
+        }
+        {
+            static constexpr const char* names[] = { "Swipe Look", "Right Analog Stick" };
+            int index = Config::TouchRightStick ? 1 : 0;
+            if (Choice("Camera control", &index, names, 2))
+            {
+                Config::TouchRightStick = (index == 1);
+                Changed("camera control", names[index]);
+            }
+        }
+        {
+            static constexpr const char* names[] = { "Toggle (Lock)", "Hold" };
+            int index = Config::TouchAimToggle ? 0 : 1;
+            if (Choice("Aim button", &index, names, 2))
+            {
+                Config::TouchAimToggle = (index == 0);
+                Changed("aim button", names[index]);
             }
         }
 

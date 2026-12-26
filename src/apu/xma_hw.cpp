@@ -1,3 +1,7 @@
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#include <pthread.h>
+#endif
 #include <stdafx.h>
 #include "xma_hw.h"
 
@@ -296,6 +300,9 @@ namespace
 
     void WorkerThread()
     {
+#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+        pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+#endif
         auto lastStats = std::chrono::steady_clock::now();
         while (true)
         {

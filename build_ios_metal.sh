@@ -42,6 +42,13 @@ PLIST="$APP_DIR/Info.plist"
 /usr/libexec/PlistBuddy -c "Add :CFBundleDisplayName string GTA IV" "$PLIST"
 /usr/libexec/PlistBuddy -c "Delete :CFBundleName" "$PLIST" 2>/dev/null || true
 /usr/libexec/PlistBuddy -c "Add :CFBundleName string GTA IV" "$PLIST"
+/usr/libexec/PlistBuddy -c "Delete :UILaunchStoryboardName" "$PLIST" 2>/dev/null || true
+/usr/libexec/PlistBuddy -c "Delete :UILaunchScreen" "$PLIST" 2>/dev/null || true
+/usr/libexec/PlistBuddy -c "Add :UILaunchScreen dict" "$PLIST"
+/usr/libexec/PlistBuddy -c "Delete :UIRequiresFullScreen" "$PLIST" 2>/dev/null || true
+/usr/libexec/PlistBuddy -c "Add :UIRequiresFullScreen bool true" "$PLIST"
+/usr/libexec/PlistBuddy -c "Delete :UIStatusBarHidden" "$PLIST" 2>/dev/null || true
+/usr/libexec/PlistBuddy -c "Add :UIStatusBarHidden bool true" "$PLIST"
 
 # Ikonica (center-crop na kvadrat + sve iPhone/iPad dimenzije)
 ICON_SRC="/Users/wahad/reliberty/icon.png"

@@ -5,6 +5,13 @@
 #include <os/logger.h>
 #include <ui/game_window.h>
 #include <user/config.h>
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#include <pthread.h>
+#include <mach/mach.h>
+#include <mach/mach_time.h>
+#include <mach/thread_policy.h>
+#endif
 
 static PPCFunc* g_clientCallback{};
 static uint32_t g_clientCallbackParam{}; // pointer in guest memory
@@ -52,7 +59,11 @@ void XAudioInitializeSystem()
 
     SDL_SetHint(SDL_HINT_AUDIO_DEVICE_STREAM_ROLE, "game");
     SDL_SetHint(SDL_HINT_APP_NAME, "reliberty");
+#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+    SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, "512");
+#else
     SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, std::to_string(XAUDIO_NUM_SAMPLES).c_str());
+#endif
 
     if (!SDL_InitSubSystem(SDL_INIT_AUDIO))
     {
@@ -69,20 +80,53 @@ static volatile bool g_audioThreadShouldExit;
 // Audio health stats (logged every 10 s): guest frames submitted, callbacks run, and how often
 // the SDL queue ran dry (an audible gap) or was nearly empty.
 static std::atomic<uint32_t> g_statSubmits, g_statCallbacks, g_statEmpty, g_statLow;
-static std::atomic<uint64_t> g_statCallbackNs;
+static std::atomic<uint64_t> g_statCallbackNs, g_statXmaNs, g_statMixNs;
 
 static void AudioThread()
 {
     using namespace std::chrono_literals;
 
+#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+    pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+    {
+        mach_timebase_info_data_t tb{};
+        mach_timebase_info(&tb);
+        if (tb.numer > 0)
+        {
+            auto usToAbs = [&](uint64_t us) -> uint32_t {
+                return uint32_t((us * 1000ULL * tb.denom) / tb.numer);
+            };
+            thread_time_constraint_policy_data_t policy{};
+            policy.period      = usToAbs(5333);
+            policy.computation = usToAbs(2000);
+            policy.constraint  = usToAbs(4800);
+            policy.preemptible = 1;
+            thread_policy_set(mach_thread_self(), THREAD_TIME_CONSTRAINT_POLICY,
+                reinterpret_cast<thread_policy_t>(&policy), THREAD_TIME_CONSTRAINT_POLICY_COUNT);
+        }
+    }
+#endif
     GuestThreadContext ctx(0);
 
     size_t channels = g_downMixToStereo ? 2 : XAUDIO_NUM_CHANNELS;
 
+    bool wasPausedForBg = false;
     while (!g_audioThreadShouldExit)
     {
+#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+        if (GameWindow::s_inBackground.load(std::memory_order_acquire)) {
+            if (!wasPausedForBg && g_audioStream) { SDL_PauseAudioStreamDevice(g_audioStream); wasPausedForBg = true; }
+            std::this_thread::sleep_for(20ms);
+            continue;
+        }
+        if (wasPausedForBg && g_audioStream) { SDL_ResumeAudioStreamDevice(g_audioStream); wasPausedForBg = false; }
+#endif
         uint32_t queuedAudioSize = uint32_t(std::max(SDL_GetAudioStreamQueued(g_audioStream), 0));
+#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+        constexpr size_t MAX_LATENCY = 20;
+#else
         constexpr size_t MAX_LATENCY = 10;
+#endif
         const size_t callbackAudioSize = channels * XAUDIO_NUM_SAMPLES * sizeof(float);
 
         if (queuedAudioSize == 0)
@@ -95,18 +139,33 @@ static void AudioThread()
         // queue drained to a frame or two and ran dry: audible gaps. Top it up to a target depth.
         static const size_t s_targetFrames = [] {
             const char* value = Debug::Get("AUDIO_TARGET_FRAMES");
+#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+            return value ? std::clamp<size_t>(strtoul(value, nullptr, 10), 1, 20) : size_t(14);
+#else
             return value ? std::clamp<size_t>(strtoul(value, nullptr, 10), 1, 10) : size_t(8);
+#endif
         }();
         size_t queuedFrames = queuedAudioSize / callbackAudioSize;
-        for (uint32_t run = 0; run < 4 && (run == 0 ? queuedFrames <= MAX_LATENCY : queuedFrames < s_targetFrames); run++)
+#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+        constexpr uint32_t kMaxCatchupRuns = 2;
+#else
+        constexpr uint32_t kMaxCatchupRuns = 4;
+#endif
+        uint32_t afterAudioSize = queuedAudioSize;
+        if (queuedFrames <= MAX_LATENCY)
         {
             const auto t0 = std::chrono::steady_clock::now();
             XmaHw::Pump();
+            const auto t1 = std::chrono::steady_clock::now();
             ctx.ppcContext.r3.u32 = g_clientCallbackParam;
             g_clientCallback(ctx.ppcContext, g_memory.base);
-            g_statCallbackNs += (std::chrono::steady_clock::now() - t0).count();
+            const auto t2 = std::chrono::steady_clock::now();
+            g_statXmaNs += (t1 - t0).count();
+            g_statMixNs += (t2 - t1).count();
+            g_statCallbackNs += (t2 - t0).count();
             g_statCallbacks++;
-            queuedFrames = size_t(std::max(SDL_GetAudioStreamQueued(g_audioStream), 0)) / callbackAudioSize;
+            afterAudioSize = uint32_t(std::max(SDL_GetAudioStreamQueued(g_audioStream), 0));
+            queuedFrames = afterAudioSize / callbackAudioSize;
         }
 
         {
@@ -116,10 +175,12 @@ static void AudioThread()
             {
                 const double secs = std::chrono::duration<double>(statNow - s_lastStats).count();
                 const uint32_t callbacks = g_statCallbacks.exchange(0);
-                LOGF_IMPL(Utility, "Audio", "stats: {:.1f} submits/s (need {:.1f}), {:.1f} callbacks/s avg {:.0f} us, queue empty {} low {}, queued {} frames",
-                    g_statSubmits.exchange(0) / secs, double(XAUDIO_SAMPLES_HZ) / XAUDIO_NUM_SAMPLES, callbacks / secs,
-                    callbacks ? g_statCallbackNs.exchange(0) / 1000.0 / callbacks : 0.0, g_statEmpty.exchange(0), g_statLow.exchange(0),
-                    queuedAudioSize / callbackAudioSize);
+                const uint32_t subs = g_statSubmits.exchange(0), emp = g_statEmpty.exchange(0), low = g_statLow.exchange(0);
+                const double avgUs = callbacks ? g_statCallbackNs.exchange(0) / 1000.0 / callbacks : 0.0;
+                const double xmaUs = callbacks ? g_statXmaNs.exchange(0) / 1000.0 / callbacks : 0.0;
+                const double mixUs = callbacks ? g_statMixNs.exchange(0) / 1000.0 / callbacks : 0.0;
+                fprintf(stderr, "[Audio] %.1f submits/s (need %.1f), %.1f cb/s avg %.0f us (xma %.0f, mix %.0f), empty %u low %u, queued %zu\n",
+                    subs / secs, double(XAUDIO_SAMPLES_HZ) / XAUDIO_NUM_SAMPLES, callbacks / secs, avgUs, xmaUs, mixUs, emp, low, queuedAudioSize / callbackAudioSize);
                 s_lastStats = statNow;
             }
         }
@@ -128,10 +189,18 @@ static void AudioThread()
         constexpr auto INTERVAL = 1000000000ns * XAUDIO_NUM_SAMPLES / XAUDIO_SAMPLES_HZ;
         auto next = now + (INTERVAL - now.time_since_epoch() % INTERVAL);
 
+#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+        if (queuedFrames >= s_targetFrames || afterAudioSize <= queuedAudioSize)
+        {
+            auto rem = next - now;
+            if (rem > 200us) std::this_thread::sleep_for(rem);
+        }
+#else
         std::this_thread::sleep_for(std::chrono::floor<std::chrono::milliseconds>(next - now));
 
         while (std::chrono::steady_clock::now() < next)
             std::this_thread::yield();
+#endif
     }
 }
 
@@ -186,8 +255,8 @@ void XAudioSubmitFrame(void* samples)
             float samp0 = (ch0 + ch2 * 0.75f + ch4) * volume;
             float samp1 = (ch1 + ch2 * 0.75f + ch5) * volume;
 
-            audioFrames[i * 2 + 0] = isnan(samp0) ? 0.0f : samp0;
-            audioFrames[i * 2 + 1] = isnan(samp1) ? 0.0f : samp1;
+            audioFrames[i * 2 + 0] = isnan(samp0) ? 0.0f : std::clamp(samp0, -1.0f, 1.0f);
+            audioFrames[i * 2 + 1] = isnan(samp1) ? 0.0f : std::clamp(samp1, -1.0f, 1.0f);
         }
 
         // RELIBERTY_AUDIO_DUMP=<file>: raw interleaved stereo float32 of the final mix (debugging).

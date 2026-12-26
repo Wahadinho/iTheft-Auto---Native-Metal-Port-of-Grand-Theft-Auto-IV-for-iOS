@@ -367,9 +367,21 @@ static uint32_t g_pixelShaderConstantsHost[0x380];
 static bool g_vertexConstantsHostReady = false;
 static bool g_pixelConstantsHostReady = false;
 
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#endif
 static void ByteSwapConstants(uint32_t* destination, const uint32_t* source, uint32_t bytes)
 {
-    for (uint32_t i = 0; i < bytes / 4; i++)
+    uint32_t count = bytes / 4;
+    uint32_t i = 0;
+#if defined(__aarch64__)
+    for (; i + 4 <= count; i += 4)
+    {
+        uint8x16_t v = vld1q_u8(reinterpret_cast<const uint8_t*>(source + i));
+        vst1q_u8(reinterpret_cast<uint8_t*>(destination + i), vrev32q_u8(v));
+    }
+#endif
+    for (; i < count; i++)
         destination[i] = ByteSwap(source[i]);
 }
 static SharedConstants g_sharedConstants;
@@ -2102,6 +2114,10 @@ static bool AcquireBackBuffer()
 
 static void CheckSwapChain()
 {
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+    while (GameWindow::s_inBackground.load(std::memory_order_acquire))
+        std::this_thread::sleep_for(std::chrono::milliseconds(16));
+#endif
     g_swapChain->setVsyncEnabled(Config::VSync);
     g_swapChainValid &= !g_swapChain->needsResize();
     g_swapChainValid &= !g_presentFailed.exchange(false);
@@ -3692,6 +3708,8 @@ static void ProcExecuteCommandList(const RenderCommand& cmd)
 {    
     struct ResetImGui { ~ResetImGui() { g_imGuiOverSwapChain = false; } } resetImGui;
 #if defined(__APPLE__) && TARGET_OS_IPHONE
+    while (GameWindow::s_inBackground.load(std::memory_order_acquire))
+        std::this_thread::sleep_for(std::chrono::milliseconds(16));
     if (g_swapChainValid)
     {
         auto acqStart = std::chrono::steady_clock::now();
@@ -3766,7 +3784,7 @@ static void ProcExecuteCommandList(const RenderCommand& cmd)
             if (Config::UpscaleMode == 1 && g_backend == Backend::METAL && XenosBridge::g_presentSurface != nullptr &&
                 g_intermediaryBackBufferTexture != nullptr &&
                 constants.contentWidth > 0 && constants.contentHeight > 0 &&
-                (constants.contentWidth < constants.viewportWidth || constants.contentHeight < constants.viewportHeight))
+                (constants.contentWidth * 115u < constants.viewportWidth * 100u || constants.contentHeight * 115u < constants.viewportHeight * 100u))
             {
                 RenderTextureBarrier mfxBarrier(XenosBridge::g_presentSurface->texture, RenderTextureLayout::SHADER_READ);
                 commandList->barriers(RenderBarrierStage::GRAPHICS, &mfxBarrier, 1);

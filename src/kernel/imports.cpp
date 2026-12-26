@@ -6203,6 +6203,7 @@ PPC_FUNC(sub_828E29E8)
 PPC_FUNC_IMPL(__imp__sub_829CFED0);
 PPC_FUNC(sub_829CFED0)
 {
+    PumpSdlEventsIfNeeded();
     std::this_thread::sleep_for(std::chrono::microseconds(100));
     __imp__sub_829CFED0(ctx, base);
 }

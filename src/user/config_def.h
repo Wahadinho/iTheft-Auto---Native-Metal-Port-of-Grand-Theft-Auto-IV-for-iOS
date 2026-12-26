@@ -53,7 +53,11 @@ CONFIG_DEFINE_LOCALISED("Video", int32_t, Monitor, 0, false);
 CONFIG_DEFINE_ENUM_LOCALISED("Video", EAspectRatio, AspectRatio, EAspectRatio::Fit, false);
 // Smooth (bilinear) scaling of the presented image when it is resized; false: sharp nearest texels.
 CONFIG_DEFINE("Video", bool, SmoothScaling, true, false);
+#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+CONFIG_DEFINE_LOCALISED("Video", float, ResolutionScale, 0.75f, false);
+#else
 CONFIG_DEFINE_LOCALISED("Video", float, ResolutionScale, 1.0f, false);
+#endif
 CONFIG_DEFINE_LOCALISED("Video", bool, Fullscreen, true, false);
 CONFIG_DEFINE_LOCALISED("Video", bool, VSync, true, false);
 CONFIG_DEFINE_ENUM("Video", ETripleBuffering, TripleBuffering, ETripleBuffering::Auto, false);
@@ -88,8 +92,16 @@ CONFIG_DEFINE("Graphics", bool, SunShadow30Hz, true, false);
 CONFIG_DEFINE("Graphics", bool, Reflections30Hz, true, false);
 CONFIG_DEFINE("Graphics", int32_t, UpscaleMode, 0, false);
 CONFIG_DEFINE("Graphics", bool, FillScreen, false, false);
+#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+CONFIG_DEFINE("Graphics", float, DrawDistance, 0.70f, false);
+CONFIG_DEFINE("Graphics", bool, DisableCarReflections, true, false);
+#else
 CONFIG_DEFINE("Graphics", float, DrawDistance, 1.0f, false);
 CONFIG_DEFINE("Graphics", bool, DisableCarReflections, false, false);
+#endif
+CONFIG_DEFINE("Graphics", bool, TextureRGBA8Compat, false, false);
+CONFIG_DEFINE("Graphics", bool, DisableDOF, false, false);
+CONFIG_DEFINE("Graphics", bool, DisableMotionBlur, false, false);
 // AdrenoGmemRendering: let Turnip (Adreno GPUs) render in tiles (GMEM). Off by default: direct
 // (sysmem) rendering is faster for GTA IV's many small draws.
 CONFIG_DEFINE("Graphics", bool, AdrenoGmemRendering, false, true);
@@ -104,6 +116,8 @@ CONFIG_DEFINE("Cheats", std::string, CheatsMenuKey, "F5", false);
 CONFIG_DEFINE("Interface", float, MenuScale, 1.0f, false);
 CONFIG_DEFINE("Interface", float, TouchScale, 1.0f, false);
 CONFIG_DEFINE("Interface", float, TouchOpacity, 0.55f, false);
+CONFIG_DEFINE("Interface", bool, TouchRightStick, false, false);
+CONFIG_DEFINE("Interface", bool, TouchAimToggle, true, false);
 
 CONFIG_DEFINE_HIDDEN("Codes", bool, DisableDWMRoundedCorners, false, true);
 

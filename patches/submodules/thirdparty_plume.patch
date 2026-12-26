@@ -465,7 +465,7 @@ index 6e9619d..a5eaeae 100644
              return DXGI_FORMAT_R8G8B8A8_SINT;
          case RenderFormat::B8G8R8A8_UNORM:
 diff --git a/plume_metal.cpp b/plume_metal.cpp
-index d0aad33..62c8d66 100644
+index d0aad33..492ac2b 100644
 --- a/plume_metal.cpp
 +++ b/plume_metal.cpp
 @@ -19,6 +19,12 @@
@@ -521,19 +521,19 @@ index d0aad33..62c8d66 100644
          descriptor->setStorageMode(MTL::StorageModePrivate);
          descriptor->setPixelFormat(mapPixelFormat(desc.format));
          descriptor->setWidth(desc.width);
-@@ -1226,9 +1244,8 @@ namespace plume {
+@@ -1226,10 +1244,7 @@ namespace plume {
          descriptor->setSampleCount(desc.multisampling.sampleCount);
  
          MTL::TextureUsage usage = mapTextureUsage(desc.flags);
 -        // Add shader write usage if this texture might be used as a resolve target
 -        if (desc.multisampling.sampleCount == 1 && (usage & MTL::TextureUsageRenderTarget)) {
 -            usage |= MTL::TextureUsageShaderWrite;
-+        if (!isColorRT) {
-+            usage |= MTL::TextureUsagePixelFormatView;
-         }
+-        }
++        usage |= MTL::TextureUsagePixelFormatView;
          descriptor->setUsage(usage);
  
-@@ -1265,13 +1282,23 @@ namespace plume {
+         this->mtl = device->mtl->newTexture(descriptor);
+@@ -1265,13 +1280,23 @@ namespace plume {
          const uint32_t mipLevels = std::min(desc.mipLevels, texture->desc.mipLevels - desc.mipSlice);
          const uint32_t arraySize = std::min(desc.arraySize, texture->desc.arraySize - desc.arrayIndex);
  
@@ -558,7 +558,7 @@ index d0aad33..62c8d66 100644
      }
  
      MetalTextureView::~MetalTextureView() {
-@@ -1510,6 +1537,40 @@ namespace plume {
+@@ -1510,6 +1535,40 @@ namespace plume {
              attributeDescriptor->setFormat(mapVertexFormat(inputElement.format));
          }
  
@@ -599,7 +599,7 @@ index d0aad33..62c8d66 100644
          descriptor->setVertexDescriptor(vertexDescriptor);
  
          assert(desc.geometryShader == nullptr && "Metal does not support geometry shaders!");
-@@ -1559,8 +1620,8 @@ namespace plume {
+@@ -1559,8 +1618,8 @@ namespace plume {
                  backFaceStencilDescriptor->setDepthFailureOperation(mapStencilOperation(desc.stencilBackFace.depthFailOp));
                  backFaceStencilDescriptor->setDepthStencilPassOperation(mapStencilOperation(desc.stencilBackFace.passOp));
                  backFaceStencilDescriptor->setStencilCompareFunction(mapCompareFunction(desc.stencilBackFace.compareFunction));
@@ -610,7 +610,7 @@ index d0aad33..62c8d66 100644
  
                  depthStencilDescriptor->setFrontFaceStencil(frontFaceStencilDescriptor);
                  depthStencilDescriptor->setBackFaceStencil(backFaceStencilDescriptor);
-@@ -1575,6 +1636,7 @@ namespace plume {
+@@ -1575,6 +1634,7 @@ namespace plume {
          state.renderPipelineState = device->mtl->newRenderPipelineState(descriptor, &error);
          state.primitiveType = mapPrimitiveType(desc.primitiveTopology);
          state.stencilReference = desc.stencilEnabled ? desc.stencilReference : 0;
@@ -618,7 +618,7 @@ index d0aad33..62c8d66 100644
  
          if (desc.dynamicDepthBiasEnabled) {
              state.dynamicDepthBiasEnabled = true;
-@@ -1916,16 +1978,20 @@ namespace plume {
+@@ -1916,16 +1976,20 @@ namespace plume {
          }
  
          const uint64_t presentId = ++currentPresentId;
@@ -641,7 +641,7 @@ index d0aad33..62c8d66 100644
              drawableMtl->release();
  
              {
-@@ -2013,26 +2079,40 @@ namespace plume {
+@@ -2013,26 +2077,40 @@ namespace plume {
          acquireBuffer->encodeSignalEvent(interfaceSemaphore->mtl, interfaceSemaphore->mtlEventValue);
          acquireBuffer->commit();
  
@@ -661,7 +661,7 @@ index d0aad33..62c8d66 100644
 +#endif
          CA::MetalDrawable *nextDrawable = layer->nextDrawable();
 +#if TARGET_OS_IPHONE
-+        for (int attempt = 0; nextDrawable == nullptr && attempt < 4; ++attempt) {
++        for (int attempt = 0; nextDrawable == nullptr && attempt < 15; ++attempt) {
 +            usleep(5000);
 +            nextDrawable = layer->nextDrawable();
 +        }
@@ -691,7 +691,7 @@ index d0aad33..62c8d66 100644
          releasePool->release();
  
          return true;
-@@ -2214,6 +2294,12 @@ namespace plume {
+@@ -2214,6 +2292,12 @@ namespace plume {
  
      void MetalCommandList::begin() {
          assert(mtl == nullptr);
@@ -704,7 +704,7 @@ index d0aad33..62c8d66 100644
          startedEncoding = false;
          mtl = queue->mtl->commandBufferWithUnretainedReferences();
          mtl->setLabel(MTLSTR("RT64 Command List"));
-@@ -2251,12 +2337,12 @@ namespace plume {
+@@ -2251,12 +2335,12 @@ namespace plume {
      }
  
      void MetalCommandList::barrierWait(MetalBarrierStage stage, MTL::RenderCommandEncoder* encoder) {
@@ -719,7 +719,7 @@ index d0aad33..62c8d66 100644
              }
          }
      }
-@@ -2267,6 +2353,7 @@ namespace plume {
+@@ -2267,6 +2351,7 @@ namespace plume {
              if (fenceIndex != -1) {
                  const MTL::Fence* fence = fences[i][fenceIndex];
                  encoder->waitForFence(fence);
@@ -727,7 +727,7 @@ index d0aad33..62c8d66 100644
              }
          }
      }
-@@ -2277,15 +2364,15 @@ namespace plume {
+@@ -2277,15 +2362,15 @@ namespace plume {
              if (fenceIndex != -1) {
                  const MTL::Fence* fence = fences[i][fenceIndex];
                  encoder->waitForFence(fence);
@@ -745,7 +745,7 @@ index d0aad33..62c8d66 100644
          }
      }
  
-@@ -2380,6 +2467,8 @@ namespace plume {
+@@ -2380,6 +2465,8 @@ namespace plume {
          setBarrier(srcStageMask, destStageMask);
      }
  
@@ -754,7 +754,7 @@ index d0aad33..62c8d66 100644
      static uint64_t toStageMask(RenderBarrierStages stages) {
          uint64_t mask = 0;
  
-@@ -2721,7 +2810,11 @@ namespace plume {
+@@ -2721,7 +2808,11 @@ namespace plume {
          assert((!clearRects || clearRectsCount <= MAX_CLEAR_RECTS) && "Too many clear rects");
          
          // For full framebuffer clears, use the more efficient load action clear
@@ -767,7 +767,7 @@ index d0aad33..62c8d66 100644
              pendingClears.initialAction[attachmentIndex] = MTL::LoadActionClear;
              pendingClears.clearValues[attachmentIndex].color = colorValue;
              pendingClears.active = true;
-@@ -2741,12 +2834,16 @@ namespace plume {
+@@ -2741,12 +2832,16 @@ namespace plume {
  
          MTL::RenderPipelineDescriptor* pipelineDesc = MTL::RenderPipelineDescriptor::alloc()->init();
          pipelineDesc->setVertexFunction(device->clearVertexFunction);
@@ -788,7 +788,7 @@ index d0aad33..62c8d66 100644
  
          // Set pixel format for depth attachment if we have one, with write disabled
          if (targetFramebuffer->depthAttachment.format != RenderFormat::UNKNOWN) {
-@@ -2756,8 +2853,9 @@ namespace plume {
+@@ -2756,8 +2851,9 @@ namespace plume {
              }
              MTL::DepthStencilDescriptor *depthStencilDescriptor = MTL::DepthStencilDescriptor::alloc()->init();
              depthStencilDescriptor->setDepthWriteEnabled(false);
@@ -799,7 +799,7 @@ index d0aad33..62c8d66 100644
  
              depthStencilDescriptor->release();
          }
-@@ -2814,7 +2912,11 @@ namespace plume {
+@@ -2814,7 +2910,11 @@ namespace plume {
  
          if (clearDepth || clearStencil) {
              // For full framebuffer clears, use the more efficient load action clear
@@ -812,7 +812,7 @@ index d0aad33..62c8d66 100644
                  const size_t depthIndex = targetFramebuffer->colorAttachments.size();
                  
                  if (clearDepth) {
-@@ -2867,6 +2969,9 @@ namespace plume {
+@@ -2867,6 +2967,9 @@ namespace plume {
              } else {
                  activeRenderEncoder->setDepthStencilState(device->clearStencilState);
              }
@@ -822,7 +822,7 @@ index d0aad33..62c8d66 100644
  
              setCommonClearState();
              pipelineDesc->release();
-@@ -3298,12 +3403,45 @@ namespace plume {
+@@ -3298,12 +3401,45 @@ namespace plume {
              // target frame buffer & sample positions affect the descriptor
              MTL::RenderPassDescriptor *renderDescriptor = MTL::RenderPassDescriptor::renderPassDescriptor();
  
@@ -872,7 +872,7 @@ index d0aad33..62c8d66 100644
              }
  
              if (targetFramebuffer->depthAttachment.format != RenderFormat::UNKNOWN) {
-@@ -3355,7 +3493,7 @@ namespace plume {
+@@ -3355,7 +3491,7 @@ namespace plume {
                  activeRenderEncoder->setDepthClipMode(activeRenderState->depthClipMode);
                  activeRenderEncoder->setCullMode(activeRenderState->cullMode);
                  activeRenderEncoder->setFrontFacingWinding(activeRenderState->winding);
@@ -881,7 +881,7 @@ index d0aad33..62c8d66 100644
                  stateCache.lastPipelineState = activeRenderState->renderPipelineState;
              }
              dirtyGraphicsState.pipelineState = 0;
-@@ -3682,6 +3820,9 @@ namespace plume {
+@@ -3682,6 +3818,9 @@ namespace plume {
          assert(renderInterface != nullptr);
          this->renderInterface = renderInterface;
  
@@ -891,7 +891,7 @@ index d0aad33..62c8d66 100644
          // Device Selection
          const NS::Array* devices = MTL::CopyAllDevices();
          MTL::Device *preferredDevice = nullptr;
-@@ -3694,10 +3835,15 @@ namespace plume {
+@@ -3694,10 +3833,15 @@ namespace plume {
              }
          }
  
@@ -908,7 +908,7 @@ index d0aad33..62c8d66 100644
          description.driverVersion = 1; // Unavailable
          description.vendor = mtl->supportsFamily(MTL::GPUFamilyApple1) ? RenderDeviceVendor::APPLE : getRenderDeviceVendor(mtl->registryID());
          description.dedicatedVideoMemory = mtl->recommendedMaxWorkingSetSize();
-@@ -3731,7 +3877,7 @@ namespace plume {
+@@ -3731,7 +3875,7 @@ namespace plume {
          capabilities.descriptorIndexing = mtl->supportsFamily(MTL::GPUFamilyApple3);
          capabilities.displayTiming = false;
          capabilities.bufferDeviceAddress = osVersion.majorVersion >= 16 && mtl->supportsFamily(MTL::GPUFamilyApple3);
@@ -917,7 +917,7 @@ index d0aad33..62c8d66 100644
  #else
          capabilities.descriptorIndexing = true;
          capabilities.displayTiming = osVersion.majorVersion >= 12;
-@@ -3757,7 +3903,9 @@ namespace plume {
+@@ -3757,7 +3901,9 @@ namespace plume {
  
          resolveTexturePipelineState->release();
          clearVertexFunction->release();
@@ -928,7 +928,7 @@ index d0aad33..62c8d66 100644
          clearDepthFunction->release();
          sharedBlitDescriptor->release();
  
-@@ -3965,10 +4113,69 @@ namespace plume {
+@@ -3965,10 +4111,69 @@ namespace plume {
              }
  
              // Color clear fragment shader
@@ -1000,7 +1000,7 @@ index d0aad33..62c8d66 100644
              }
  
              // Depth clear fragment shader
-@@ -3990,7 +4197,12 @@ namespace plume {
+@@ -3990,7 +4195,12 @@ namespace plume {
  
          // Create and cache the shader functions
          clearVertexFunction = clearShaderLibrary->newFunction(MTLSTR("clearVert"));
@@ -1014,7 +1014,7 @@ index d0aad33..62c8d66 100644
          clearDepthFunction = clearShaderLibrary->newFunction(MTLSTR("clearDepthFrag"));
  
          // Create depth stencil clear states
-@@ -4082,3 +4294,33 @@ namespace plume {
+@@ -4082,3 +4292,33 @@ namespace plume {
          return createdInterface->isValid() ? std::move(createdInterface) : nullptr;
      }
  }

@@ -1,3 +1,4 @@
+#include <atomic>
 #pragma once
 
 #include <plume_render_interface_types.h>
@@ -27,6 +28,7 @@ public:
     static inline int s_desktopHeight = 0;
 
     static inline bool s_isFocused;
+    static inline std::atomic<bool> s_inBackground{ false };
     static inline bool s_isFullscreenCursorVisible;
     static inline bool s_isChangingDisplay;
 

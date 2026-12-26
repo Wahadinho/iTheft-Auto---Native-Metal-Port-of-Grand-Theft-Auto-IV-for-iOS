@@ -181,7 +181,20 @@ bool Window_OnSDLEvent(void*, SDL_Event* event)
             SDL_ShowCursor();
             break;
 
+        case SDL_EVENT_WILL_ENTER_BACKGROUND:
+        case SDL_EVENT_DID_ENTER_BACKGROUND:
+            GameWindow::s_inBackground.store(true, std::memory_order_release);
+            GameWindow::s_isFocused = false;
+            break;
+
+        case SDL_EVENT_WILL_ENTER_FOREGROUND:
+        case SDL_EVENT_DID_ENTER_FOREGROUND:
+            GameWindow::s_inBackground.store(false, std::memory_order_release);
+            GameWindow::s_isFocused = true;
+            break;
+
         case SDL_EVENT_WINDOW_FOCUS_GAINED:
+            GameWindow::s_inBackground.store(false, std::memory_order_release);
         {
             GameWindow::s_isFocused = true;
 

@@ -2741,7 +2741,7 @@ static uint8_t* DecodeBCToRGBA8IfNeeded(RenderFormat fmt, const uint8_t* untiled
             RenderFormat actualFormat = info.format;
 #if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
             if (actualFormat == RenderFormat::BC1_UNORM)
-                actualFormat = BC1HasPunchThroughAlpha(source, sourceSize, endian) ? RenderFormat::R8G8B8A8_UNORM : RenderFormat::B5G6R5_UNORM;
+                actualFormat = (Config::TextureRGBA8Compat || BC1HasPunchThroughAlpha(source, sourceSize, endian)) ? RenderFormat::R8G8B8A8_UNORM : RenderFormat::B5G6R5_UNORM;
             else if (actualFormat == RenderFormat::BC2_UNORM ||
                 actualFormat == RenderFormat::BC3_UNORM || actualFormat == RenderFormat::BC4_UNORM || actualFormat == RenderFormat::BC5_UNORM)
                 actualFormat = RenderFormat::R8G8B8A8_UNORM;
@@ -6253,6 +6253,62 @@ static uint8_t* DecodeBCToRGBA8IfNeeded(RenderFormat fmt, const uint8_t* untiled
                     dirtyConstants.pixel |= 1ull << s_lastOverriddenBlock;
                     s_toneMapOverridden = true;
                     break;
+                }
+            }
+        }
+        {
+            // Live Depth of Field (c211 dofBlur in rage_postfx/12..19) & Motion Blur (c212 in 13/15/17/19) toggles.
+            static uint64_t s_postFxOverriddenMask = 0;
+            if (s_postFxOverriddenMask != 0)
+            {
+                for (uint32_t blk = 52; blk <= 54; blk++)
+                {
+                    if (s_postFxOverriddenMask & (1ull << blk))
+                    {
+                        memcpy(&g_device->pixelShaderFloatConstants[blk * 16], aluConstants + 0x400 + blk * 16, 64);
+                        dirtyConstants.pixel |= 1ull << blk;
+                    }
+                }
+                s_postFxOverriddenMask = 0;
+            }
+            if (ps != nullptr && ps->shaderCacheEntry != nullptr)
+            {
+                const char* fn = ps->shaderCacheEntry->filename;
+                if (strncmp(fn, "shaders/rage_postfx/1", 21) == 0 && fn[21] >= '2' && fn[21] <= '9' && strcmp(fn + 22, ".xsh") == 0)
+                {
+                    const bool isMB = (fn[21] == '3' || fn[21] == '5' || fn[21] == '7' || fn[21] == '9');
+                    static uint32_t s_postFxLogCount = 0;
+                    if ((s_postFxLogCount++ % 300) == 0)
+                    {
+                        const uint32_t tmReg = isMB ? 217 : 212;
+                        LOGF_IMPL(Utility, "PostFX", "{} DOF={} MB={} dofBlur=({:.3f},{:.3f},{:.3f},{:.3f}) ToneMap(c{})=({:.3f},{:.3f},{:.3f},{:.3f})",
+                            fn, Config::DisableDOF ? "OFF" : "ON", Config::DisableMotionBlur ? "OFF" : "ON",
+                            RegF(SHADER_CONSTANT_ALU + (256 + 211) * 4 + 0), RegF(SHADER_CONSTANT_ALU + (256 + 211) * 4 + 1),
+                            RegF(SHADER_CONSTANT_ALU + (256 + 211) * 4 + 2), RegF(SHADER_CONSTANT_ALU + (256 + 211) * 4 + 3),
+                            tmReg,
+                            RegF(SHADER_CONSTANT_ALU + (256 + tmReg) * 4 + 0), RegF(SHADER_CONSTANT_ALU + (256 + tmReg) * 4 + 1),
+                            RegF(SHADER_CONSTANT_ALU + (256 + tmReg) * 4 + 2), RegF(SHADER_CONSTANT_ALU + (256 + tmReg) * 4 + 3));
+                    }
+                }
+            }
+            if ((Config::DisableDOF || Config::DisableMotionBlur) && ps != nullptr && ps->shaderCacheEntry != nullptr)
+            {
+                const char* fn = ps->shaderCacheEntry->filename;
+                if (strncmp(fn, "shaders/rage_postfx/1", 21) == 0 && fn[21] >= '2' && fn[21] <= '9' && strcmp(fn + 22, ".xsh") == 0)
+                {
+                    if (Config::DisableDOF)
+                    {
+                        memset(&g_device->pixelShaderFloatConstants[211 * 4], 0, 16);
+                        s_postFxOverriddenMask |= 1ull << (211 / 4);
+                        dirtyConstants.pixel |= 1ull << (211 / 4);
+                    }
+                    const bool isMB = (fn[21] == '3' || fn[21] == '5' || fn[21] == '7' || fn[21] == '9');
+                    if (Config::DisableMotionBlur && isMB)
+                    {
+                        memset(&g_device->pixelShaderFloatConstants[212 * 4], 0, 16);
+                        s_postFxOverriddenMask |= 1ull << (212 / 4);
+                        dirtyConstants.pixel |= 1ull << (212 / 4);
+                    }
                 }
             }
         }
